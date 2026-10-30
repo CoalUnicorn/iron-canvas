@@ -23,6 +23,50 @@ pub struct FormulaOverlay {
     pub range: GridRange,
     pub color_index: usize,
 }
+/// Passive inspection never supplies input targets or formula-reference indices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeMarkStyle {
+    InspectionOutline,
+    InspectionTint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangeMark {
+    pub sheet: u32,
+    pub range: GridRange,
+    pub style: RangeMarkStyle,
+    pub color_index: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeMarkError {
+    SheetOutOfBounds,
+    RowOutOfBounds,
+    ColumnOutOfBounds,
+}
+
+pub(crate) fn validate_marks(
+    state: &OverlayState,
+    sheet_count: usize,
+) -> Result<(), (usize, RangeMarkError)> {
+    for (index, mark) in state.range_marks.iter().enumerate() {
+        let range = mark.range.normalized();
+        let reason = if mark.sheet as usize >= sheet_count {
+            Some(RangeMarkError::SheetOutOfBounds)
+        } else if range.first.row < 1 || range.last.row > LAST_ROW {
+            Some(RangeMarkError::RowOutOfBounds)
+        } else if range.first.col < 1 || range.last.col > LAST_COLUMN {
+            Some(RangeMarkError::ColumnOutOfBounds)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Err((index, reason));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlayState {
     pub selection: Vec<GridRange>,
@@ -30,6 +74,8 @@ pub struct OverlayState {
     pub clipboard: Option<GridRange>,
     /// The host resolves formula references. This type describes only paint.
     pub formula_references: Vec<FormulaOverlay>,
+    /// The complete replacement set of host-owned, passive inspection areas.
+    pub range_marks: Vec<RangeMark>,
 }
 /// Append the overlay passes to a prepared worksheet's scene. Call it on a
 /// freshly prepared worksheet: an already composed scene would replay its own
@@ -106,6 +152,28 @@ pub(crate) fn compose(
             );
         }
     }
+    let mut mark_fills = SceneBuilder::default();
+    let mut mark_strokes = SceneBuilder::default();
+    for mark in &state.range_marks {
+        if mark.sheet != sheet {
+            continue;
+        }
+        let index = mark.color_index % theme.inspection_colors.len();
+        for fragment in geometry.fragments(mark.range) {
+            if mark.style == RangeMarkStyle::InspectionTint {
+                mark_fills.rect_fill(
+                    fragment.rect,
+                    PaintColor::Borrowed(&theme.inspection_tints[index]),
+                );
+            }
+            passive_outline(
+                &mut mark_strokes,
+                fragment.rect,
+                fragment.edges,
+                &theme.inspection_colors[index],
+            );
+        }
+    }
     // Header highlights stay clipped to their strips and preserve the labels.
     let mut header = SceneBuilder::default();
     let mut highlighted = Vec::new();
@@ -168,6 +236,8 @@ pub(crate) fn compose(
     }
     worksheet.scene.passes.push(fills.finish());
     worksheet.scene.passes.extend(restore);
+    worksheet.scene.passes.push(mark_fills.finish());
+    worksheet.scene.passes.push(mark_strokes.finish());
     worksheet.scene.passes.push(strokes.finish());
     worksheet.scene.passes.push(formula.finish());
     worksheet.scene.passes.push(header.finish());
@@ -177,11 +247,34 @@ fn outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &st
     if rect.width <= 1 || rect.height <= 1 {
         return;
     }
+    outline_edges(out, rect, edges, color, dashed);
+}
+
+fn passive_outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &str) {
+    if rect.width <= 0 || rect.height <= 0 {
+        return;
+    }
+    if rect.width == 1 && rect.height == 1 {
+        if edges.into_iter().any(|edge| edge) {
+            out.rect_fill(rect, PaintColor::Borrowed(color));
+        }
+        return;
+    }
+    outline_edges(out, rect, edges, color, true);
+}
+
+fn outline_edges(
+    out: &mut SceneBuilder,
+    rect: PixelRect,
+    edges: [bool; 4],
+    color: &str,
+    dashed: bool,
+) {
     // Half-pixel inset so a 1px stroke lands on the pixel grid.
     let x = f64::from(rect.left()) + 0.5;
     let y = f64::from(rect.top()) + 0.5;
-    let right = f64::from(rect.right()) - 0.5;
-    let bottom = f64::from(rect.bottom()) - 0.5;
+    let right = (f64::from(rect.right()) - 0.5).max(x);
+    let bottom = (f64::from(rect.bottom()) - 0.5).max(y);
     let mut cmds = Vec::with_capacity(8);
     for side in Side::ALL {
         if !edges[side.index()] {
@@ -214,5 +307,47 @@ fn side_segment(side: Side, x: f64, y: f64, right: f64, bottom: f64) -> (PointF,
         Side::Top => (PointF::new(x, y), PointF::new(right, y)),
         Side::Right => (PointF::new(right, y), PointF::new(right, bottom)),
         Side::Bottom => (PointF::new(right, bottom), PointF::new(x, bottom)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn passive_one_pixel_fragments_remain_visible_without_false_edges() {
+        let rect = PixelRect {
+            top_left: Point { x: 2, y: 3 },
+            width: 1,
+            height: 1,
+        };
+        let mut scene = SceneBuilder::default();
+        passive_outline(&mut scene, rect, [false; 4], "#123456");
+        assert!(scene.finish().is_empty());
+        let mut scene = SceneBuilder::default();
+        passive_outline(&mut scene, rect, [true, false, false, false], "#123456");
+        assert!(
+            matches!(&scene.finish()[0], Primitive::RectFill { rect: actual, .. } if *actual == rect)
+        );
+    }
+    #[test]
+    fn passive_thin_lines_draw_only_true_edges() {
+        let mut scene = SceneBuilder::default();
+        passive_outline(
+            &mut scene,
+            PixelRect {
+                top_left: Point { x: 2, y: 3 },
+                width: 1,
+                height: 8,
+            },
+            [true, false, false, false],
+            "#123456",
+        );
+        let commands = scene.finish();
+        let Primitive::StrokePath { path, .. } = &commands[0] else {
+            panic!("Thin fragments use a stroke")
+        };
+        assert_eq!(path.len(), 2);
+        assert!(matches!(path[0], PathCmd::Move(PointF { x: 2.5, .. })));
+        assert!(matches!(path[1], PathCmd::Line(PointF { x: 2.5, .. })));
     }
 }

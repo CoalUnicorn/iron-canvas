@@ -260,6 +260,7 @@ fn pdf_and_svg_stage_the_identical_prepared_scene_with_overlays() {
         selection: vec![range(1, 1, 7, 7)],
         active_cell: Some(coord(1, 1)),
         clipboard: Some(range(5, 5, 6, 6)),
+        range_marks: Vec::new(),
         formula_references: vec![
             FormulaOverlay {
                 sheet: 0,

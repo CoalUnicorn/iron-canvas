@@ -15,7 +15,7 @@ pub use interaction::{
 };
 pub use iron_canvas_core::scene::retained::RenderStrategy;
 use iron_canvas_core::scene::retained::{SceneFingerprint, SceneUpdate};
-pub use overlays::{FormulaOverlay, OverlayState};
+pub use overlays::{FormulaOverlay, OverlayState, RangeMark, RangeMarkError, RangeMarkStyle};
 
 use std::fmt;
 
@@ -67,6 +67,10 @@ pub enum RenderError<E> {
     Preparation(WorksheetCompileError),
     Backend(E),
     SequenceExhausted,
+    InvalidRangeMark {
+        index: usize,
+        reason: RangeMarkError,
+    },
 }
 
 impl<E: fmt::Display> fmt::Display for RenderError<E> {
@@ -75,6 +79,9 @@ impl<E: fmt::Display> fmt::Display for RenderError<E> {
             Self::Preparation(error) => write!(f, "worksheet preparation failed: {error}"),
             Self::Backend(error) => write!(f, "backend frame failed: {error}"),
             Self::SequenceExhausted => f.write_str("render frame sequence exhausted"),
+            Self::InvalidRangeMark { index, reason } => {
+                write!(f, "invalid range mark {index}: {reason:?}")
+            }
         }
     }
 }
@@ -190,6 +197,13 @@ impl<B: RenderBackend> CanvasSession<B> {
         request: &RenderRequest,
         source: ContentSource<'_>,
     ) -> Result<RenderOutcome, RenderError<B::Error>> {
+        if !request.overlays.range_marks.is_empty() {
+            overlays::validate_marks(
+                &request.overlays,
+                workbook.get_worksheets_properties().len(),
+            )
+            .map_err(|(index, reason)| RenderError::InvalidRangeMark { index, reason })?;
+        }
         let sequence = self.next_sequence;
         let next_sequence = sequence
             .checked_add(1)
