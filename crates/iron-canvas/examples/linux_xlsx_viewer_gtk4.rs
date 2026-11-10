@@ -8,7 +8,7 @@ use gtk4::{
 };
 
 #[cfg(target_os = "linux")]
-use iron_canvas::{CanvasSession, RenderRequest, RevisionToken, TextMetricsKey, WorksheetCache};
+use iron_canvas::{CanvasSession, RenderRequest, RevisionToken};
 
 #[cfg(target_os = "linux")]
 use iron_canvas_core::{CanvasTheme, CellCoord};
@@ -31,7 +31,6 @@ struct ViewerState {
     sheets: Vec<(u32, String)>,
     session: CanvasSession<NativeSceneBackend>,
     request: RenderRequest,
-    cache: WorksheetCache,
     /// Scroll position per sheet, so each tab keeps its own top-left cell.
     viewports: Vec<CellCoord>,
 }
@@ -50,7 +49,6 @@ impl ViewerState {
         let first_sheet = sheets.first().map_or(0, |(index, _)| *index);
         Ok(Self {
             workbook,
-            cache: WorksheetCache::new(sheets.len()),
             sheets,
             session: CanvasSession::new(NativeSceneBackend::new(1.0)?),
             request: RenderRequest {
@@ -210,14 +208,12 @@ fn draw_frame(
         workbook,
         session,
         request,
-        cache,
         ..
     } = state;
-    // This cache serves one fixed Pango metric environment.
-    match session.render_cached(cache, workbook, request, TextMetricsKey::new(1, 0)) {
+    match session.render(workbook, request) {
         Ok(outcome) => eprintln!(
-            "sheet={} content_cached={} extended_style_reads={}",
-            outcome.sheet, outcome.content_cached, outcome.extended_style_reads,
+            "sheet={} extended_style_reads={}",
+            outcome.sheet, outcome.extended_style_reads,
         ),
         Err(error) => {
             draw_message(context, &format!("Could not render worksheet: {error}"));
@@ -248,7 +244,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tab_return_draws_cached_content_without_style_reads() {
+    fn tab_return_prepares_current_content() {
         let mut workbook = UserModel::new_empty("tabs", "en", "UTC", "en").unwrap();
         workbook.new_sheet().unwrap();
         workbook.new_sheet().unwrap();
@@ -275,13 +271,8 @@ mod tests {
             draw_frame(&mut state, sheet, &context, 900, 620);
             let frame = state.session.committed_frame().unwrap();
             assert_eq!(frame.sheet, sheet);
-            if frame.sequence == 3 {
-                assert_eq!(frame.worksheet.extended_style_reads, 0);
-            } else {
-                assert!(frame.worksheet.extended_style_reads > 0);
-            }
+            assert!(frame.worksheet.extended_style_reads > 0);
         }
-        assert_eq!(state.cache.len(), 2);
     }
 }
 

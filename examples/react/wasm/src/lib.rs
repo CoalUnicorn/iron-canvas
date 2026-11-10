@@ -3,9 +3,7 @@
 //! This app-specific glue lives under `examples/react`; the reusable
 //! WebAssembly binding in `bindings/wasm` only accepts Iron Canvas scenes.
 
-use iron_canvas::{
-    CanvasSession, OverlayState, RenderRequest, RevisionToken, TextMetricsKey, WorksheetCache,
-};
+use iron_canvas::{CanvasSession, OverlayState, RenderRequest, RevisionToken};
 use iron_canvas_canvas2d::CanvasPainter;
 use iron_canvas_core::{
     CanvasMetrics, CanvasSize, CanvasTheme, CellCoord,
@@ -50,8 +48,6 @@ pub struct Workbook {
     session: CanvasSession<SceneCompilerBackend>,
     workbook_id: u64,
     revision: u64,
-    cache: WorksheetCache,
-    metrics_generation: u64,
 }
 
 #[wasm_bindgen]
@@ -62,11 +58,8 @@ impl Workbook {
         let renderer = CanvasRenderer::new(canvas.clone())?;
         let session = new_session(&canvas)?;
         let workbook = sample_workbook()?;
-        let cache = WorksheetCache::new(visible_sheet_count(&workbook));
         Ok(Workbook {
             workbook,
-            cache,
-            metrics_generation: 0,
             metrics,
             renderer,
             session,
@@ -79,14 +72,9 @@ impl Workbook {
     pub fn resize(&mut self, width: f64, height: f64, dpr: f64) -> Result<(), JsValue> {
         let metrics = metrics_for(width, height, dpr)?;
         if metrics != self.metrics {
-            let generation = self
-                .metrics_generation
-                .checked_add(1)
-                .ok_or_else(|| JsValue::from_str("text metric generation exhausted"))?;
             self.renderer.resize(width, height, dpr)?;
             self.metrics = metrics;
-            self.metrics_generation = generation;
-            self.cache.clear();
+
             self.session.invalidate();
         }
         self.render()
@@ -95,11 +83,6 @@ impl Workbook {
     /// Refresh metric-dependent content after browser fonts change.
     #[wasm_bindgen(js_name = invalidateFonts)]
     pub fn invalidate_fonts(&mut self) -> Result<(), JsValue> {
-        self.metrics_generation = self
-            .metrics_generation
-            .checked_add(1)
-            .ok_or_else(|| JsValue::from_str("text metric generation exhausted"))?;
-        self.cache.clear();
         self.session.invalidate();
         self.render()
     }
@@ -164,7 +147,7 @@ impl Workbook {
             .new_sheet()
             .map_err(|error| JsValue::from_str(&error))?;
         self.revision = revision;
-        self.cache.set_capacity(visible_sheet_count(&self.workbook));
+
         self.render()
     }
 
@@ -181,8 +164,7 @@ impl Workbook {
             .ok_or_else(|| JsValue::from_str("workbook identity exhausted"))?;
         self.workbook = UserModel::from_model(model);
         self.workbook_id = workbook_id;
-        self.cache.clear();
-        self.cache.set_capacity(visible_sheet_count(&self.workbook));
+
         self.revision = 0;
         self.render()
     }
@@ -202,14 +184,14 @@ impl Workbook {
                 workbook_id: self.workbook_id,
                 revision: self.revision,
             },
-            viewport: WorksheetViewport {
-                first_cell: CellCoord {
+            viewport: WorksheetViewport::aligned(
+                CellCoord {
                     row: view.top_row.max(1),
                     col: view.left_column.max(1),
                 },
                 width,
                 height,
-            },
+            ),
             theme: CanvasTheme::light(),
             overlays: OverlayState {
                 active_cell: Some(CellCoord {
@@ -221,12 +203,7 @@ impl Workbook {
         };
 
         self.session
-            .render_cached(
-                &mut self.cache,
-                &self.workbook,
-                &request,
-                TextMetricsKey::new(1, self.metrics_generation),
-            )
+            .render(&self.workbook, &request)
             .map_err(|error| JsValue::from_str(&format!("{error:?}")))?;
         let scene = &self
             .session
@@ -236,14 +213,6 @@ impl Workbook {
             .scene;
         self.renderer.render_grid_scene(scene)
     }
-}
-
-fn visible_sheet_count(workbook: &UserModel<'_>) -> usize {
-    workbook
-        .get_worksheets_properties()
-        .iter()
-        .filter(|sheet| sheet.state == "visible")
-        .count()
 }
 
 fn metrics_for(width: f64, height: f64, dpr: f64) -> Result<CanvasMetrics, JsValue> {
@@ -353,19 +322,19 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn view_changes_keep_revision_and_tab_return_hits_cache() {
+    fn view_changes_keep_revision_and_prepare_current_content() {
         let mut host = host();
         let revision = host.revision;
         host.select_sheet(1).unwrap();
         host.select_sheet(0).unwrap();
         assert_eq!(host.revision, revision);
-        assert_eq!(
+        assert!(
             host.session
                 .committed_frame()
                 .unwrap()
                 .worksheet
-                .extended_style_reads,
-            0
+                .extended_style_reads
+                > 0
         );
         host.scroll_by(2, 1).unwrap();
         assert_eq!(host.revision, revision);
@@ -377,20 +346,20 @@ mod tests {
                 .extended_style_reads
                 > 0
         );
-        assert_eq!(host.cache.len(), 2);
+
         host.select_sheet(1).unwrap();
         host.select_sheet(0).unwrap();
-        assert_eq!(
+        assert!(
             host.session
                 .committed_frame()
                 .unwrap()
                 .worksheet
-                .extended_style_reads,
-            0
+                .extended_style_reads
+                > 0
         );
         host.add_sheet().unwrap();
         assert_eq!(host.revision, revision + 1);
-        assert_eq!(host.cache.capacity(), 3);
+
         host.select_sheet(0).unwrap();
         assert!(
             host.session
@@ -403,14 +372,14 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn font_changes_refresh_generation_and_recompile_content() {
+    fn font_changes_recompile_content() {
         let mut host = host();
         host.select_sheet(1).unwrap();
         let revision = host.revision;
         host.invalidate_fonts().unwrap();
-        assert_eq!(host.metrics_generation, 2);
+
         assert_eq!(host.revision, revision);
-        assert_eq!(host.cache.len(), 1);
+
         assert!(
             host.session
                 .committed_frame()
@@ -431,30 +400,25 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn exhausted_counters_reject_changes_before_model_or_metric_state_changes() {
+    fn exhausted_revision_rejects_changes_before_model_changes() {
         let mut host = host();
         host.revision = u64::MAX;
         let sheets = host.get_sheets().len();
         assert!(host.add_sheet().is_err());
         assert_eq!(host.get_sheets().len(), sheets);
-        host.metrics_generation = u64::MAX;
-        let frame = host.session.committed_frame().cloned();
-        assert!(host.invalidate_fonts().is_err());
-        assert!(host.resize(800.0, 600.0, 1.0).is_err());
-        assert_eq!(host.session.committed_frame(), frame.as_ref());
     }
 
     #[wasm_bindgen_test]
-    fn workbook_replacement_changes_identity_and_clears_old_entries() {
+    fn workbook_replacement_changes_identity_and_content() {
         const XLSX: &[u8] =
             include_bytes!("../../../../crates/iron-canvas-ironcalc/tests/fixtures/cf_tests.xlsx");
         let mut host = host();
         host.select_sheet(1).unwrap();
-        assert_eq!(host.cache.len(), 2);
+
         host.load_xlsx(XLSX, "replacement").unwrap();
         assert_eq!(host.workbook_id, 2);
         assert_eq!(host.revision, 0);
-        assert_eq!(host.cache.len(), 1);
+
         assert!(
             host.session
                 .committed_frame()
@@ -470,6 +434,5 @@ mod tests {
         assert!(host.load_xlsx(XLSX, "rejected").is_err());
         assert_eq!(host.workbook.to_bytes(), before);
         assert_eq!(host.session.committed_frame(), frame.as_ref());
-        assert_eq!(host.cache.len(), 1);
     }
 }

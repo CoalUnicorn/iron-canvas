@@ -5,25 +5,15 @@
 //!
 //! `mode` is `row`, `pixel`, or `both`. `row` moves one row per frame.
 //! `pixel` moves five logical pixels per frame. `plain` omits the selection
-//! overlay. `partial` reports retained-copy planning with a backend that
-//! accepts partial updates and does not paint. The default backend paints
-//! with Cairo and reports `Fresh` because it has no partial update support.
+//! overlay. Each frame prepares the worksheet and paints it with Cairo.
 
 #[cfg(target_os = "linux")]
-use std::{collections::BTreeMap, env, hint::black_box, time::Instant};
+use std::{env, hint::black_box, time::Instant};
 
 #[cfg(target_os = "linux")]
-use iron_canvas::{
-    CanvasSession, OverlayState, RenderBackend, RenderRequest, RevisionToken, TextMetricsKey,
-    WorksheetCache,
-};
+use iron_canvas::{CanvasSession, OverlayState, RenderBackend, RenderRequest, RevisionToken};
 #[cfg(target_os = "linux")]
-use iron_canvas_core::{
-    CanvasTheme, CellCoord,
-    painter::TextMetrics,
-    scene::{GridScene, retained::SceneUpdate},
-    scene_geometry::GridRange,
-};
+use iron_canvas_core::{CanvasTheme, CellCoord, scene_geometry::GridRange};
 #[cfg(target_os = "linux")]
 use iron_canvas_ironcalc::WorksheetViewport;
 #[cfg(target_os = "linux")]
@@ -44,7 +34,6 @@ struct Options {
     mode: String,
     frames: i32,
     plain: bool,
-    partial: bool,
     verbose: bool,
 }
 
@@ -54,7 +43,7 @@ impl Options {
         let mut args = env::args().skip(1);
         let path = args.next().unwrap_or_else(|| {
             eprintln!(
-                "usage: scroll_perf <file.xlsx> [width] [height] [row|pixel|both] [frames] [plain] [partial] [verbose]"
+                "usage: scroll_perf <file.xlsx> [width] [height] [row|pixel|both] [frames] [plain] [verbose]"
             );
             std::process::exit(2);
         });
@@ -75,7 +64,6 @@ impl Options {
             mode,
             frames,
             plain: flags.iter().any(|flag| flag == "plain"),
-            partial: flags.iter().any(|flag| flag == "partial"),
             verbose: flags.iter().any(|flag| flag == "verbose"),
         }
     }
@@ -116,47 +104,6 @@ fn pixel_position(step: i32, row_height: i32) -> (i32, i32) {
     (1 + pixels / row_height, pixels % row_height)
 }
 
-/// Report retained-copy plans without painting. Cairo has no partial update
-/// support, so the default backend always returns `Fresh`.
-#[cfg(target_os = "linux")]
-struct PartialProbe {
-    metrics: NativeSceneBackend,
-}
-
-#[cfg(target_os = "linux")]
-impl RenderBackend for PartialProbe {
-    type StagedFrame = ();
-    type Error = std::convert::Infallible;
-
-    fn metrics(&self) -> &dyn TextMetrics {
-        self.metrics.metrics()
-    }
-
-    fn stage_frame(&mut self, _scene: &GridScene) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    fn commit_frame(&mut self, _staged: ()) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    fn supports_partial_updates(&self) -> bool {
-        true
-    }
-
-    fn retained_scale(&self) -> Option<f64> {
-        Some(1.0)
-    }
-
-    fn stage_update(
-        &mut self,
-        _scene: &GridScene,
-        _update: &SceneUpdate,
-    ) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
 #[cfg(target_os = "linux")]
 fn main() {
     let options = Options::parse();
@@ -170,12 +117,11 @@ fn main() {
     workbook.evaluate();
     let load_ms = load_started.elapsed().as_secs_f64() * 1e3;
     println!(
-        "workbook={} viewport={}x{} overlay={} backend={} load_ms={load_ms:.1}",
+        "workbook={} viewport={}x{} overlay={} backend=cairo load_ms={load_ms:.1}",
         options.path,
         options.width,
         options.height,
-        if options.plain { "none" } else { "selection" },
-        if options.partial { "partial" } else { "cairo" }
+        if options.plain { "none" } else { "selection" }
     );
     let modes: Vec<&str> = match options.mode.as_str() {
         "row" => vec!["row"],
@@ -187,23 +133,12 @@ fn main() {
         }
     };
     for mode in modes {
-        if options.partial {
-            run_mode(
-                &options,
-                &workbook,
-                mode,
-                PartialProbe {
-                    metrics: NativeSceneBackend::new(1.0).expect("metrics backend"),
-                },
-            );
-        } else {
-            run_mode(
-                &options,
-                &workbook,
-                mode,
-                NativeSceneBackend::new(1.0).expect("cairo backend"),
-            );
-        }
+        run_mode(
+            &options,
+            &workbook,
+            mode,
+            NativeSceneBackend::new(1.0).expect("cairo backend"),
+        );
     }
 }
 
@@ -213,18 +148,14 @@ where
     B::Error: std::fmt::Debug,
 {
     let mut session = CanvasSession::new(backend);
-    let mut cache = WorksheetCache::new(1);
     let mut request = scroll_request(options);
     let mut timings = Vec::with_capacity(options.frames.max(0) as usize);
-    let mut strategies = BTreeMap::new();
     let mut cells = 0;
     let mut styles = 0;
 
     // The warm-up frame establishes text metrics, the first pane, and the row
     // height used by the pixel sequence. Measurement starts at the next step.
-    let warm = session
-        .render_cached(&mut cache, workbook, &request, TextMetricsKey::new(1, 0))
-        .expect("warm-up frame");
+    let warm = session.render(workbook, &request).expect("warm-up frame");
     let row_height = if mode == "pixel" {
         session.cell_rect(1, 1).map_or(1, |rect| rect.height.max(1))
     } else {
@@ -248,20 +179,15 @@ where
             }
         }
         let started = Instant::now();
-        let outcome = session
-            .render_cached(&mut cache, workbook, &request, TextMetricsKey::new(1, 0))
-            .expect("frame");
+        let outcome = session.render(workbook, &request).expect("frame");
         let elapsed = started.elapsed().as_secs_f64() * 1e3;
         if options.verbose {
             println!(
-                "frame step={step} {elapsed:.1}ms cells={} styles={} strategy={:?}",
-                outcome.cell_count, outcome.extended_style_reads, outcome.strategy
+                "frame step={step} {elapsed:.1}ms cells={} styles={}",
+                outcome.cell_count, outcome.extended_style_reads
             );
         }
         timings.push(elapsed);
-        *strategies
-            .entry(format!("{:?}", outcome.strategy))
-            .or_insert(0) += 1;
         cells = cells.max(outcome.cell_count);
         styles = styles.max(outcome.extended_style_reads);
     }
@@ -270,13 +196,8 @@ where
     let percentile = |numerator: usize, denominator: usize| {
         timings[(timings.len() * numerator / denominator).min(timings.len() - 1)]
     };
-    let count = strategies
-        .iter()
-        .map(|(name, count)| format!("{name}:{count}"))
-        .collect::<Vec<_>>()
-        .join(",");
     println!(
-        "mode={mode} frames={} cells={cells} styles={styles} median={:.1}ms p90={:.1}ms max={:.1}ms strategies={count}",
+        "mode={mode} frames={} cells={cells} styles={styles} median={:.1}ms p90={:.1}ms max={:.1}ms",
         timings.len(),
         percentile(1, 2),
         percentile(9, 10),

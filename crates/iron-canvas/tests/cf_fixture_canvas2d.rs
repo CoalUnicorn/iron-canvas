@@ -163,7 +163,7 @@ fn cf_fixture_session_paints_colored_primitives_and_preserves_pixels_on_failure(
             assert_eq!(
                 pixels(&canvas),
                 painted,
-                "Fresh retries must be deterministic"
+                "retries produce the same complete frame"
             );
         }
     }
@@ -269,7 +269,9 @@ fn composed_merge_overlay_restores_candidate_pixels_at_both_scales() {
     }
 }
 
-fn assert_fresh(
+// A new session detects stale output from earlier frames.
+// It does not provide an independent reference for compiler output.
+fn assert_new_session_pixels(
     session: &CanvasSession<Canvas2dSceneBackend>,
     model: &UserModel<'_>,
     request: &RenderRequest,
@@ -284,8 +286,9 @@ fn assert_fresh(
         dpr,
     )
     .unwrap();
-    let mut fresh = CanvasSession::new(Canvas2dSceneBackend::new(canvas.clone(), metrics).unwrap());
-    fresh.render_fresh(model, request).unwrap();
+    let mut reference =
+        CanvasSession::new(Canvas2dSceneBackend::new(canvas.clone(), metrics).unwrap());
+    reference.render(model, request).unwrap();
     let actual = pixels(session.backend().canvas());
     let expected = pixels(&canvas);
     let differences = actual.iter().zip(&expected).filter(|(a, b)| a != b).count();
@@ -306,7 +309,7 @@ fn assert_fresh(
     assert_eq!(
         differences,
         0,
-        "retained Canvas2D must match forced Fresh byte for byte: dpr={dpr} offset=({}, {}) first={:?} box={min:?}..{max:?} actual={:?} expected={:?}",
+        "Canvas2D output depends on earlier session state: dpr={dpr} offset=({}, {}) first={:?} box={min:?}..{max:?} actual={:?} expected={:?}",
         request.viewport.scroll.offset_x,
         request.viewport.scroll.offset_y,
         first.map(|index| (index / 4 % device_width, index / 4 / device_width)),
@@ -316,7 +319,7 @@ fn assert_fresh(
 }
 
 #[wasm_bindgen_test]
-fn text_spill_edits_offscreen_sources_and_overlays_match_fresh() {
+fn text_spill_edits_offscreen_sources_and_overlays_match_a_new_session() {
     use iron_canvas_core::scene_geometry::GridRange;
     use ironcalc_base::expressions::types::Area;
 
@@ -365,7 +368,7 @@ fn text_spill_edits_offscreen_sources_and_overlays_match_fresh() {
             overlays: Default::default(),
         };
         session.render(&model, &request).unwrap();
-        assert_fresh(&session, &model, &request, dpr);
+        assert_new_session_pixels(&session, &model, &request, dpr);
         let before = pixels(session.backend().canvas());
         for step in 0..10 {
             match step {
@@ -413,7 +416,7 @@ fn text_spill_edits_offscreen_sources_and_overlays_match_fresh() {
                 request.revision.revision += 1;
             }
             session.render(&model, &request).unwrap();
-            assert_fresh(&session, &model, &request, dpr);
+            assert_new_session_pixels(&session, &model, &request, dpr);
             if step == 0 {
                 assert_ne!(pixels(session.backend().canvas()), before);
             }
@@ -446,14 +449,14 @@ fn spill_paints_over_fills_and_keeps_borders_after_style_changes() {
             text_spill::format(&mut model, color);
             request.revision.revision += 1;
             session.render(&model, &request).unwrap();
-            assert_fresh(&session, &model, &request, dpr);
+            assert_new_session_pixels(&session, &model, &request, dpr);
             let before = pixels(session.backend().canvas());
             let cell = session.cell_rect(2, 2).unwrap();
             let stride = session.backend().canvas().width() as usize * 4;
             model.set_user_input(0, 2, 1, "").unwrap();
             request.revision.revision += 1;
             session.render(&model, &request).unwrap();
-            assert_fresh(&session, &model, &request, dpr);
+            assert_new_session_pixels(&session, &model, &request, dpr);
             assert_ne!(
                 text_spill::interior_pixels(&before, stride, cell, dpr),
                 text_spill::interior_pixels(&pixels(session.backend().canvas()), stride, cell, dpr),
@@ -462,18 +465,17 @@ fn spill_paints_over_fills_and_keeps_borders_after_style_changes() {
             model.set_user_input(0, 2, 1, text_spill::TEXT).unwrap();
             request.revision.revision += 1;
             session.render(&model, &request).unwrap();
-            assert_fresh(&session, &model, &request, dpr);
+            assert_new_session_pixels(&session, &model, &request, dpr);
             assert_eq!(pixels(session.backend().canvas()), before);
         }
     }
 }
 
 #[wasm_bindgen_test]
-fn warm_text_layout_matches_fresh_after_wrap_style_and_metric_changes() {
-    use iron_canvas::{TextMetricsKey, WorksheetCache};
+fn text_layout_updates_after_wrap_style_and_theme_changes() {
     use ironcalc_base::expressions::types::Area;
 
-    let mut model = UserModel::new_empty("text cache", "en", "UTC", "en").unwrap();
+    let mut model = UserModel::new_empty("text layout", "en", "UTC", "en").unwrap();
     let area = Area {
         sheet: 0,
         row: 1,
@@ -499,7 +501,7 @@ fn warm_text_layout_matches_fresh_after_wrap_style_and_metric_changes() {
         let metrics = CanvasMetrics::new(CanvasSize { w: 400.0, h: 300.0 }, dpr).unwrap();
         let mut session =
             CanvasSession::new(Canvas2dSceneBackend::new(make_canvas(), metrics).unwrap());
-        let mut cache = WorksheetCache::new(1);
+
         let mut request = RenderRequest {
             sheet: 0,
             revision: RevisionToken {
@@ -510,40 +512,35 @@ fn warm_text_layout_matches_fresh_after_wrap_style_and_metric_changes() {
             theme: CanvasTheme::light(),
             overlays: Default::default(),
         };
-        let mut key = TextMetricsKey::new(1, 0);
-        session
-            .render_cached(&mut cache, &model, &request, key)
-            .unwrap();
-        assert_fresh(&session, &model, &request, dpr);
+
+        session.render(&model, &request).unwrap();
+        assert_new_session_pixels(&session, &model, &request, dpr);
         for step in 0..6 {
             match step {
-                0 => {} // Equal text with a new revision exercises warm layout.
+                0 => {} // An equal request still prepares text.
                 1 => request.viewport.scroll.first_cell.row = 2,
                 2 => model.set_columns_width(0, 1, 3, 65.0).unwrap(),
                 3 => model.update_range_style(&area, "font.b", "true").unwrap(),
-                4 => key = TextMetricsKey::new(1, 1),
+                4 => request.theme.default_text_color = "#654321".into(),
                 _ => session.invalidate(),
             }
             request.revision.revision += 1;
-            let outcome = session
-                .render_cached(&mut cache, &model, &request, key)
-                .unwrap();
-            assert!(!outcome.content_cached);
+            let outcome = session.render(&model, &request).unwrap();
+
             assert!(outcome.extended_style_reads > 0);
-            assert_fresh(&session, &model, &request, dpr);
+            assert_new_session_pixels(&session, &model, &request, dpr);
         }
     }
 }
 
 #[wasm_bindgen_test]
-fn offset_viewports_miss_content_cache_keep_metadata_and_match_fresh() {
-    use iron_canvas::{RenderStrategy, TextMetricsKey, WorksheetCache};
+fn offset_viewports_repaint_and_keep_queries_correct() {
     use ironcalc_base::types::Link;
 
-    let mut model = UserModel::new_empty("offset cache", "en", "UTC", "en").unwrap();
+    let mut model = UserModel::new_empty("offset viewport", "en", "UTC", "en").unwrap();
     model.set_rows_height(0, 1, 20, 24.0).unwrap();
     model.set_columns_width(0, 1, 20, 60.0).unwrap();
-    model.set_user_input(0, 5, 5, "offset cache").unwrap();
+    model.set_user_input(0, 5, 5, "offset viewport").unwrap();
     model
         .set_cell_link(
             0,
@@ -571,62 +568,30 @@ fn offset_viewports_miss_content_cache_keep_metadata_and_match_fresh() {
     let metrics = CanvasMetrics::new(CanvasSize { w: 400.0, h: 300.0 }, dpr).unwrap();
     let mut session =
         CanvasSession::new(Canvas2dSceneBackend::new(canvas.clone(), metrics).unwrap());
-    let mut cache = WorksheetCache::new(2);
-    let key = TextMetricsKey::new(1, 0);
 
-    let first = session
-        .render_cached(&mut cache, &model, &request, key)
-        .unwrap();
-    assert!(!first.content_cached);
-    let same = session
-        .render_cached(&mut cache, &model, &request, key)
-        .unwrap();
-    assert!(same.content_cached);
-    assert_eq!(same.strategy, RenderStrategy::Reuse);
+    session.render(&model, &request).unwrap();
+    session.render(&model, &request).unwrap();
 
     request.viewport.scroll.offset_x = 7;
     request.viewport.scroll.offset_y = 5;
-    let moved = session
-        .render_cached(&mut cache, &model, &request, key)
-        .unwrap();
-    assert!(
-        !moved.content_cached,
-        "an offset-only change is a content miss"
-    );
-    assert!(
-        moved.metadata_reused,
-        "link and merge metadata survive the move"
-    );
-    assert_eq!(moved.strategy, RenderStrategy::Fresh);
-    assert_fresh(&session, &model, &request, dpr);
-    let repeat = session
-        .render_cached(&mut cache, &model, &request, key)
-        .unwrap();
-    assert!(repeat.content_cached);
-    assert_eq!(repeat.strategy, RenderStrategy::Reuse);
+    session.render(&model, &request).unwrap();
+    assert_new_session_pixels(&session, &model, &request, dpr);
+    session.render(&model, &request).unwrap();
 
-    // A failed preparation keeps the committed frame and the cache entry.
+    // A failed preparation keeps the committed frame.
     let frame = session.committed_frame().cloned();
     let before = pixels(&canvas);
     let mut invalid = request.clone();
     invalid.viewport.scroll.offset_x = 10_000;
-    assert!(
-        session
-            .render_cached(&mut cache, &model, &invalid, key)
-            .is_err()
-    );
+    assert!(session.render(&model, &invalid).is_err());
     assert_eq!(session.committed_frame(), frame.as_ref());
     assert_eq!(pixels(&canvas), before);
-    let retry = session
-        .render_cached(&mut cache, &model, &request, key)
-        .unwrap();
-    assert!(retry.content_cached);
-    assert_eq!(retry.strategy, RenderStrategy::Reuse);
+    session.render(&model, &request).unwrap();
     assert_eq!(pixels(&canvas), before);
 }
 
 #[wasm_bindgen_test]
-fn selection_union_headers_freeze_and_removal_match_fresh_at_four_scales() {
+fn selection_union_headers_freeze_and_removal_match_a_new_session_at_four_scales() {
     use iron_canvas::{
         AreaId, SelectionArea, SelectionKind, SelectionMode, SelectionSnapshot, SelectionTarget,
     };
@@ -693,12 +658,12 @@ fn selection_union_headers_freeze_and_removal_match_fresh_at_four_scales() {
             },
         ];
         request.overlays.selection_snapshot = Some(snapshot(vec![first, second]));
-        assert_eq!(
+        assert!(
             session
                 .render(&model, &request)
                 .unwrap()
-                .extended_style_reads,
-            0
+                .extended_style_reads
+                > 0
         );
         let union = pixels(&canvas);
         for point in points {
@@ -711,7 +676,7 @@ fn selection_union_headers_freeze_and_removal_match_fresh_at_four_scales() {
                 "one fill at {point:?}, scale {dpr}"
             );
         }
-        assert_fresh(&session, &model, &request, dpr);
+        assert_new_session_pixels(&session, &model, &request, dpr);
         let old_frame = session.committed_frame().cloned();
         request.revision.workbook_id = 2;
         assert!(session.render(&model, &request).is_err());
@@ -720,19 +685,19 @@ fn selection_union_headers_freeze_and_removal_match_fresh_at_four_scales() {
         request.revision.workbook_id = 1;
         request.viewport.scroll.first_cell = cell(4, 4);
         session.render(&model, &request).unwrap();
-        assert_fresh(&session, &model, &request, dpr);
+        assert_new_session_pixels(&session, &model, &request, dpr);
         request.overlays.selection_snapshot = None;
         session.render(&model, &request).unwrap();
-        assert_fresh(&session, &model, &request, dpr);
+        assert_new_session_pixels(&session, &model, &request, dpr);
     }
 }
 
 #[wasm_bindgen_test]
-fn shared_cache_tab_returns_and_pane_overlays_match_fresh() {
-    use iron_canvas::{OverlayState, RenderStrategy, TextMetricsKey, WorksheetCache};
+fn sheet_changes_and_pane_overlays_match_a_new_session() {
+    use iron_canvas::OverlayState;
     use iron_canvas_core::scene_geometry::GridRange;
 
-    let mut model = UserModel::new_empty("cached panes", "en", "UTC", "en").unwrap();
+    let mut model = UserModel::new_empty("panes", "en", "UTC", "en").unwrap();
     model.new_sheet().unwrap();
     for sheet in 0..2 {
         for row in 1..20 {
@@ -747,7 +712,7 @@ fn shared_cache_tab_returns_and_pane_overlays_match_fresh() {
             CanvasSession::new(Canvas2dSceneBackend::new(make_canvas(), metrics).unwrap());
         let mut second =
             CanvasSession::new(Canvas2dSceneBackend::new(make_canvas(), metrics).unwrap());
-        let mut cache = WorksheetCache::new(2);
+
         let mut request = RenderRequest {
             sheet: 0,
             revision: RevisionToken {
@@ -758,74 +723,42 @@ fn shared_cache_tab_returns_and_pane_overlays_match_fresh() {
             theme: CanvasTheme::light(),
             overlays: Default::default(),
         };
-        let key = TextMetricsKey::new(1, 0);
+
         for sheet in [0, 1, 0] {
             request.sheet = sheet;
-            let outcome = first
-                .render_cached(&mut cache, &model, &request, key)
-                .unwrap();
-            assert_eq!(outcome.strategy, RenderStrategy::Fresh);
-            if outcome.sequence == 3 {
-                assert!(outcome.content_cached);
-                assert_eq!(outcome.extended_style_reads, 0);
-            }
-            assert_fresh(&first, &model, &request, dpr);
+            let outcome = first.render(&model, &request).unwrap();
+
+            assert!(outcome.extended_style_reads > 0);
+            assert_new_session_pixels(&first, &model, &request, dpr);
         }
         request.overlays.selection = vec![GridRange {
             first: CellCoord { row: 2, col: 1 },
             last: CellCoord { row: 3, col: 2 },
         }];
         request.overlays.active_cell = Some(CellCoord { row: 2, col: 1 });
-        assert!(
-            second
-                .render_cached(&mut cache, &model, &request, key)
-                .unwrap()
-                .content_cached
-        );
-        assert_fresh(&second, &model, &request, dpr);
-        assert!(
-            first
-                .render_cached(&mut cache, &model, &request, key)
-                .unwrap()
-                .content_cached
-        );
-        assert_fresh(&first, &model, &request, dpr);
+        second.render(&model, &request).unwrap();
+        assert_new_session_pixels(&second, &model, &request, dpr);
+        first.render(&model, &request).unwrap();
+        assert_new_session_pixels(&first, &model, &request, dpr);
         request.overlays = OverlayState::default();
-        first
-            .render_cached(&mut cache, &model, &request, key)
-            .unwrap();
-        assert_fresh(&first, &model, &request, dpr);
+        first.render(&model, &request).unwrap();
+        assert_new_session_pixels(&first, &model, &request, dpr);
         request.viewport.scroll.first_cell.row = 2;
-        assert!(
-            !first
-                .render_cached(&mut cache, &model, &request, key)
-                .unwrap()
-                .content_cached
-        );
-        assert_fresh(&first, &model, &request, dpr);
+        first.render(&model, &request).unwrap();
+        assert_new_session_pixels(&first, &model, &request, dpr);
         first.invalidate();
-        assert!(
-            !first
-                .render_cached(&mut cache, &model, &request, key)
-                .unwrap()
-                .content_cached
-        );
-        assert_fresh(&first, &model, &request, dpr);
-        let next = TextMetricsKey::new(1, 1);
-        let outcome = first
-            .render_cached(&mut cache, &model, &request, next)
-            .unwrap();
-        assert!(!outcome.content_cached);
-        assert_eq!(outcome.strategy, RenderStrategy::Fresh);
-        assert_fresh(&first, &model, &request, dpr);
+        first.render(&model, &request).unwrap();
+        assert_new_session_pixels(&first, &model, &request, dpr);
+        first.render(&model, &request).unwrap();
+
+        assert_new_session_pixels(&first, &model, &request, dpr);
     }
 }
 #[wasm_bindgen_test]
-fn retained_damage_scroll_overlay_and_revert_match_fresh() {
-    use iron_canvas::RenderStrategy;
+fn edits_scroll_overlays_and_reverts_match_a_new_session() {
     use iron_canvas_core::scene_geometry::GridRange;
     for dpr in [1.0, 1.25, 1.3, 1.5] {
-        let mut model = UserModel::new_empty("retained", "en", "UTC", "en").unwrap();
+        let mut model = UserModel::new_empty("complete frames", "en", "UTC", "en").unwrap();
         model.set_rows_height(0, 1, 80, 24.0).unwrap();
         model.set_columns_width(0, 1, 20, 80.0).unwrap();
         for row in 1..40 {
@@ -849,62 +782,43 @@ fn retained_damage_scroll_overlay_and_revert_match_fresh() {
         let mut s = CanvasSession::new(Canvas2dSceneBackend::new(make_canvas(), metrics).unwrap());
         s.render(&model, &request).unwrap();
         let same = s.render(&model, &request).unwrap();
-        assert_eq!(same.strategy, RenderStrategy::Reuse);
-        assert_eq!(same.extended_style_reads, 0);
+
+        assert!(same.extended_style_reads > 0);
         for text in ["changed", "6-3", ""] {
             model.set_user_input(0, 6, 3, text).unwrap();
             request.revision.revision += 1;
-            assert_eq!(
-                s.render(&model, &request).unwrap().strategy,
-                RenderStrategy::Damage
-            );
-            assert_fresh(&s, &model, &request, dpr);
+            s.render(&model, &request).unwrap();
+            assert_new_session_pixels(&s, &model, &request, dpr);
         }
         for row in [2, 3, 2, 1] {
             request.viewport.scroll.first_cell.row = row;
-            assert_eq!(
-                s.render(&model, &request).unwrap().strategy,
-                if dpr == 1.3 {
-                    RenderStrategy::Fresh
-                } else {
-                    RenderStrategy::Blit
-                }
-            );
-            assert_fresh(&s, &model, &request, dpr);
+            s.render(&model, &request).unwrap();
+            assert_new_session_pixels(&s, &model, &request, dpr);
         }
         request.overlays.selection = vec![GridRange {
             first: CellCoord { row: 3, col: 2 },
             last: CellCoord { row: 7, col: 4 },
         }];
         request.overlays.active_cell = Some(CellCoord { row: 4, col: 3 });
-        assert_eq!(s.render(&model, &request).unwrap().extended_style_reads, 0);
-        assert_fresh(&s, &model, &request, dpr);
+        assert!(s.render(&model, &request).unwrap().extended_style_reads > 0);
+        assert_new_session_pixels(&s, &model, &request, dpr);
         request.overlays = Default::default();
         s.render(&model, &request).unwrap();
-        assert_fresh(&s, &model, &request, dpr);
+        assert_new_session_pixels(&s, &model, &request, dpr);
         model.set_frozen_rows_count(0, 2).unwrap();
         model.set_frozen_columns_count(0, 2).unwrap();
         model.set_rows_hidden(0, 4, 4, true).unwrap();
         model.set_columns_hidden(0, 3, 3, true).unwrap();
         request.revision.revision += 1;
-        assert_eq!(
-            s.render(&model, &request).unwrap().strategy,
-            RenderStrategy::Fresh
-        );
-        assert_fresh(&s, &model, &request, dpr);
+        s.render(&model, &request).unwrap();
+        assert_new_session_pixels(&s, &model, &request, dpr);
         model.set_user_input(0, 6, 5, "frozen edit").unwrap();
         request.revision.revision += 1;
-        assert_eq!(
-            s.render(&model, &request).unwrap().strategy,
-            RenderStrategy::Damage
-        );
-        assert_fresh(&s, &model, &request, dpr);
+        s.render(&model, &request).unwrap();
+        assert_new_session_pixels(&s, &model, &request, dpr);
         request.theme = CanvasTheme::dark();
-        assert_eq!(
-            s.render(&model, &request).unwrap().strategy,
-            RenderStrategy::Fresh
-        );
-        assert_fresh(&s, &model, &request, dpr);
+        s.render(&model, &request).unwrap();
+        assert_new_session_pixels(&s, &model, &request, dpr);
     }
 }
 #[wasm_bindgen_test]
@@ -955,16 +869,14 @@ fn cf_revisions_repaint_visible_results_of_offscreen_edits() {
         let outcome = s.render(&model, &request).unwrap();
         assert!(outcome.extended_style_reads > 0);
         assert_ne!(pixels(s.backend().canvas()), before);
-        assert_fresh(&s, &model, &request, dpr);
+        assert_new_session_pixels(&s, &model, &request, dpr);
     }
 }
 
 #[wasm_bindgen_test]
-fn vertical_pixel_blit_matches_fresh_at_four_scales() {
-    use iron_canvas::RenderStrategy;
-
+fn pixel_scrolling_matches_a_new_session_at_four_scales() {
     for dpr in [1.0, 1.25, 1.5, 2.0] {
-        let mut model = UserModel::new_empty("pixel blit", "en", "UTC", "en").unwrap();
+        let mut model = UserModel::new_empty("pixel scroll", "en", "UTC", "en").unwrap();
         model.set_rows_height(0, 1, 80, 24.0).unwrap();
         model.set_columns_width(0, 1, 20, 80.0).unwrap();
         for row in 1..40 {
@@ -997,49 +909,33 @@ fn vertical_pixel_blit_matches_fresh_at_four_scales() {
         session.render(&model, &request).unwrap();
         for offset in [4, 8, 4, 0] {
             request.viewport.scroll.offset_y = offset;
-            let outcome = session.render(&model, &request).unwrap();
-            assert_eq!(
-                outcome.strategy,
-                RenderStrategy::Blit,
-                "offset {offset} at scale {dpr}"
-            );
-            assert_fresh(&session, &model, &request, dpr);
+            session.render(&model, &request).unwrap();
+            assert_new_session_pixels(&session, &model, &request, dpr);
         }
-        // Horizontal pixel movement stays on the Fresh path.
+        // Check horizontal pixel movement.
         request.viewport.scroll.offset_x = 4;
-        assert_eq!(
-            session.render(&model, &request).unwrap().strategy,
-            RenderStrategy::Fresh
-        );
+        session.render(&model, &request).unwrap();
         request.viewport.scroll.offset_x = 0;
         session.render(&model, &request).unwrap();
         if dpr == 1.25 {
             // One logical pixel is not an integral device pixel at 1.25.
             request.viewport.scroll.offset_y = 3;
-            assert_eq!(
-                session.render(&model, &request).unwrap().strategy,
-                RenderStrategy::Fresh
-            );
+            session.render(&model, &request).unwrap();
             request.viewport.scroll.offset_y = 4;
             session.render(&model, &request).unwrap();
         }
-        // Frozen panes remain outside this optimization.
+        // Check scrolling beside frozen panes.
         model.set_frozen_rows_count(0, 1).unwrap();
         request.viewport.scroll.first_cell.row = 2;
         request.viewport.scroll.offset_y = 0;
-        assert_eq!(
-            session.render(&model, &request).unwrap().strategy,
-            RenderStrategy::Fresh
-        );
+        session.render(&model, &request).unwrap();
     }
 }
 
 #[wasm_bindgen_test]
-fn active_cell_overlay_survives_row_boundary_blits() {
-    use iron_canvas::RenderStrategy;
-
+fn active_cell_overlay_survives_scroll_across_row_boundaries() {
     for dpr in [1.0, 1.25, 1.5, 2.0] {
-        let mut model = UserModel::new_empty("active blit", "en", "UTC", "en").unwrap();
+        let mut model = UserModel::new_empty("active scroll", "en", "UTC", "en").unwrap();
         model.set_rows_height(0, 1, 80, 24.0).unwrap();
         model.set_columns_width(0, 1, 20, 80.0).unwrap();
         for row in 1..40 {
@@ -1082,21 +978,14 @@ fn active_cell_overlay_survives_row_boundary_blits() {
         ] {
             request.viewport.scroll.first_cell.row = row;
             request.viewport.scroll.offset_y = offset;
-            let outcome = session.render(&model, &request).unwrap();
-            assert_eq!(
-                outcome.strategy,
-                RenderStrategy::Blit,
-                "row {row} offset {offset} at {dpr}"
-            );
-            assert_fresh(&session, &model, &request, dpr);
+            session.render(&model, &request).unwrap();
+            assert_new_session_pixels(&session, &model, &request, dpr);
         }
     }
 }
 
 #[wasm_bindgen_test]
 fn active_cell_entering_and_leaving_the_viewport_repaints_its_overlay() {
-    use iron_canvas::RenderStrategy;
-
     for dpr in [1.0, 1.25] {
         let mut model = UserModel::new_empty("active offscreen", "en", "UTC", "en").unwrap();
         model.set_rows_height(0, 1, 80, 24.0).unwrap();
@@ -1128,21 +1017,14 @@ fn active_cell_entering_and_leaving_the_viewport_repaints_its_overlay() {
         for (row, offset) in [(2, 0), (6, 4), (10, 0), (16, 0), (16, 8), (10, 0), (2, 0)] {
             request.viewport.scroll.first_cell.row = row;
             request.viewport.scroll.offset_y = offset;
-            let outcome = session.render(&model, &request).unwrap();
-            assert_eq!(
-                outcome.strategy,
-                RenderStrategy::Blit,
-                "row {row} offset {offset} at {dpr}"
-            );
-            assert_fresh(&session, &model, &request, dpr);
+            session.render(&model, &request).unwrap();
+            assert_new_session_pixels(&session, &model, &request, dpr);
         }
     }
 }
 
 #[wasm_bindgen_test]
 fn moving_active_cell_during_scroll_does_not_copy_old_overlay_ink() {
-    use iron_canvas::RenderStrategy;
-
     for dpr in [1.0, 1.25, 1.5] {
         let mut model = UserModel::new_empty("moving active", "en", "UTC", "en").unwrap();
         model.set_rows_height(0, 1, 80, 24.0).unwrap();
@@ -1183,29 +1065,16 @@ fn moving_active_cell_during_scroll_does_not_copy_old_overlay_ink() {
                 last: CellCoord { row, col: 3 },
             }];
             request.overlays.active_cell = Some(CellCoord { row, col: 2 });
-            let outcome = session.render(&model, &request).unwrap();
-            let integral = (f64::from(offset) * dpr).fract() == 0.0;
-            assert_eq!(
-                outcome.strategy,
-                if integral {
-                    RenderStrategy::Blit
-                } else {
-                    RenderStrategy::Fresh
-                },
-                "row {row} offset {offset} at {dpr}"
-            );
-            assert_fresh(&session, &model, &request, dpr);
+            session.render(&model, &request).unwrap();
+            assert_new_session_pixels(&session, &model, &request, dpr);
         }
     }
 }
 
 #[wasm_bindgen_test]
-fn failed_partial_updates_keep_pixels_queries_and_fingerprints_until_retry() {
-    use iron_canvas::{RenderBackend, RenderStrategy};
-    use iron_canvas_core::{
-        painter::TextMetrics,
-        scene::{GridScene, retained::SceneUpdate},
-    };
+fn failed_frames_keep_pixels_and_queries_until_retry() {
+    use iron_canvas::RenderBackend;
+    use iron_canvas_core::{painter::TextMetrics, scene::GridScene};
     use ironcalc_base::types::Link;
     use std::{cell::Cell, rc::Rc};
     struct Failing {
@@ -1218,21 +1087,8 @@ fn failed_partial_updates_keep_pixels_queries_and_fingerprints_until_retry() {
         fn metrics(&self) -> &dyn TextMetrics {
             self.inner.metrics()
         }
-        fn retained_scale(&self) -> Option<f64> {
-            self.inner.retained_scale()
-        }
-        fn supports_partial_updates(&self) -> bool {
-            true
-        }
         fn stage_frame(&mut self, s: &GridScene) -> Result<Self::StagedFrame, Self::Error> {
-            self.inner.stage_frame(s)
-        }
-        fn stage_update(
-            &mut self,
-            s: &GridScene,
-            u: &SceneUpdate,
-        ) -> Result<Self::StagedFrame, Self::Error> {
-            let staged = self.inner.stage_update(s, u)?;
+            let staged = self.inner.stage_frame(s)?;
             if self.fail.get() == 1 {
                 Err("late stage".into())
             } else {
@@ -1309,7 +1165,6 @@ fn failed_partial_updates_keep_pixels_queries_and_fingerprints_until_retry() {
     fail.set(0);
     let done = session.render(&model, &request).unwrap();
     assert_eq!(done.sequence, 2);
-    assert_eq!(done.strategy, RenderStrategy::Reuse);
     assert_ne!(session.link_at(point), link.as_ref());
     assert_eq!(pixels(&canvas), old);
     model.set_user_input(0, 3, 2, "new pixels").unwrap();
@@ -1320,21 +1175,15 @@ fn failed_partial_updates_keep_pixels_queries_and_fingerprints_until_retry() {
         assert_eq!(pixels(&canvas), old);
     }
     fail.set(0);
-    assert_eq!(
-        session.render(&model, &request).unwrap().strategy,
-        RenderStrategy::Damage
-    );
+    session.render(&model, &request).unwrap();
     model.set_user_input(0, 3, 2, "").unwrap();
     request.revision.revision += 1;
-    assert_eq!(
-        session.render(&model, &request).unwrap().strategy,
-        RenderStrategy::Damage
-    );
+    session.render(&model, &request).unwrap();
     assert_eq!(pixels(&canvas), old);
 }
 
 #[wasm_bindgen_test]
-fn fixture_cf_edits_match_fresh_with_translucent_background() {
+fn fixture_cf_edits_match_a_new_session_with_translucent_background() {
     let book = load_from_xlsx_bytes(FIXTURE, "cf_tests", "en", "UTC").unwrap();
     let mut model = UserModel::from_model(Model::from_workbook(book, "en").unwrap());
     for sheet in [0, 1] {
@@ -1370,7 +1219,7 @@ fn fixture_cf_edits_match_fresh_with_translucent_background() {
                 .unwrap();
             request.revision.revision += 1;
             session.render(&model, &request).unwrap();
-            assert_fresh(&session, &model, &request, 1.25);
+            assert_new_session_pixels(&session, &model, &request, 1.25);
         }
     }
 }
@@ -1379,7 +1228,7 @@ fn fixture_cf_edits_match_fresh_with_translucent_background() {
 mod text_wrap;
 
 #[wasm_bindgen_test]
-fn unicode_wrap_and_autofit_match_fresh_after_font_changes() {
+fn unicode_wrap_and_autofit_match_a_new_session_after_font_changes() {
     use iron_canvas_core::{
         painter::TextBaseline,
         scene::{Primitive, RenderBackend},
@@ -1395,7 +1244,7 @@ fn unicode_wrap_and_autofit_match_fresh_after_font_changes() {
         );
         text_wrap::fit(&mut model, session.backend().metrics());
         session.render(&model, &request).unwrap();
-        assert_fresh(&session, &model, &request, dpr);
+        assert_new_session_pixels(&session, &model, &request, dpr);
         // Check actual Canvas font extents, not only equality of two render paths.
         let frame = iron_canvas_ironcalc::WorksheetCompiler::new()
             .prepare(
@@ -1439,10 +1288,10 @@ fn unicode_wrap_and_autofit_match_fresh_after_font_changes() {
             text_wrap::fit(&mut model, session.backend().metrics());
             request.revision.revision += 1;
             session.render(&model, &request).unwrap();
-            assert_fresh(&session, &model, &request, dpr);
+            assert_new_session_pixels(&session, &model, &request, dpr);
         }
         session.invalidate();
         session.render(&model, &request).unwrap();
-        assert_fresh(&session, &model, &request, dpr);
+        assert_new_session_pixels(&session, &model, &request, dpr);
     }
 }

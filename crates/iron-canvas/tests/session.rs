@@ -1,6 +1,5 @@
 use iron_canvas::{
-    CanvasSession, HostIntent, RenderBackend, RenderError, RenderRequest, RenderStrategy,
-    RevisionToken,
+    CanvasSession, HostIntent, RenderBackend, RenderError, RenderRequest, RevisionToken,
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord, PixelRect, Point,
@@ -134,26 +133,29 @@ fn revision_theme_and_workbook_replacement_recompile_visible_content() {
 }
 
 #[test]
-fn render_fresh_reads_blocks_again_after_a_warm_frame() {
+fn repeated_requests_prepare_and_stage_complete_frames() {
     let mut workbook = UserModel::new_empty("fresh", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "first").unwrap();
     workbook.set_user_input(0, 2, 2, "second").unwrap();
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut session = CanvasSession::new(FailingBackend {
+        svg: SvgSceneBackend::new(),
+        fail_stage: false,
+        fail_commit: false,
+        stages: 0,
+    });
     let request = request();
     let warm = session.render(&workbook, &request).unwrap();
     assert!(warm.extended_style_reads > 0, "{warm:?}");
     let warmed = session.committed_frame().unwrap().worksheet.scene.clone();
-    // The session block cache now holds every block of this rectangle.
-    let fresh = session.render_fresh(&workbook, &request).unwrap();
-    assert_eq!(fresh.strategy, RenderStrategy::Fresh);
-    // Block reuse would leave only fallback reads and make the reference
-    // frame depend on the warm one. Fresh must repeat the same engine reads.
+    let fresh = session.render(&workbook, &request).unwrap();
     assert_eq!(fresh.extended_style_reads, warm.extended_style_reads);
+    assert_eq!(fresh.sequence, warm.sequence + 1);
+    assert_eq!(session.backend().stages, 2);
     assert_eq!(session.committed_frame().unwrap().worksheet.scene, warmed);
 }
 
 #[test]
-fn content_invalidation_clears_block_and_committed_reuse() {
+fn edits_without_revision_changes_reach_the_next_frame() {
     let mut workbook = UserModel::new_empty("invalidate", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "old").unwrap();
     let request = request();
@@ -162,19 +164,18 @@ fn content_invalidation_clears_block_and_committed_reuse() {
     assert!(warm.extended_style_reads > 0);
     assert!(session.backend().document().unwrap().contains("old"));
 
-    // An identical request reuses the committed frame. A workbook write
-    // without a revision advance is invisible until the host invalidates
-    // content.
+    // A request reads the current model even when its revision stays equal.
     workbook.set_user_input(0, 1, 1, "new").unwrap();
-    let stale = session.render(&workbook, &request).unwrap();
-    assert_eq!(stale.extended_style_reads, 0);
-    assert!(session.backend().document().unwrap().contains("old"));
-
-    session.invalidate_content();
     let refreshed = session.render(&workbook, &request).unwrap();
-    // A cleared block cache forces engine block reads again.
     assert!(refreshed.extended_style_reads > 0);
     assert!(session.backend().document().unwrap().contains("new"));
+    assert!(
+        !session
+            .backend()
+            .document()
+            .unwrap()
+            .contains(">old</text>")
+    );
 }
 
 #[test]
@@ -215,13 +216,14 @@ fn prepared_axes_are_validated_and_used_by_the_session() {
     plain.render(&workbook, &request).unwrap();
     assert_eq!(with_axes, plain.committed_frame().unwrap().worksheet.scene);
 
-    // A reference frame reads dimensions from the model, not from the axes.
+    // Clear supplied axes to return to dimensions from the model.
     session.set_axes(Some(Rc::new(axes.as_ref().clone().with_scope(AxesScope {
         workbook_id: 1,
         sheet_id,
         revision: 99,
     }))));
-    assert!(session.render_fresh(&workbook, &request).is_ok());
+    session.set_axes(None);
+    assert!(session.render(&workbook, &request).is_ok());
 }
 
 #[test]

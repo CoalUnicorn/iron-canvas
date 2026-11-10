@@ -2,7 +2,6 @@
 //!
 //! Each paint pass shares its command buffer. Each command owns its path and
 //! dash buffers. A scene clone shares complete passes and their contents.
-pub mod retained;
 
 use crate::geometry::path::{Path, PathCmd, PointF};
 use crate::painter::{
@@ -95,45 +94,6 @@ impl GridScene {
         for pass in &self.passes {
             for op in pass.iter() {
                 op.paint(painter);
-            }
-        }
-        painter.pop_clip();
-    }
-    /// Cull commands outside a backend's device-aligned repair clip.
-    /// The backend owns the actual clip; this does not introduce a second edge.
-    pub fn paint_regions(&self, painter: &impl Painter, regions: &[PixelRect]) {
-        painter.push_clip(self.clip);
-        let mut clips = vec![(self.clip, true)];
-        for pass in &self.passes {
-            for op in pass.iter() {
-                let clip = clips.last().expect("root clip").0;
-                match op {
-                    Primitive::Clip { rect } => {
-                        let inner = clip.intersection(*rect).unwrap_or_default();
-                        let active = regions.iter().any(|r| inner.intersection(*r).is_some());
-                        if active {
-                            painter.push_clip(*rect);
-                        }
-                        clips.push((inner, active));
-                    }
-                    Primitive::EndClip => {
-                        if clips.len() > 1 && clips.pop().is_some_and(|c| c.1) {
-                            painter.pop_clip();
-                        }
-                    }
-                    _ => {
-                        if clip.width > 0
-                            && clip.height > 0
-                            && retained::coverage(op, clip, crate::Point::default()).is_some_and(
-                                |coverage| {
-                                    regions.iter().any(|r| coverage.intersection(*r).is_some())
-                                },
-                            )
-                        {
-                            op.paint(painter);
-                        }
-                    }
-                }
             }
         }
         painter.pop_clip();
@@ -347,7 +307,7 @@ impl SceneBuilder {
 }
 
 /// A backend stages a complete scene without changing visible output.
-/// A failed stage or commit must preserve the previous visible frame.
+/// A failed stage or commit preserves the previous visible frame.
 /// A successful commit publishes the staged output in one operation.
 pub trait RenderBackend {
     type StagedFrame;
@@ -356,21 +316,5 @@ pub trait RenderBackend {
     fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error>;
     /// Drop backend measurement memoization after fonts or metrics change.
     fn invalidate_metrics(&mut self) {}
-    /// Return a fixed raster scale when this backend implements retained updates.
-    fn retained_scale(&self) -> Option<f64> {
-        None
-    }
-    /// Enable partial raster repair only after backend pixel-equivalence checks.
-    fn supports_partial_updates(&self) -> bool {
-        false
-    }
-    /// Default export behavior always produces a complete document.
-    fn stage_update(
-        &mut self,
-        scene: &GridScene,
-        _update: &retained::SceneUpdate,
-    ) -> Result<Self::StagedFrame, Self::Error> {
-        self.stage_frame(scene)
-    }
     fn commit_frame(&mut self, staged: Self::StagedFrame) -> Result<(), Self::Error>;
 }

@@ -208,10 +208,7 @@ fn snapshots_override_legacy_input_and_union_fills_headers_without_multi_area_ha
     assert_eq!(geometry.panes.len(), 4);
     request.overlays.selection = vec![range(1, 1, 1, 1)];
     request.overlays.active_cell = Some(coord(1, 1));
-    assert_eq!(
-        session.render(&w, &request).unwrap().extended_style_reads,
-        0
-    );
+    assert!(session.render(&w, &request).unwrap().extended_style_reads > 0);
     assert_eq!(session.committed_frame().unwrap().worksheet.scene, scene);
     let before = session.committed_frame().cloned();
     request.revision.workbook_id = 2;

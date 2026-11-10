@@ -144,10 +144,6 @@ fn run_fills_reduce_rectangles_and_preserve_native_pixels_and_queries() {
             // Only ordinary backgrounds change. Other passes include merge restoration.
             assert_eq!(reference.scene.passes[1..], candidate.scene.passes[1..]);
             assert!(fills(&candidate) < fills(&reference));
-            assert_eq!(
-                iron_canvas_core::scene::retained::SceneFingerprint::new(&reference.scene),
-                iron_canvas_core::scene::retained::SceneFingerprint::new(&candidate.scene)
-            );
             let a = backend.stage_frame(&reference.scene).unwrap();
             let b = backend.stage_frame(&candidate.scene).unwrap();
             let mut pixels = Vec::new();
