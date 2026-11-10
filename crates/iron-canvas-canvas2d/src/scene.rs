@@ -71,14 +71,10 @@ impl RenderBackend for Canvas2dSceneBackend {
             f64::from(canvas.width()),
             f64::from(canvas.height()),
         );
-        painter.invalidate_cache();
         painter.apply_dpr_transform(self.metrics.dpr());
         painter.reset_text_defaults();
         scene.paint(&painter);
         Ok(canvas)
-    }
-    fn invalidate_metrics(&mut self) {
-        self.metrics_painter.clear_measure_cache();
     }
     fn commit_frame(&mut self, staged: HtmlCanvasElement) -> Result<(), JsValue> {
         // No resize occurs here. A failed copy leaves the previous pixels intact.

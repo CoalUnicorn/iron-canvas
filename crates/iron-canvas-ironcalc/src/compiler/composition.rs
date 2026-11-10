@@ -322,10 +322,7 @@ fn paint_cells(
             _ => 0,
         })
     });
-    passes[0].rect_fill(
-        geometry.bounds,
-        PaintColor::Borrowed(&attempt.context.theme.cell_bg),
-    );
+    passes[0].rect_fill(geometry.bounds, &attempt.context.theme.cell_bg);
     for pane in &geometry.panes {
         for pass in &mut passes {
             pass.push_clip(pane.clip);
@@ -511,7 +508,7 @@ fn paint_merge_borders(
                     if edge && item.is_none() {
                         passes[2].stroke_line(
                             side.line(rect),
-                            PaintColor::Borrowed(&attempt.context.theme.grid_color),
+                            &attempt.context.theme.grid_color,
                             1.0,
                         );
                     }
@@ -553,7 +550,7 @@ fn paint_headers_and_separators(geometry: &GridGeometry, theme: &CanvasTheme) ->
                     Axis::Column => Side::Left,
                 }
                 .line(rect),
-                PaintColor::Borrowed(&theme.grid_separator_color),
+                &theme.grid_separator_color,
                 2.0,
             );
         }
@@ -586,14 +583,14 @@ pub(super) fn merge_range(merge: MergedCell) -> GridRange {
 }
 fn headers(out: &mut SceneBuilder, geometry: &GridGeometry, theme: &CanvasTheme) {
     let origin = geometry.origin;
-    let font = PaintColor::Static(HEADER_FONT_CSS);
+    let font = HEADER_FONT_CSS;
     out.rect_fill(
         PixelRect {
             top_left: Point { x: 0, y: 0 },
             width: geometry.bounds.width,
             height: origin.y,
         },
-        PaintColor::Borrowed(&theme.header_bg),
+        &theme.header_bg,
     );
     out.rect_fill(
         PixelRect {
@@ -601,7 +598,7 @@ fn headers(out: &mut SceneBuilder, geometry: &GridGeometry, theme: &CanvasTheme)
             width: origin.x,
             height: geometry.bounds.height,
         },
-        PaintColor::Borrowed(&theme.header_bg),
+        &theme.header_bg,
     );
     for (axis, bands) in [
         (Axis::Row, &geometry.row_bands),
@@ -655,7 +652,7 @@ fn headers(out: &mut SceneBuilder, geometry: &GridGeometry, theme: &CanvasTheme)
                     &label,
                     PointF::new(f64::from(rect.center().x), f64::from(rect.center().y)),
                     font,
-                    PaintColor::Borrowed(&theme.header_text_color),
+                    &theme.header_text_color,
                     TextAlign::Center,
                     TextBaseline::Middle,
                 );
@@ -666,7 +663,7 @@ fn headers(out: &mut SceneBuilder, geometry: &GridGeometry, theme: &CanvasTheme)
                         Axis::Column => Side::Right,
                     }
                     .line(rect),
-                    PaintColor::Borrowed(&theme.header_border_color),
+                    &theme.header_border_color,
                     1.0,
                 );
             }
@@ -683,16 +680,8 @@ fn headers(out: &mut SceneBuilder, geometry: &GridGeometry, theme: &CanvasTheme)
         width: origin.x,
         height: geometry.bounds.height,
     };
-    out.stroke_line(
-        Side::Bottom.line(top),
-        PaintColor::Borrowed(&theme.header_border_color),
-        1.0,
-    );
-    out.stroke_line(
-        Side::Right.line(left),
-        PaintColor::Borrowed(&theme.header_border_color),
-        1.0,
-    );
+    out.stroke_line(Side::Bottom.line(top), &theme.header_border_color, 1.0);
+    out.stroke_line(Side::Right.line(left), &theme.header_border_color, 1.0);
 }
 struct Dimensions<'w, 'm, 'a> {
     workbook: &'w UserModel<'m>,

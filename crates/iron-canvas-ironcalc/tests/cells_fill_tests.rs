@@ -48,7 +48,7 @@ fn scenes() -> (GridScene, GridScene) {
         if let Primitive::RectFill { rect, color } = command
             && color.as_ref() == "#00bfff"
         {
-            actual.rect_fill(*rect, PaintColor::Borrowed(color));
+            actual.rect_fill(*rect, color);
         }
     }
     let mut expected = SceneBuilder::default();
@@ -62,7 +62,7 @@ fn scenes() -> (GridScene, GridScene) {
                     width,
                     height: 24,
                 },
-                PaintColor::Borrowed("#00bfff"),
+                "#00bfff",
             );
         }
     }

@@ -4,11 +4,9 @@
 //! dash buffers. A scene clone shares complete passes and their contents.
 
 use crate::geometry::path::{Path, PathCmd, PointF};
-use crate::painter::{
-    LineCap, LineJoin, PaintColor, Painter, StrokeStyle, TextAlign, TextBaseline,
-};
+use crate::painter::{LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline};
 use crate::{Line, PixelRect};
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneStroke {
@@ -95,20 +93,12 @@ impl GridScene {
 impl Primitive {
     fn paint(&self, painter: &impl Painter) {
         match self {
-            Primitive::RectFill { rect, color } => {
-                painter.rect_fill(*rect, PaintColor::Borrowed(color))
-            }
-            Primitive::Gradient { rect, from, to } => painter.rect_fill_hgradient(
-                *rect,
-                PaintColor::Borrowed(from),
-                PaintColor::Borrowed(to),
-            ),
-            Primitive::FillPath { path, color } => {
-                painter.fill_path(&Path::new(path), PaintColor::Borrowed(color))
-            }
+            Primitive::RectFill { rect, color } => painter.rect_fill(*rect, color),
+            Primitive::Gradient { rect, from, to } => painter.rect_fill_hgradient(*rect, from, to),
+            Primitive::FillPath { path, color } => painter.fill_path(&Path::new(path), color),
             Primitive::StrokePath { path, color, style } => painter.stroke_path(
                 &Path::new(path),
-                PaintColor::Borrowed(color),
+                color,
                 &StrokeStyle {
                     width: style.width,
                     cap: style.cap,
@@ -122,17 +112,15 @@ impl Primitive {
                 cy,
                 radius,
                 color,
-            } => painter.fill_circle(*cx, *cy, *radius, PaintColor::Borrowed(color)),
-            Primitive::Line { line, color, width } => {
-                painter.stroke_line(*line, PaintColor::Borrowed(color), *width)
-            }
+            } => painter.fill_circle(*cx, *cy, *radius, color),
+            Primitive::Line { line, color, width } => painter.stroke_line(*line, color, *width),
             Primitive::TextLine {
                 x1,
                 x2,
                 y,
                 color,
                 width,
-            } => painter.stroke_text_hline(*x1, *x2, *y, PaintColor::Borrowed(color), *width),
+            } => painter.stroke_text_hline(*x1, *x2, *y, color, *width),
             Primitive::Clip { rect } => painter.push_clip(*rect),
             Primitive::EndClip => painter.pop_clip(),
             Primitive::Text {
@@ -146,8 +134,8 @@ impl Primitive {
             } => painter.fill_text(
                 text,
                 PointF::new(*x, *y),
-                PaintColor::Borrowed(font_css),
-                PaintColor::Borrowed(color),
+                font_css,
+                color,
                 *align,
                 *baseline,
             ),
@@ -159,46 +147,35 @@ impl Primitive {
 #[derive(Default)]
 pub struct SceneBuilder {
     ops: Vec<Primitive>,
-    strings: HashSet<Rc<str>>,
 }
 impl SceneBuilder {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             ops: Vec::with_capacity(capacity),
-            strings: HashSet::new(),
         }
-    }
-
-    fn intern(&mut self, value: &str) -> Rc<str> {
-        if let Some(value) = self.strings.get(value) {
-            return Rc::clone(value);
-        }
-        let value: Rc<str> = Rc::from(value);
-        self.strings.insert(Rc::clone(&value));
-        value
     }
 
     pub fn finish(self) -> Rc<[Primitive]> {
         self.ops.into()
     }
-    pub fn rect_fill(&mut self, rect: PixelRect, color: PaintColor) {
-        let color = self.intern(color.as_str());
+    pub fn rect_fill(&mut self, rect: PixelRect, color: &str) {
+        let color = Rc::from(color);
         self.ops.push(Primitive::RectFill { rect, color });
     }
-    pub fn rect_fill_hgradient(&mut self, rect: PixelRect, from: PaintColor, to: PaintColor) {
-        let from = self.intern(from.as_str());
-        let to = self.intern(to.as_str());
+    pub fn rect_fill_hgradient(&mut self, rect: PixelRect, from: &str, to: &str) {
+        let from = Rc::from(from);
+        let to = Rc::from(to);
         self.ops.push(Primitive::Gradient { rect, from, to });
     }
-    pub fn fill_path(&mut self, path: &Path<'_>, color: PaintColor) {
-        let color = self.intern(color.as_str());
+    pub fn fill_path(&mut self, path: &Path<'_>, color: &str) {
+        let color = Rc::from(color);
         self.ops.push(Primitive::FillPath {
             path: Box::from(path.cmds()),
             color,
         });
     }
-    pub fn stroke_path(&mut self, path: &Path<'_>, color: PaintColor, style: &StrokeStyle<'_>) {
-        let color = self.intern(color.as_str());
+    pub fn stroke_path(&mut self, path: &Path<'_>, color: &str, style: &StrokeStyle<'_>) {
+        let color = Rc::from(color);
         self.ops.push(Primitive::StrokePath {
             path: Box::from(path.cmds()),
             color,
@@ -211,8 +188,8 @@ impl SceneBuilder {
             },
         });
     }
-    pub fn fill_circle(&mut self, cx: f64, cy: f64, radius: f64, color: PaintColor) {
-        let color = self.intern(color.as_str());
+    pub fn fill_circle(&mut self, cx: f64, cy: f64, radius: f64, color: &str) {
+        let color = Rc::from(color);
         self.ops.push(Primitive::Circle {
             cx,
             cy,
@@ -220,12 +197,12 @@ impl SceneBuilder {
             color,
         });
     }
-    pub fn stroke_line(&mut self, line: Line, color: PaintColor, width: f64) {
-        let color = self.intern(color.as_str());
+    pub fn stroke_line(&mut self, line: Line, color: &str, width: f64) {
+        let color = Rc::from(color);
         self.ops.push(Primitive::Line { line, color, width });
     }
-    pub fn stroke_text_hline(&mut self, x1: f64, x2: f64, y: f64, color: PaintColor, width: f64) {
-        let color = self.intern(color.as_str());
+    pub fn stroke_text_hline(&mut self, x1: f64, x2: f64, y: f64, color: &str, width: f64) {
+        let color = Rc::from(color);
         self.ops.push(Primitive::TextLine {
             x1,
             x2,
@@ -245,13 +222,13 @@ impl SceneBuilder {
         &mut self,
         text: &str,
         position: PointF,
-        font_css: PaintColor,
-        color: PaintColor,
+        font_css: &str,
+        color: &str,
         align: TextAlign,
         baseline: TextBaseline,
     ) {
-        let font_css = self.intern(font_css.as_str());
-        let color = self.intern(color.as_str());
+        let font_css = Rc::from(font_css);
+        let color = Rc::from(color);
         self.ops.push(Primitive::Text {
             text: text.to_owned(),
             x: position.x,
@@ -272,7 +249,5 @@ pub trait RenderBackend {
     type Error;
     fn metrics(&self) -> &dyn crate::painter::TextMetrics;
     fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error>;
-    /// Drop backend measurement memoization after fonts or metrics change.
-    fn invalidate_metrics(&mut self) {}
     fn commit_frame(&mut self, staged: Self::StagedFrame) -> Result<(), Self::Error>;
 }

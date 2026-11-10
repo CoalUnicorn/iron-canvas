@@ -22,7 +22,7 @@ use crate::axis_sizes::WorksheetAxes;
 pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
-    painter::{PaintColor, TextMetrics},
+    painter::TextMetrics,
     scene::{GridScene, SceneBuilder},
     scene_geometry::GridGeometry,
 };
@@ -374,11 +374,11 @@ impl<'w, 'm> Attempt<'w, 'm> {
         if merged || !fill.is_empty() {
             passes[0].rect_fill(
                 rect,
-                PaintColor::Borrowed(if fill.is_empty() {
+                if fill.is_empty() {
                     &self.context.theme.cell_bg
                 } else {
                     &fill
-                }),
+                },
             );
         }
         let cf = cf::CfDecorationPaint::resolve(record.extended, self.context.workbook);

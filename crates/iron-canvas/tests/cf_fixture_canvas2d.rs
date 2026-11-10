@@ -522,7 +522,7 @@ fn text_layout_updates_after_wrap_style_and_theme_changes() {
                 2 => model.set_columns_width(0, 1, 3, 65.0).unwrap(),
                 3 => model.update_range_style(&area, "font.b", "true").unwrap(),
                 4 => request.theme.default_text_color = "#654321".into(),
-                _ => session.invalidate(),
+                _ => model.update_range_style(&area, "font.size", "16").unwrap(),
             }
             request.revision.revision += 1;
             let outcome = session.render(&model, &request).unwrap();
@@ -746,7 +746,7 @@ fn sheet_changes_and_pane_overlays_match_a_new_session() {
         request.viewport.scroll.first_cell.row = 2;
         first.render(&model, &request).unwrap();
         assert_new_session_pixels(&first, &model, &request, dpr);
-        first.invalidate();
+
         first.render(&model, &request).unwrap();
         assert_new_session_pixels(&first, &model, &request, dpr);
         first.render(&model, &request).unwrap();
@@ -1290,7 +1290,7 @@ fn unicode_wrap_and_autofit_match_a_new_session_after_font_changes() {
             session.render(&model, &request).unwrap();
             assert_new_session_pixels(&session, &model, &request, dpr);
         }
-        session.invalidate();
+
         session.render(&model, &request).unwrap();
         assert_new_session_pixels(&session, &model, &request, dpr);
     }

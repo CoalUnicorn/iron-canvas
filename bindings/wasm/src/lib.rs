@@ -2,7 +2,7 @@ use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{
     CanvasMetrics, CanvasSize, Line, PixelRect, Point, Span,
     geometry::path::{ArcSpec, Path, PathCmd, PointF},
-    painter::{LineCap, LineJoin, PaintColor, StrokeStyle, TextAlign, TextBaseline},
+    painter::{LineCap, LineJoin, StrokeStyle, TextAlign, TextBaseline},
     scene::{GridScene, RenderBackend, SceneBuilder},
 };
 use serde::Deserialize;
@@ -89,18 +89,14 @@ impl SceneDto {
             for command in commands {
                 match command {
                     PrimitiveDto::RectFill { rect, color } => {
-                        builder.rect_fill(rect.into_rect()?, PaintColor::Borrowed(&color));
+                        builder.rect_fill(rect.into_rect()?, &color);
                     }
                     PrimitiveDto::Gradient { rect, from, to } => {
-                        builder.rect_fill_hgradient(
-                            rect.into_rect()?,
-                            PaintColor::Borrowed(&from),
-                            PaintColor::Borrowed(&to),
-                        );
+                        builder.rect_fill_hgradient(rect.into_rect()?, &from, &to);
                     }
                     PrimitiveDto::FillPath { path, color } => {
                         let path = into_path(path)?;
-                        builder.fill_path(&Path::new(&path), PaintColor::Borrowed(&color));
+                        builder.fill_path(&Path::new(&path), &color);
                     }
                     PrimitiveDto::StrokePath { path, color, style } => {
                         let path = into_path(path)?;
@@ -115,11 +111,7 @@ impl SceneDto {
                         if !stroke.is_valid() {
                             return Err("invalid stroke style".into());
                         }
-                        builder.stroke_path(
-                            &Path::new(&path),
-                            PaintColor::Borrowed(&color),
-                            &stroke,
-                        );
+                        builder.stroke_path(&Path::new(&path), &color, &stroke);
                     }
                     PrimitiveDto::Circle {
                         cx,
@@ -136,13 +128,13 @@ impl SceneDto {
                                 "circle coordinates must be finite and radius positive".into()
                             );
                         }
-                        builder.fill_circle(cx, cy, radius, PaintColor::Borrowed(&color));
+                        builder.fill_circle(cx, cy, radius, &color);
                     }
                     PrimitiveDto::Line { line, color, width } => {
                         if !width.is_finite() || width <= 0.0 {
                             return Err("line width must be finite and positive".into());
                         }
-                        builder.stroke_line(line.into_line()?, PaintColor::Borrowed(&color), width);
+                        builder.stroke_line(line.into_line()?, &color, width);
                     }
                     PrimitiveDto::TextLine {
                         x1,
@@ -162,7 +154,7 @@ impl SceneDto {
                                 "text line coordinates must be finite and width positive".into()
                             );
                         }
-                        builder.stroke_text_hline(x1, x2, y, PaintColor::Borrowed(&color), width);
+                        builder.stroke_text_hline(x1, x2, y, &color, width);
                     }
                     PrimitiveDto::Clip { rect } => {
                         builder.push_clip(rect.into_rect()?);
@@ -190,8 +182,8 @@ impl SceneDto {
                         builder.fill_text(
                             &text,
                             PointF::new(x, y),
-                            PaintColor::Borrowed(&font_css),
-                            PaintColor::Borrowed(&color),
+                            &font_css,
+                            &color,
                             align.into(),
                             baseline.into(),
                         );

@@ -63,7 +63,7 @@ function App() {
         window.addEventListener("resize", resizeCanvas);
         onFontsLoaded = () => {
           try {
-            workbook.invalidateFonts();
+            workbook.fontsChanged();
           } catch (fontError) {
             setError(messageFromError(fontError));
           }

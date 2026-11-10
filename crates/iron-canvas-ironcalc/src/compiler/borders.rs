@@ -1,6 +1,6 @@
 //! Border lowering. Dash styles keep the baseline's solid-stroke policy.
 use super::WorksheetContext;
-use iron_canvas_core::{PixelRect, Side, painter::PaintColor, scene::SceneBuilder};
+use iron_canvas_core::{PixelRect, Side, scene::SceneBuilder};
 use ironcalc_base::types::{Border, BorderStyle as B};
 
 /// How one border edge is stroked. Dash styles keep the solid baseline, so
@@ -82,18 +82,10 @@ pub(super) fn compile_borders(
             };
             let line = side.line(rect).extend(rule.miter_extend());
             for &offset in rule.cross_offsets() {
-                out.stroke_line(
-                    line.offset_cross(offset),
-                    PaintColor::Borrowed(color),
-                    rule.width(),
-                );
+                out.stroke_line(line.offset_cross(offset), color, rule.width());
             }
         } else if (side == Side::Top && grid_edges.top) || (side == Side::Left && grid_edges.left) {
-            grid.stroke_line(
-                side.line(rect),
-                PaintColor::Borrowed(&theme.grid_color),
-                1.0,
-            );
+            grid.stroke_line(side.line(rect), &theme.grid_color, 1.0);
         }
     }
 }

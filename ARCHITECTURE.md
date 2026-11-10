@@ -1,11 +1,12 @@
 > Implementation update, 2026-11-10: the session prepares and draws a complete
 > frame for every request. Session caches, retained pixel planning, compiler
-> block reads, metadata reuse, geometry reuse, and cached text layout are removed.
-> Related sections below describe the previous implementation. Painter caches
-> and prepared axes remain for later steps. See the
+> reuse, cached text layout, painter caches, and scene string interning are removed.
+> Related sections below describe the previous implementation. Prepared axes
+> and committed scene ownership remain for later steps. See the
 > [reset plan](docs/plans/2026-11-09-minimal-renderer-reset.md),
-> [session record](docs/plans/2026-11-10-minimal-renderer-step2.md), and
-> [compiler record](docs/plans/2026-11-10-minimal-renderer-step3.md).
+> [session record](docs/plans/2026-11-10-minimal-renderer-step2.md),
+> [compiler record](docs/plans/2026-11-10-minimal-renderer-step3.md), and
+> [painter record](docs/plans/2026-11-10-minimal-renderer-step4.md).
 
 <!-- last-verified-against: M4 completion (2026-10-06) -->
 <!-- working-tree-verified: P2 cache sections, 2026-10-17 -->

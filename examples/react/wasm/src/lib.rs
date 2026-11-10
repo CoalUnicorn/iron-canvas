@@ -74,16 +74,13 @@ impl Workbook {
         if metrics != self.metrics {
             self.renderer.resize(width, height, dpr)?;
             self.metrics = metrics;
-
-            self.session.invalidate();
         }
         self.render()
     }
 
-    /// Refresh metric-dependent content after browser fonts change.
-    #[wasm_bindgen(js_name = invalidateFonts)]
-    pub fn invalidate_fonts(&mut self) -> Result<(), JsValue> {
-        self.session.invalidate();
+    /// Draw the worksheet again after browser fonts change.
+    #[wasm_bindgen(js_name = fontsChanged)]
+    pub fn fonts_changed(&mut self) -> Result<(), JsValue> {
         self.render()
     }
 
@@ -252,11 +249,6 @@ impl RenderBackend for SceneCompilerBackend {
         Ok(())
     }
 
-    fn invalidate_metrics(&mut self) {
-        self.metrics.clear_measure_cache();
-        self.metrics.invalidate_cache();
-    }
-
     fn commit_frame(&mut self, _staged: Self::StagedFrame) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -376,7 +368,7 @@ mod tests {
         let mut host = host();
         host.select_sheet(1).unwrap();
         let revision = host.revision;
-        host.invalidate_fonts().unwrap();
+        host.fonts_changed().unwrap();
 
         assert_eq!(host.revision, revision);
 

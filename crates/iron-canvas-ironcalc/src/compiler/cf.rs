@@ -6,7 +6,7 @@ use iron_canvas_core::geometry::constants::DEFAULT_MITER_LIMIT;
 use iron_canvas_core::geometry::path::{ArcSpec, Path, PathCmd, PointF};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
 use iron_canvas_core::geometry::prim::Point;
-use iron_canvas_core::painter::{LineCap, LineJoin, PaintColor, StrokeStyle};
+use iron_canvas_core::painter::{LineCap, LineJoin, StrokeStyle};
 use iron_canvas_core::scene::SceneBuilder;
 use ironcalc_base::{
     UserModel,
@@ -315,18 +315,14 @@ fn paint_data_bar(painter: &mut SceneBuilder, rect: PixelRect, bar: &CfDataBarPa
         } else {
             (&bar.negative, &bar.negative_light)
         };
-        painter.rect_fill_hgradient(
-            bar_rect,
-            PaintColor::Borrowed(from),
-            PaintColor::Borrowed(to),
-        );
+        painter.rect_fill_hgradient(bar_rect, from, to);
     } else {
         let solid = if positive_side {
             &bar.positive
         } else {
             &bar.negative
         };
-        painter.rect_fill(bar_rect, PaintColor::Borrowed(solid));
+        painter.rect_fill(bar_rect, solid);
     }
 }
 
@@ -432,7 +428,7 @@ fn paint_circle_rating(
     );
     let radius = f64::from(size) * 0.42;
     let start_angle = -FRAC_PI_2;
-    let fill = PaintColor::Borrowed(color);
+    let fill = color;
     if fraction >= 1.0 {
         painter.fill_circle(center.x, center.y, radius, fill);
     } else if fraction > 0.0 {
@@ -501,7 +497,6 @@ fn paint_def(
     else {
         return;
     };
-    let color = PaintColor::Borrowed(color);
     // One bounded stack buffer, reused by every part: no per-glyph `Vec`.
     let mut buf = [PathCmd::Close; cf::MAX_PART_CMDS];
     for part in def.parts {

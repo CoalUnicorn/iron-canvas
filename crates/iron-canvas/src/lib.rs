@@ -192,11 +192,6 @@ impl<B: RenderBackend> CanvasSession<B> {
         Ok(outcome)
     }
 
-    /// Clear backend measurements after a font change.
-    pub fn invalidate(&mut self) {
-        self.backend.invalidate_metrics();
-    }
-
     /// Drop caller-supplied axes after a worksheet dimension change.
     pub fn invalidate_content(&mut self) {
         self.axes = None;
@@ -215,7 +210,6 @@ impl<B: RenderBackend> CanvasSession<B> {
     }
 
     pub fn backend_mut(&mut self) -> &mut B {
-        self.invalidate();
         &mut self.backend
     }
 }

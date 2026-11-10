@@ -1,7 +1,7 @@
 //! Multi-format export backend for `iron-canvas`.
 //!
 //! Each format lives behind its own feature flag and contributes a
-//! `Painter + BlitPainter + TextMetrics` adapter plus a scene backend that
+//! `Painter + TextMetrics` adapter plus a scene backend that
 //! stages a resolved `GridScene` into a document. The workbook export helpers
 //! compose the existing IronCalc compiler with those backends.
 

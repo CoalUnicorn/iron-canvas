@@ -6,7 +6,7 @@
 use iron_canvas_core::geometry::path::{Path, PathCmd, PointF};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
 use iron_canvas_core::geometry::prim::Point;
-use iron_canvas_core::painter::{LineCap, LineJoin, PaintColor, Painter, StrokeStyle};
+use iron_canvas_core::painter::{LineCap, LineJoin, Painter, StrokeStyle};
 use iron_canvas_export::SvgPainter;
 
 fn rect(x: i32, y: i32, w: i32, h: i32) -> PixelRect {
@@ -29,7 +29,7 @@ fn stroke_path_emits_every_stroke_attribute() {
     let p = SvgPainter::new(100, 50);
     p.stroke_path(
         &Path::new(&seg()),
-        PaintColor::Static("#ff0000"),
+        "#ff0000",
         &StrokeStyle {
             width: 2.5,
             cap: LineCap::Round,
@@ -70,7 +70,7 @@ fn solid_stroke_marks_dash_none_and_does_not_leak_into_a_later_stroke() {
     let p = SvgPainter::new(100, 50);
     p.stroke_path(
         &Path::new(&seg()),
-        PaintColor::Static("#ff0000"),
+        "#ff0000",
         &StrokeStyle {
             width: 2.5,
             cap: LineCap::Butt,
@@ -79,7 +79,7 @@ fn solid_stroke_marks_dash_none_and_does_not_leak_into_a_later_stroke() {
             dash: &[],
         },
     );
-    p.rect_stroke(rect(0, 0, 10, 10), PaintColor::Static("#00ff00"), 1.0);
+    p.rect_stroke(rect(0, 0, 10, 10), "#00ff00", 1.0);
     let svg = p.finish();
 
     assert!(

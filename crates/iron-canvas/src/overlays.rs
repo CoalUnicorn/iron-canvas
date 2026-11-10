@@ -10,7 +10,7 @@ use iron_canvas_core::{
         constants::{DASHED_RECT_PATTERN, DEFAULT_MITER_LIMIT, STANDARD_BORDER_WIDTH},
         path::{Path, PathCmd, PointF},
     },
-    painter::{LineCap, LineJoin, PaintColor, StrokeStyle},
+    painter::{LineCap, LineJoin, StrokeStyle},
     scene::{Primitive, SceneBuilder},
     scene_geometry::GridRange,
     theme::{FORMULA_REF_COLORS, FORMULA_REF_TINTS},
@@ -110,7 +110,7 @@ pub(crate) fn compose(
     let mut strokes = SceneBuilder::default();
     for range in union_ranges(ranges.iter().copied()) {
         for fragment in geometry.fragments(range) {
-            fills.rect_fill(fragment.rect, PaintColor::Borrowed(&theme.selection_fill));
+            fills.rect_fill(fragment.rect, &theme.selection_fill);
         }
     }
     // Keep area boundaries separate from coverage pieces. Decomposition seams
@@ -165,7 +165,7 @@ pub(crate) fn compose(
         }
         let index = reference.color_index % FORMULA_REF_COLORS.len();
         for fragment in geometry.fragments(reference.range) {
-            formula.rect_fill(fragment.rect, PaintColor::Static(FORMULA_REF_TINTS[index]));
+            formula.rect_fill(fragment.rect, FORMULA_REF_TINTS[index]);
             outline(
                 &mut formula,
                 fragment.rect,
@@ -229,10 +229,10 @@ pub(crate) fn compose(
                     height: geometry.origin.y,
                 }
             };
-            header.rect_fill(rect, PaintColor::Borrowed(&theme.selection_fill));
+            header.rect_fill(rect, &theme.selection_fill);
             header.stroke_line(
                 side.line(rect),
-                PaintColor::Borrowed(&theme.selection_color),
+                &theme.selection_color,
                 HEADER_SELECTION_STROKE_WIDTH,
             );
         }
@@ -259,7 +259,7 @@ pub(crate) fn compose(
             && last.col < LAST_COLUMN
             && let Some(rect) = autofill_handle_rect(geometry, range)
         {
-            autofill.rect_fill(rect, PaintColor::Borrowed(&theme.selection_color));
+            autofill.rect_fill(rect, &theme.selection_color);
         }
     }
     worksheet.scene.passes.push(fills.finish());
@@ -304,7 +304,7 @@ fn outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &st
     }
     out.stroke_path(
         &Path::new(&cmds),
-        PaintColor::Borrowed(color),
+        color,
         &StrokeStyle {
             width: f64::from(STANDARD_BORDER_WIDTH),
             cap: LineCap::Butt,

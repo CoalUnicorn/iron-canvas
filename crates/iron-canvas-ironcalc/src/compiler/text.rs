@@ -1,7 +1,7 @@
 //! Spreadsheet text policy. Generic layout stays in core.
 use super::{CellView, WorksheetContext};
 use iron_canvas_core::painter::TextMetrics;
-use iron_canvas_core::painter::{PaintColor, TextAlign, TextBaseline};
+use iron_canvas_core::painter::{TextAlign, TextBaseline};
 use iron_canvas_core::scene::SceneBuilder;
 use iron_canvas_core::{PixelRect, geometry::path::PointF, text_layout::*};
 use ironcalc_base::types::{CellType, HorizontalAlignment as H, Style, VerticalAlignment as V};
@@ -87,8 +87,8 @@ pub(super) fn compile_text(
         out.fill_text(
             &line.text,
             PointF::new(x, line.center_y + metrics.baseline_offset),
-            PaintColor::Borrowed(&css),
-            PaintColor::Borrowed(color),
+            &css,
+            color,
             horizontal,
             metrics.baseline,
         );
@@ -104,10 +104,10 @@ pub(super) fn compile_text(
             } else {
                 line.center_y + (size * 0.35).max(2.0)
             };
-            out.stroke_text_hline(x1, x2, underline_y, PaintColor::Borrowed(color), 1.0);
+            out.stroke_text_hline(x1, x2, underline_y, color, 1.0);
         }
         if font.strike {
-            out.stroke_text_hline(x1, x2, line.center_y, PaintColor::Borrowed(color), 1.0);
+            out.stroke_text_hline(x1, x2, line.center_y, color, 1.0);
         }
     }
     out.pop_clip();

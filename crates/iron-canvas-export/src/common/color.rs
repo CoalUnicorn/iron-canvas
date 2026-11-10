@@ -1,4 +1,4 @@
-//! `PaintColor`/CSS-color string -> PDF `(r g b)` triple in `0.0..=1.0`.
+//! CSS-colour string -> PDF `(r g b)` triple in `0.0..=1.0`.
 //!
 //! Handles the subset emitted by `CanvasTheme` + cell-style overrides:
 //! `#rgb`, `#rrggbb`, `#rrggbbaa` (alpha dropped — PDF rg/RG is opaque),

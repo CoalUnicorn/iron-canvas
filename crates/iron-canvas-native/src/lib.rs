@@ -65,9 +65,6 @@ impl RenderBackend for NativeSceneBackend {
         surface.status()?;
         Ok(surface)
     }
-    fn invalidate_metrics(&mut self) {
-        self.metrics.clear_measure_cache();
-    }
     fn commit_frame(&mut self, staged: ImageSurface) -> Result<(), cairo::Error> {
         staged.status()?;
         self.committed = Some(staged);
