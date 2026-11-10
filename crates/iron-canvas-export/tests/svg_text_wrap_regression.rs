@@ -26,7 +26,6 @@ fn wrapped_lines(
     font_css: &str,
 ) -> Vec<TextLine> {
     let mut lines = Vec::new();
-    let mut wrap_buf = String::new();
     layout_text_lines_into(
         metrics,
         font_css,
@@ -35,7 +34,6 @@ fn wrapped_lines(
         REAL_USABLE_WIDTH_PX,
         REAL_FONT_SIZE_PX * CHAR_WIDTH_FACTOR,
         &mut lines,
-        &mut wrap_buf,
     );
     lines
 }

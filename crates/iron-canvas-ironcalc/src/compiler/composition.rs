@@ -45,60 +45,15 @@ pub fn row_header_width(metrics: &dyn TextMetrics) -> Option<i32> {
 pub(super) fn prepare(
     context: WorksheetContext<'_, '_>,
     viewport: WorksheetViewport,
-    shaper: &mut TextShaper<'_>,
-    reuse: WorksheetReuse<'_>,
-) -> Result<PreparedWorksheet, WorksheetCompileError> {
-    prepare_with_fill_paint(
-        context,
-        viewport,
-        shaper,
-        reuse,
-        Some(cells::BlockLimits::default()),
-        cells::FillPaint::Runs,
-        None,
-    )
-}
-
-#[cfg(test)]
-pub(super) fn prepare_with_blocks(
-    context: WorksheetContext<'_, '_>,
-    viewport: WorksheetViewport,
-    shaper: &mut TextShaper<'_>,
-    reuse: WorksheetReuse<'_>,
-    blocks: Option<cells::BlockLimits>,
-) -> Result<PreparedWorksheet, WorksheetCompileError> {
-    prepare_with_fill_paint(
-        context,
-        viewport,
-        shaper,
-        reuse,
-        blocks,
-        cells::FillPaint::Cells,
-        None,
-    )
-}
-
-pub(super) fn prepare_with_fill_paint(
-    context: WorksheetContext<'_, '_>,
-    viewport: WorksheetViewport,
-    shaper: &mut TextShaper<'_>,
-    reuse: WorksheetReuse<'_>,
-    blocks: Option<cells::BlockLimits>,
-    fill_paint: cells::FillPaint,
-    block_cache: Option<(&mut WorksheetBlockCache, BlockCacheIdentity)>,
+    metrics: &dyn TextMetrics,
+    axes: Option<WorksheetAxesInput<'_>>,
 ) -> Result<PreparedWorksheet, WorksheetCompileError> {
     let WorksheetContext {
         workbook,
         sheet,
         theme,
     } = context;
-    let WorksheetReuse {
-        geometry: previous,
-        metadata,
-        axes,
-    } = reuse;
-    let mut attempt = Attempt::new(context, shaper, metadata.map(|data| data.links))?;
-    attempt.fill_paint = fill_paint;
+    let mut attempt = Attempt::new(context, metrics)?;
     let supplied_axes = match axes {
         Some(input) => {
             validate_axes(&attempt, input)?;
@@ -106,7 +61,7 @@ pub(super) fn prepare_with_fill_paint(
         }
         None => None,
     };
-    let (frozen, merges) = read_structure(&attempt, viewport, metadata)?;
+    let (frozen, merges) = read_structure(&attempt, viewport)?;
     let mut dimensions = Dimensions {
         workbook,
         sheet,
@@ -114,14 +69,7 @@ pub(super) fn prepare_with_fill_paint(
         rows: HashMap::new(),
         cols: HashMap::new(),
     };
-    let geometry = prepare_geometry(&mut attempt, viewport, frozen, &mut dimensions, previous)?;
-
-    // Load visible data before spill searches request offscreen cells.
-    if let Some(limits) = blocks {
-        attempt.load_blocks(&geometry, limits, block_cache)?;
-    }
-    // Read every visible cell once. Paint and spill use pane slots after this.
-    attempt.load_visible(&geometry)?;
+    let geometry = prepare_geometry(&mut attempt, viewport, frozen, &mut dimensions)?;
 
     // Draw ordinary cells first. Merges cover their contents and reuse their records.
     let mut scene = paint_cells(&mut attempt, &geometry, frozen, &merges, &mut dimensions)?;
@@ -140,21 +88,18 @@ pub(super) fn prepare_with_fill_paint(
     Ok(PreparedWorksheet {
         model_passes: scene.passes.len(),
         scene,
-        explicit_cells: None,
         geometry: Some(geometry),
         frozen,
         merges,
         links: attempt.links,
         extended_style_reads: attempt.reads,
-        #[cfg(test)]
-        read_stats: attempt.read_stats,
     })
 }
 
 /// Reject axes from another source before any dimension is read.
 /// The live worksheet supplies the stable sheet ID for the comparison.
 fn validate_axes(
-    attempt: &Attempt<'_, '_, '_>,
+    attempt: &Attempt<'_, '_>,
     input: WorksheetAxesInput<'_>,
 ) -> Result<(), WorksheetCompileError> {
     let cell = CellCoord { row: 1, col: 1 };
@@ -180,9 +125,8 @@ fn validate_axes(
 }
 
 fn read_structure(
-    attempt: &Attempt<'_, '_, '_>,
+    attempt: &Attempt<'_, '_>,
     viewport: WorksheetViewport,
-    metadata: Option<WorksheetMetadata<'_>>,
 ) -> Result<(FrozenAxes, Rc<[MergedCell]>), WorksheetCompileError> {
     let workbook = attempt.context.workbook;
     let sheet = attempt.context.sheet;
@@ -207,13 +151,10 @@ fn read_structure(
     let frozen_cols = workbook
         .get_frozen_columns_count(sheet)
         .map_err(|e| err(CellReadOperation::Freeze, e))?;
-    let merges: Rc<[MergedCell]> = match metadata {
-        Some(data) => Rc::clone(data.merges),
-        None => workbook
-            .get_merged_cells(sheet)
-            .map_err(|e| err(CellReadOperation::Merges, e))?
-            .into(),
-    };
+    let merges: Rc<[MergedCell]> = workbook
+        .get_merged_cells(sheet)
+        .map_err(|e| err(CellReadOperation::Merges, e))?
+        .into();
     for merge in merges.iter() {
         if merge.row < 1
             || merge.column < 1
@@ -249,7 +190,7 @@ fn read_structure(
 /// inside that extent. An aligned origin inside the frozen band stays allowed
 /// for exports; a nonzero offset there is rejected.
 fn validate_scroll_axis(
-    attempt: &Attempt<'_, '_, '_>,
+    attempt: &Attempt<'_, '_>,
     dimensions: &mut Dimensions<'_, '_, '_>,
     axis: Axis,
     first: i32,
@@ -298,11 +239,10 @@ fn validate_scroll_axis(
 }
 
 fn prepare_geometry(
-    attempt: &mut Attempt<'_, '_, '_>,
+    attempt: &mut Attempt<'_, '_>,
     viewport: WorksheetViewport,
     frozen: FrozenAxes,
     dimensions: &mut Dimensions<'_, '_, '_>,
-    previous: Option<&Rc<GridGeometry>>,
 ) -> Result<Rc<GridGeometry>, WorksheetCompileError> {
     let first = viewport.scroll.first_cell;
     validate_scroll_axis(
@@ -327,7 +267,7 @@ fn prepare_geometry(
     // Reserve one stable width for the largest row label. File export uses
     // the same width so the page includes the complete last column. Invalid
     // metrics keep the narrow fallback instead of failing the frame.
-    let header_width = row_header_width(attempt.shaper.metrics())
+    let header_width = row_header_width(attempt.metrics)
         .unwrap_or(MIN_HEADER_WIDTH)
         .min(viewport.width);
     let rows = sample_bands(
@@ -359,21 +299,11 @@ fn prepare_geometry(
         x: header_width,
         y: header_height,
     };
-    let geometry = if let Some(old) = previous.filter(|old| {
-        old.bounds == clip
-            && old.origin == origin
-            && old.row_bands == rows
-            && old.column_bands == columns
-    }) {
-        Rc::clone(old)
-    } else {
-        Rc::new(GridGeometry::new(clip, origin, rows, columns))
-    };
-    Ok(geometry)
+    Ok(Rc::new(GridGeometry::new(clip, origin, rows, columns)))
 }
 
 fn paint_cells(
-    attempt: &mut Attempt<'_, '_, '_>,
+    attempt: &mut Attempt<'_, '_>,
     geometry: &GridGeometry,
     frozen: FrozenAxes,
     merges: &[MergedCell],
@@ -396,17 +326,11 @@ fn paint_cells(
         geometry.bounds,
         PaintColor::Borrowed(&attempt.context.theme.cell_bg),
     );
-    for (pane_index, pane) in geometry.panes.iter().enumerate() {
+    for pane in &geometry.panes {
         for pass in &mut passes {
             pass.push_clip(pane.clip);
         }
-        for (row_slot, row) in pane.rows.iter().enumerate() {
-            if attempt.fill_paint == cells::FillPaint::Runs {
-                attempt
-                    .cached
-                    .blocks
-                    .paint_row_fills(row, pane, &mut passes[0]);
-            }
+        for row in pane.rows.iter() {
             let limits = if pane
                 .columns
                 .first()
@@ -416,22 +340,13 @@ fn paint_cells(
             } else {
                 (frozen.cols + 1, LAST_COLUMN)
             };
-            let first_slot = attempt.cached.visible.row_first(pane_index, row_slot);
-            let spill = attempt.plan_spill(
-                row,
-                &pane.columns,
-                first_slot,
-                attempt.cached.visible.row_has_text(pane_index, row_slot),
-                pane.clip,
-                limits,
-                merges,
-                |index| {
+            let spill =
+                attempt.plan_spill(row, &pane.columns, pane.clip, limits, merges, |index| {
                     dimensions
                         .extent(Axis::Column, index)
                         .map(|value| value as i32)
-                },
-            )?;
-            for (column_slot, col) in pane.columns.iter().enumerate() {
+                })?;
+            for col in pane.columns.iter() {
                 let cell = CellPlacement {
                     coordinate: CellCoord {
                         row: row.index,
@@ -441,7 +356,6 @@ fn paint_cells(
                 };
                 attempt.paint(
                     cell,
-                    Some(first_slot + column_slot),
                     &mut passes,
                     false,
                     spill.clip(cell.coordinate),
@@ -454,23 +368,13 @@ fn paint_cells(
                     .binary_search_by_key(&source.placement.coordinate.col, |column| column.index)
                     .is_err()
                 {
-                    let cf = match source.slot {
-                        Some(index) => cf::CfDecorationPaint::resolve(
-                            attempt.cached.view_index(index).extended,
-                            attempt.context.workbook,
-                        ),
-                        None => cf::CfDecorationPaint::resolve(
-                            attempt.cached.view(source.placement.coordinate).extended,
-                            attempt.context.workbook,
-                        ),
-                    };
-                    attempt.paint_text(
-                        source.placement,
-                        source.slot,
-                        &mut passes[4],
-                        Some(source.clip),
-                        &cf,
+                    let cf = cf::CfDecorationPaint::resolve(
+                        attempt.records[&source.placement.coordinate]
+                            .view()
+                            .extended,
+                        attempt.context.workbook,
                     );
+                    attempt.paint_text(source.placement, &mut passes[4], Some(source.clip), &cf);
                 }
             }
         }
@@ -485,7 +389,7 @@ fn paint_cells(
 }
 
 fn paint_merges(
-    attempt: &mut Attempt<'_, '_, '_>,
+    attempt: &mut Attempt<'_, '_>,
     geometry: &GridGeometry,
     merges: &[MergedCell],
     dimensions: &mut Dimensions<'_, '_, '_>,
@@ -519,7 +423,6 @@ fn paint_merges(
                     coordinate: range.first,
                     bounds: logical,
                 },
-                None,
                 &mut merged_passes,
                 true,
                 None,
@@ -529,7 +432,14 @@ fn paint_merges(
                 && attempt
                     .context
                     .workbook
-                    .resolve_color(&attempt.cached.view(range.first).extended.style.fill.color)
+                    .resolve_color(
+                        &attempt.records[&range.first]
+                            .view()
+                            .extended
+                            .style
+                            .fill
+                            .color,
+                    )
                     .is_empty();
             paint_merge_borders(attempt, pane, range, show_merge_grid, &mut merged_passes);
             for pass in &mut merged_passes {
@@ -544,7 +454,7 @@ fn paint_merges(
 }
 
 fn paint_merge_borders(
-    attempt: &Attempt<'_, '_, '_>,
+    attempt: &Attempt<'_, '_>,
     pane: &GridPane,
     range: GridRange,
     show_merge_grid: bool,
@@ -564,7 +474,7 @@ fn paint_merge_borders(
                 row: row.index,
                 col: col.index,
             };
-            let record = attempt.cached.view(coord);
+            let record = attempt.records[&coord].view();
             let b = &record.extended.style.border;
             let border = Border {
                 left: (coord.col == range.first.col)
@@ -801,11 +711,11 @@ impl Dimensions<'_, '_, '_> {
             };
             return Ok(f64::from(AxisExtents::extent(extents, index)));
         }
-        let cache = match axis {
+        let dimensions = match axis {
             Axis::Row => &mut self.rows,
             Axis::Column => &mut self.cols,
         };
-        if let Some(v) = cache.get(&index) {
+        if let Some(v) = dimensions.get(&index) {
             return Ok(f64::from(*v));
         }
         let value = match axis {
@@ -816,7 +726,7 @@ impl Dimensions<'_, '_, '_> {
             return Err("invalid axis extent".into());
         }
         let value = value.round() as i32;
-        cache.insert(index, value);
+        dimensions.insert(index, value);
         Ok(f64::from(value))
     }
     fn sum(&mut self, axis: Axis, first: i32, end: i32) -> Result<i32, String> {

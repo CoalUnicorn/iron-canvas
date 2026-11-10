@@ -91,7 +91,6 @@ pub fn fit_width(
     let (first, last) = capped_range(first_row, last_row);
     let mut max = 0.0_f64;
     let mut lines = Vec::new();
-    let mut scratch = String::new();
     for row in first..=last {
         let text = workbook
             .get_formatted_cell_value(sheet, row, col)
@@ -128,7 +127,6 @@ pub fn fit_width(
             0.0,
             f64::from(extended.style.font.sz),
             &mut lines,
-            &mut scratch,
         );
         let width =
             lines.iter().map(|line| line.width).fold(0.0_f64, f64::max) + f64::from(reserved_left);
@@ -154,7 +152,6 @@ pub fn fit_height(
         .get_merged_cells(sheet)
         .map_err(|_| AutoFitError::MergedCells)?;
     let mut lines: Vec<TextLine> = Vec::new();
-    let mut scratch = String::new();
     let mut max_height = 0.0_f64;
     for col in first..=last {
         let text = workbook
@@ -232,7 +229,6 @@ pub fn fit_height(
                 approx_char_width: size,
             },
             &mut lines,
-            &mut scratch,
         );
         let height = TextLineMetrics::resolve(metrics, &css, size, LINE_HEIGHT_FACTOR)
             .block_height(lines.len(), TEXT_V_INSET_PX);

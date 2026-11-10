@@ -12,7 +12,6 @@ pub mod scene_geometry;
 pub mod scroll;
 pub mod shape;
 pub mod text_layout;
-pub mod text_shaper;
 pub mod theme;
 
 pub use geometry::{

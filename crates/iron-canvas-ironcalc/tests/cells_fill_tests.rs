@@ -1,215 +1,113 @@
-//! Compare run painting with the original cell fills, including mixed read paths.
-//! compiler.rs loads this file as a native unit-test module for private paint access.
+//! Check individual fill boundaries against explicit rectangles.
+//! compiler.rs registers this test module for native output checks.
 use super::*;
+use iron_canvas_core::Point;
 use iron_canvas_core::scene::{Primitive, RenderBackend};
 use iron_canvas_native::NativeSceneBackend;
 use ironcalc_base::expressions::types::Area;
 
-fn fixture() -> (UserModel<'static>, WorksheetViewport) {
+struct Metrics;
+impl TextMetrics for Metrics {
+    fn measure_text_width(&self, text: &str, _: &str) -> f64 {
+        text.len() as f64 * 8.0
+    }
+}
+
+fn scenes() -> (GridScene, GridScene) {
     let mut model = UserModel::new_empty("fills", "en", "UTC", "en").unwrap();
+    for (col, width) in [(1, 20.0), (2, 35.0), (3, 12.0)] {
+        model.set_columns_width(0, col, col, width).unwrap();
+    }
+    model.set_rows_height(0, 1, 2, 24.0).unwrap();
     model
         .update_range_style(
             &Area {
                 sheet: 0,
                 row: 1,
                 column: 1,
-                width: 100,
-                height: 20,
+                width: 3,
+                height: 2,
             },
             "fill.color",
             "#00bfff",
         )
         .unwrap();
-    for (col, width) in [(1, 20.0), (2, 35.0), (4, 12.0), (6, 90.0)] {
-        model.set_columns_width(0, col, col, width).unwrap();
-    }
-    // Keep both empty fill coverage and an evaluated CF color in the same row.
-    model
-        .range_clear_formatting(&Area {
-            sheet: 0,
-            row: 2,
-            column: 4,
-            width: 1,
-            height: 1,
-        })
-        .unwrap();
-    model
-        .add_conditional_formatting(
-            0,
-            "G2:L2",
-            ironcalc_base::cf_types::CfRuleInput::Formula {
-                formula: "TRUE".into(),
-                stop_if_true: false,
-                format: ironcalc_base::types::Dxf {
-                    fill: Some(ironcalc_base::types::Fill {
-                        color: ironcalc_base::types::Color::Rgb("#ff8800".into()),
-                    }),
-                    ..Default::default()
-                },
+    let frame = WorksheetCompiler::new()
+        .prepare(
+            WorksheetContext {
+                workbook: &model,
+                sheet: 0,
+                theme: &CanvasTheme::light(),
             },
+            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 139, 72),
+            &Metrics,
         )
         .unwrap();
-    model.evaluate();
-    model
-        .set_user_input(0, 2, 1, "spill across filled empty cells")
-        .unwrap();
-    model
-        .merge_cells(&Area {
-            sheet: 0,
-            row: 3,
-            column: 1,
-            width: 5,
-            height: 2,
-        })
-        .unwrap();
-    model.set_user_input(0, 3, 1, "offscreen merge").unwrap();
-    model.set_columns_hidden(0, 5, 5, true).unwrap();
-    model.set_rows_hidden(0, 5, 6, true).unwrap();
-    model.set_frozen_rows_count(0, 1).unwrap();
-    model.set_frozen_columns_count(0, 1).unwrap();
+    let mut actual = SceneBuilder::default();
+    for command in frame.scene.passes[0].iter() {
+        if let Primitive::RectFill { rect, color } = command
+            && color.as_ref() == "#00bfff"
+        {
+            actual.rect_fill(*rect, PaintColor::Borrowed(color));
+        }
+    }
+    let mut expected = SceneBuilder::default();
+    // Seven header digits measure 56 pixels. Header padding adds 16 pixels.
+    // Each cell keeps its own edge at fractional device scales.
+    for top in [24, 48] {
+        for (left, width) in [(72, 20), (92, 35), (127, 12)] {
+            expected.rect_fill(
+                PixelRect {
+                    top_left: Point { x: left, y: top },
+                    width,
+                    height: 24,
+                },
+                PaintColor::Borrowed("#00bfff"),
+            );
+        }
+    }
     (
-        model,
-        WorksheetViewport::aligned(CellCoord { row: 2, col: 3 }, 850, 330),
-    )
-}
-
-fn prepare(
-    model: &UserModel<'_>,
-    viewport: WorksheetViewport,
-    policy: cells::FillPaint,
-    limits: cells::BlockLimits,
-    metrics: &dyn iron_canvas_core::painter::TextMetrics,
-) -> PreparedWorksheet {
-    let mut cache = TextLayoutCache::default();
-    let mut shaper = TextShaper::new(metrics, TextMetricsKey::new(0, 0), &mut cache);
-    composition::prepare_with_fill_paint(
-        WorksheetContext {
-            workbook: model,
-            sheet: 0,
-            theme: &CanvasTheme::light(),
+        GridScene {
+            clip: frame.scene.clip,
+            passes: vec![actual.finish()],
         },
-        viewport,
-        &mut shaper,
-        WorksheetReuse::default(),
-        Some(limits),
-        policy,
-        None,
+        GridScene {
+            clip: frame.scene.clip,
+            passes: vec![expected.finish()],
+        },
     )
-    .unwrap()
-}
-
-fn fills(frame: &PreparedWorksheet) -> usize {
-    frame.scene.passes[0]
-        .iter()
-        .filter(|op| {
-            matches!(
-                op,
-                Primitive::RectFill { .. } | Primitive::RectFillRun { .. }
-            )
-        })
-        .count()
 }
 
 #[test]
-fn run_fills_reduce_rectangles_and_preserve_native_pixels_and_queries() {
-    let (model, viewport) = fixture();
+fn cell_fills_keep_explicit_boundaries_at_fractional_scales() {
+    let (actual, expected) = scenes();
+    assert_eq!(actual, expected);
     for scale in [1.0, 1.25, 2.0] {
-        for limits in [
-            cells::BlockLimits::default(),
-            cells::BlockLimits {
-                width: 2,
-                height: 2,
-                cells_per_attempt: 24,
-                ..cells::BlockLimits::default()
-            },
-        ] {
-            let mut backend = NativeSceneBackend::new(scale).unwrap();
-            let reference = prepare(
-                &model,
-                viewport,
-                cells::FillPaint::Cells,
-                limits,
-                backend.metrics(),
-            );
-            let candidate = prepare(
-                &model,
-                viewport,
-                cells::FillPaint::Runs,
-                limits,
-                backend.metrics(),
-            );
-            assert_eq!(reference.geometry, candidate.geometry);
-            assert_eq!(reference.merges, candidate.merges);
-            assert_eq!(reference.links, candidate.links);
-            // Only ordinary backgrounds change. Other passes include merge restoration.
-            assert_eq!(reference.scene.passes[1..], candidate.scene.passes[1..]);
-            assert!(fills(&candidate) < fills(&reference));
-            let a = backend.stage_frame(&reference.scene).unwrap();
-            let b = backend.stage_frame(&candidate.scene).unwrap();
-            let mut pixels = Vec::new();
-            a.with_data(|data| pixels.extend_from_slice(data)).unwrap();
-            b.with_data(|data| {
-                let differences: Vec<_> = pixels
-                    .iter()
-                    .zip(data)
-                    .enumerate()
-                    .filter(|(_, (a, b))| a != b)
-                    .map(|(i, _)| i)
-                    .collect();
-                assert!(
-                    differences.is_empty(),
-                    "scale {scale}, {} changed bytes; first indices {:?}; stride {}",
-                    differences.len(),
-                    &differences[..differences.len().min(16)],
-                    b.stride()
-                );
-            })
+        let mut backend = NativeSceneBackend::new(scale).unwrap();
+        let actual = backend.stage_frame(&actual).unwrap();
+        let expected = backend.stage_frame(&expected).unwrap();
+        let mut pixels = Vec::new();
+        expected
+            .with_data(|data| pixels.extend_from_slice(data))
             .unwrap();
-        }
+        actual
+            .with_data(|data| assert_eq!(data, pixels, "scale {scale}"))
+            .unwrap();
     }
 }
 
 #[test]
-fn run_fills_preserve_export_document_bytes() {
+fn cell_fills_keep_explicit_boundaries_in_exports() {
     use iron_canvas_export::{PdfSceneBackend, SvgSceneBackend};
-    let (model, viewport) = fixture();
-    fn compare<B: RenderBackend>(
-        backend: &mut B,
-        model: &UserModel<'_>,
-        viewport: WorksheetViewport,
-    ) where
-        B::StagedFrame: PartialEq,
-        B::Error: std::fmt::Debug,
-    {
-        for limits in [
-            cells::BlockLimits::default(),
-            cells::BlockLimits {
-                width: 2,
-                height: 2,
-                cells_per_attempt: 24,
-                ..cells::BlockLimits::default()
-            },
-        ] {
-            let reference = prepare(
-                model,
-                viewport,
-                cells::FillPaint::Cells,
-                limits,
-                backend.metrics(),
-            );
-            let candidate = prepare(
-                model,
-                viewport,
-                cells::FillPaint::Runs,
-                limits,
-                backend.metrics(),
-            );
-            assert!(
-                backend.stage_frame(&reference.scene).unwrap()
-                    == backend.stage_frame(&candidate.scene).unwrap()
-            );
-        }
-    }
-    compare(&mut SvgSceneBackend::new(), &model, viewport);
-    compare(&mut PdfSceneBackend::new(), &model, viewport);
+    let (actual, expected) = scenes();
+    let mut svg = SvgSceneBackend::new();
+    assert_eq!(
+        svg.stage_frame(&actual).unwrap(),
+        svg.stage_frame(&expected).unwrap()
+    );
+    let mut pdf = PdfSceneBackend::new();
+    assert_eq!(
+        pdf.stage_frame(&actual).unwrap(),
+        pdf.stage_frame(&expected).unwrap()
+    );
 }

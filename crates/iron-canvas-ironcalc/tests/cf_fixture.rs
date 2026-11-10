@@ -5,10 +5,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use iron_canvas_core::scene::{Primitive, RenderBackend};
-use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect, Point};
+use iron_canvas_core::{CanvasTheme, CellCoord};
 use iron_canvas_export::SvgSceneBackend;
 use iron_canvas_ironcalc::{
-    CellPlacement, CfDecorationPaint, WorksheetCompiler, WorksheetContext, WorksheetViewport,
+    CfDecorationPaint, WorksheetCompiler, WorksheetContext, WorksheetViewport,
 };
 use ironcalc::import::{load_from_xlsx, load_from_xlsx_bytes};
 use ironcalc_base::cf_types::{CfRuleInput, Cfvo, Icon};
@@ -137,9 +137,8 @@ fn cf_fixture_renders_through_svg_backend() {
             backend.metrics(),
         )
         .unwrap();
-    // Unchanged styles share entries even when other cells have CF.
-    assert!(prepared.extended_style_reads > 0);
-    assert!(prepared.extended_style_reads < prepared.cell_count());
+    // Every visible cell uses an individual style read.
+    assert!(prepared.extended_style_reads >= prepared.cell_count());
     assert!(
         prepared.scene.passes[1]
             .iter()
@@ -182,8 +181,7 @@ fn compiler_suppresses_hidden_values_but_keeps_icon_primitives() {
 /// The compiled gradient data bar paints the resolved colors: the light shade
 /// at the axis side and the full color at the tip.
 ///
-/// Two rules with different colors share one preparation, so the shade memo
-/// must keep them apart.
+/// Two rules use different colours. Check the colour of each visible bar.
 #[test]
 fn a_compiled_gradient_bar_uses_the_resolved_shade() {
     let mut model = load(FIXTURE);
@@ -213,39 +211,24 @@ fn a_compiled_gradient_bar_uses_the_resolved_shade() {
         .expect("add rule");
     model.evaluate();
 
-    let cell = |row: i32, col: i32, y: i32| {
-        (
-            CellCoord { row, col },
-            PixelRect {
-                top_left: Point { x: 0, y },
-                width: 100,
-                height: 30,
-            },
-        )
-    };
-    let cells = [cell(2, 8, 0), cell(1, 26, 30)];
     let backend = SvgSceneBackend::new();
-    let prepared = WorksheetCompiler::new()
-        .prepare_cells(
-            WorksheetContext {
-                workbook: &model,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            PixelRect {
-                top_left: Point { x: 0, y: 0 },
-                width: 100,
-                height: 60,
-            },
-            cells.iter().map(|(coordinate, bounds)| CellPlacement {
-                coordinate: *coordinate,
-                bounds: *bounds,
-            }),
-            backend.metrics(),
-        )
-        .expect("cell preparation");
-
-    for (coordinate, bounds) in cells {
+    for coordinate in [CellCoord { row: 2, col: 8 }, CellCoord { row: 1, col: 26 }] {
+        let prepared = WorksheetCompiler::new()
+            .prepare(
+                WorksheetContext {
+                    workbook: &model,
+                    sheet: 0,
+                    theme: &CanvasTheme::light(),
+                },
+                WorksheetViewport::aligned(coordinate, 240, 80),
+                backend.metrics(),
+            )
+            .expect("cell preparation");
+        let bounds = prepared
+            .cells()
+            .find(|cell| cell.coordinate == coordinate)
+            .unwrap()
+            .bounds;
         let bar = decoration(&model, 0, coordinate.row, coordinate.col)
             .data_bar
             .expect("a data-bar cell");
@@ -253,7 +236,10 @@ fn a_compiled_gradient_bar_uses_the_resolved_shade() {
             .iter()
             .find_map(|op| match op {
                 Primitive::Gradient { rect, from, to }
-                    if rect.top() >= bounds.top() && rect.bottom() <= bounds.bottom() =>
+                    if rect.top() >= bounds.top()
+                        && rect.bottom() <= bounds.bottom()
+                        && rect.left() >= bounds.left()
+                        && rect.right() <= bounds.right() =>
                 {
                     Some((from.to_string(), to.to_string()))
                 }

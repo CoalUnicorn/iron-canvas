@@ -318,16 +318,7 @@ fn bold_text_wraps_at_its_actual_advance_width() {
     let painter = PdfPainter::new(400, 100);
     for (font, expected_lines) in [("40px Helvetica", 1), ("bold 40px Helvetica", 2)] {
         let mut lines = Vec::new();
-        layout_text_lines_into(
-            &painter,
-            font,
-            "iiii iiii",
-            true,
-            90.0,
-            40.0,
-            &mut lines,
-            &mut String::new(),
-        );
+        layout_text_lines_into(&painter, font, "iiii iiii", true, 90.0, 40.0, &mut lines);
         assert_eq!(lines.len(), expected_lines, "{font}");
     }
 }

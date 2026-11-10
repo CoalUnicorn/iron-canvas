@@ -1,8 +1,8 @@
 //! Spreadsheet text policy. Generic layout stays in core.
 use super::{CellView, WorksheetContext};
+use iron_canvas_core::painter::TextMetrics;
 use iron_canvas_core::painter::{PaintColor, TextAlign, TextBaseline};
 use iron_canvas_core::scene::SceneBuilder;
-use iron_canvas_core::text_shaper::TextShaper;
 use iron_canvas_core::{PixelRect, geometry::path::PointF, text_layout::*};
 use ironcalc_base::types::{CellType, HorizontalAlignment as H, Style, VerticalAlignment as V};
 
@@ -18,7 +18,7 @@ pub(super) fn compile_text(
     out: &mut SceneBuilder,
     context: WorksheetContext<'_, '_>,
     input: CellTextPaint<'_>,
-    shaper: &mut TextShaper<'_>,
+    measurements: &dyn TextMetrics,
     lines: &mut Vec<TextLine>,
 ) {
     let CellTextPaint {
@@ -57,7 +57,7 @@ pub(super) fn compile_text(
         size,
         metrics,
         overflows,
-    } = layout(shaper, style, kind, text, rect, lines);
+    } = layout(measurements, style, kind, text, rect, lines);
     let font = &style.font;
     let resolved = workbook.resolve_color(&font.color);
     // IronCalc keeps the hyperlink theme slot private. It is OOXML slot 10.
@@ -73,7 +73,6 @@ pub(super) fn compile_text(
         resolved.as_str()
     };
     // Keep the source anchor. Only the resolved clip can extend into neighbors.
-    // Retained rendering and backend culling use this clip as the ink bound.
     out.push_clip(if overflows {
         spill_clip.unwrap_or(rect)
     } else {
@@ -124,7 +123,7 @@ pub(super) struct Layout {
 
 /// Use identical placement for spill planning and scene emission.
 pub(super) fn layout(
-    shaper: &mut TextShaper<'_>,
+    measurements: &dyn TextMetrics,
     style: &Style,
     kind: &CellType,
     text: &str,
@@ -152,8 +151,9 @@ pub(super) fn layout(
     let font = &style.font;
     let size = f64::from(font.sz);
     let css = font_css(style);
-    let metrics = TextLineMetrics::resolve(shaper.metrics(), &css, size, LINE_HEIGHT_FACTOR);
-    let overflows = shaper.layout_text_into(
+    let metrics = TextLineMetrics::resolve(measurements, &css, size, LINE_HEIGHT_FACTOR);
+    let overflows = layout_text_into(
+        measurements,
         &css,
         text,
         TextLayoutOptions {

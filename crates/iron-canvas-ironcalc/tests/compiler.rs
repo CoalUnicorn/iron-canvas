@@ -1,13 +1,10 @@
 use iron_canvas_core::{
-    CanvasTheme, CellCoord, PixelRect, Point,
-    painter::TextMetrics,
-    scene::Primitive,
-    text_shaper::{TextLayoutCache, TextMetricsKey, TextShaper},
+    CanvasTheme, CellCoord, PixelRect, Point, painter::TextMetrics, scene::Primitive,
 };
 use iron_canvas_ironcalc::{
     AxesScope, AxisSource, CellPlacement, CellReadOperation, PreparedWorksheet, WorksheetAxes,
-    WorksheetAxesInput, WorksheetCompiler, WorksheetContext, WorksheetReuse, WorksheetViewport,
-    get_column_sizes, get_row_sizes,
+    WorksheetAxesInput, WorksheetCompiler, WorksheetContext, WorksheetViewport, get_column_sizes,
+    get_row_sizes,
 };
 use ironcalc_base::UserModel;
 use ironcalc_base::expressions::types::Area;
@@ -16,13 +13,6 @@ struct Metrics;
 impl TextMetrics for Metrics {
     fn measure_text_width(&self, text: &str, _: &str) -> f64 {
         text.chars().count() as f64 * 8.0
-    }
-}
-fn rect() -> PixelRect {
-    PixelRect {
-        top_left: Point { x: 0, y: 0 },
-        width: 100,
-        height: 30,
     }
 }
 
@@ -49,10 +39,9 @@ fn external(target: &str) -> ic::Link {
 }
 
 #[test]
-fn geometry_and_metadata_reuse_remain_independent() {
+fn preparation_includes_offscreen_links_and_merges() {
     let mut workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "visible").unwrap();
-    // Keep metadata outside the viewport to check that reuse retains complete lists.
     workbook
         .set_cell_link(0, 100, 1, external("https://example.com"), None)
         .unwrap();
@@ -65,54 +54,11 @@ fn geometry_and_metadata_reuse_remain_independent() {
             height: 1,
         })
         .unwrap();
-    let source = prepared(&workbook);
-    assert!(!source.links.is_empty());
-    assert!(!source.merges.is_empty());
-    let compiler = WorksheetCompiler::new();
-    let theme = CanvasTheme::light();
-
-    for reuse_geometry in [false, true] {
-        for reuse_metadata in [false, true] {
-            let mut reuse = WorksheetReuse::default();
-            if reuse_geometry {
-                reuse.geometry = source.geometry.as_ref();
-            }
-            if reuse_metadata {
-                reuse.metadata = source.metadata();
-            }
-            let mut cache = TextLayoutCache::default();
-            let mut shaper = TextShaper::new(&Metrics, TextMetricsKey::new(0, 0), &mut cache);
-            let result = compiler
-                .prepare_with_shaper(
-                    WorksheetContext {
-                        workbook: &workbook,
-                        sheet: 0,
-                        theme: &theme,
-                    },
-                    WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
-                    &mut shaper,
-                    reuse,
-                )
-                .unwrap();
-
-            assert_eq!(result, source);
-            assert_eq!(
-                std::rc::Rc::ptr_eq(
-                    result.geometry.as_ref().unwrap(),
-                    source.geometry.as_ref().unwrap(),
-                ),
-                reuse_geometry,
-            );
-            assert_eq!(
-                std::rc::Rc::ptr_eq(&result.links, &source.links),
-                reuse_metadata
-            );
-            assert_eq!(
-                std::rc::Rc::ptr_eq(&result.merges, &source.merges),
-                reuse_metadata
-            );
-        }
-    }
+    let frame = prepared(&workbook);
+    assert_eq!(frame.links.len(), 1);
+    assert_eq!((frame.links[0].row, frame.links[0].column), (100, 1));
+    assert_eq!(frame.merges.len(), 1);
+    assert_eq!((frame.merges[0].row, frame.merges[0].column), (100, 3));
 }
 
 #[test]
@@ -169,26 +115,21 @@ fn supplied_axes_match_the_individual_dimension_path() {
         sheet_id: source.sheet_id,
         revision: 4,
     });
-    let mut layouts = TextLayoutCache::default();
-    let mut shaper = TextShaper::new(&Metrics, TextMetricsKey::new(0, 0), &mut layouts);
-    let reuse = WorksheetReuse {
-        axes: Some(WorksheetAxesInput {
-            axes: &axes,
-            workbook_id: 9,
-            revision: 4,
-        }),
-        ..WorksheetReuse::default()
-    };
+    let supplied_axes = Some(WorksheetAxesInput {
+        axes: &axes,
+        workbook_id: 9,
+        revision: 4,
+    });
     let supplied = compiler
-        .prepare_with_shaper(
+        .prepare_with_axes(
             WorksheetContext {
                 workbook: &workbook,
                 sheet: 0,
                 theme: &theme,
             },
             viewport,
-            &mut shaper,
-            reuse,
+            &Metrics,
+            supplied_axes,
         )
         .unwrap();
     assert_eq!(supplied.scene, direct.scene);
@@ -197,23 +138,20 @@ fn supplied_axes_match_the_individual_dimension_path() {
 
     // Another workbook or revision is a request error, not a silent resample.
     for (workbook_id, revision) in [(8, 4), (9, 5)] {
-        let stale = WorksheetReuse {
-            axes: Some(WorksheetAxesInput {
-                axes: &axes,
-                workbook_id,
-                revision,
-            }),
-            ..WorksheetReuse::default()
-        };
+        let stale = Some(WorksheetAxesInput {
+            axes: &axes,
+            workbook_id,
+            revision,
+        });
         let error = compiler
-            .prepare_with_shaper(
+            .prepare_with_axes(
                 WorksheetContext {
                     workbook: &workbook,
                     sheet: 0,
                     theme: &theme,
                 },
                 viewport,
-                &mut shaper,
+                &Metrics,
                 stale,
             )
             .unwrap_err();
@@ -222,15 +160,15 @@ fn supplied_axes_match_the_individual_dimension_path() {
     // The scope sheet ID must match the compiled worksheet index.
     workbook.new_sheet().unwrap();
     let error = compiler
-        .prepare_with_shaper(
+        .prepare_with_axes(
             WorksheetContext {
                 workbook: &workbook,
                 sheet: 1,
                 theme: &theme,
             },
             viewport,
-            &mut shaper,
-            reuse,
+            &Metrics,
+            supplied_axes,
         )
         .unwrap_err();
     assert_eq!(error.operation, CellReadOperation::Request, "{error}");
@@ -282,69 +220,13 @@ fn viewport_placements_keep_pane_order_and_full_bounds() {
     assert_eq!(prepared.cell_count(), expected.len());
     assert_eq!(prepared.cells().collect::<Vec<_>>(), expected);
 
-    let reused = WorksheetCompiler::new()
-        .prepare_reusing_geometry(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            viewport,
-            &Metrics,
-            prepared.geometry.as_ref(),
-        )
-        .unwrap();
-    assert!(std::rc::Rc::ptr_eq(
-        prepared.geometry.as_ref().unwrap(),
-        reused.geometry.as_ref().unwrap(),
-    ));
-    drop(prepared);
-    assert_eq!(reused.clone().cells().collect::<Vec<_>>(), expected);
-}
-
-#[test]
-fn explicit_placements_keep_input_order_rectangles_and_repeated_coordinates() {
-    let workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
-    let first = CellPlacement {
-        coordinate: CellCoord { row: 2, col: 1 },
-        bounds: rect(),
-    };
-    let second = CellPlacement {
-        coordinate: CellCoord { row: 1, col: 1 },
-        bounds: rect(),
-    };
-    let third = CellPlacement {
-        bounds: PixelRect {
-            top_left: Point { x: -20, y: 10 },
-            width: 140,
-            height: 40,
-        },
-        ..first
-    };
-    let placements = [first, second, third];
-    let prepared = WorksheetCompiler::new()
-        .prepare_cells(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            rect(),
-            placements,
-            &Metrics,
-        )
-        .unwrap();
-    assert!(prepared.geometry.is_none());
-    assert!(prepared.metadata().is_none());
-    assert_eq!(prepared.extended_style_reads, 2);
-    assert_eq!(prepared.cell_count(), placements.len());
     let cloned = prepared.clone();
     drop(prepared);
-    assert_eq!(cloned.cells().collect::<Vec<_>>(), placements);
+    assert_eq!(cloned.cells().collect::<Vec<_>>(), expected);
 }
 
 #[test]
-fn empty_viewports_and_explicit_input_have_no_placements() {
+fn empty_viewports_have_no_placements() {
     let workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
     for (width, height) in [(0, 0), (0, 100), (100, 0), (48, 100), (100, 24)] {
         let prepared = WorksheetCompiler::new()
@@ -361,50 +243,33 @@ fn empty_viewports_and_explicit_input_have_no_placements() {
         assert_eq!(prepared.cell_count(), 0);
         assert_eq!(prepared.cells().next(), None);
     }
-    let explicit = WorksheetCompiler::new()
-        .prepare_cells(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            rect(),
-            [],
-            &Metrics,
-        )
-        .unwrap();
-    assert_eq!(explicit.cell_count(), 0);
-    assert_eq!(explicit.cells().next(), None);
 }
 
 #[test]
-fn compiler_reads_each_distinct_cell_once_without_changing_workbook_or_view() {
+fn compiler_reads_visible_cells_without_changing_workbook_or_view() {
     let mut workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "42").unwrap();
+    workbook.set_rows_height(0, 1, 1, 30.0).unwrap();
+    workbook.set_columns_width(0, 1, 1, 100.0).unwrap();
     let before = workbook.to_bytes();
-    let placement = CellPlacement {
-        coordinate: CellCoord { row: 1, col: 1 },
-        bounds: rect(),
-    };
-    let prepared = WorksheetCompiler::new()
-        .prepare_cells(
+    let frame = WorksheetCompiler::new()
+        .prepare(
             WorksheetContext {
                 workbook: &workbook,
                 sheet: 0,
                 theme: &CanvasTheme::light(),
             },
-            rect(),
-            [placement, placement],
+            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 172, 54),
             &Metrics,
         )
         .unwrap();
-    assert_eq!(prepared.extended_style_reads, 1);
-    assert_eq!(prepared.cell_count(), 2);
+    assert_eq!(frame.extended_style_reads, 1);
+    assert_eq!(frame.cell_count(), 1);
     assert_eq!(workbook.to_bytes(), before);
     assert!(
-        prepared.scene.passes[4]
+        frame.scene.passes[4]
             .iter()
-            .any(|p| matches!(p, Primitive::Text {text, ..} if text == "42"))
+            .any(|op| matches!(op, Primitive::Text { text, .. } if text == "42"))
     );
 }
 
@@ -429,23 +294,13 @@ fn explicit_black_font_color_is_preserved_on_dark_theme() {
 
     let theme = CanvasTheme::dark();
     let prepared = WorksheetCompiler::new()
-        .prepare_cells(
+        .prepare(
             WorksheetContext {
                 workbook: &workbook,
                 sheet: 0,
                 theme: &theme,
             },
-            rect(),
-            [
-                CellPlacement {
-                    coordinate: CellCoord { row: 1, col: 1 },
-                    bounds: rect(),
-                },
-                CellPlacement {
-                    coordinate: CellCoord { row: 1, col: 2 },
-                    bounds: rect(),
-                },
-            ],
+            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 500, 44),
             &Metrics,
         )
         .unwrap();
@@ -466,20 +321,6 @@ fn invalid_sheet_is_rejected_even_without_cells() {
     let workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
     assert!(
         WorksheetCompiler::new()
-            .prepare_cells(
-                WorksheetContext {
-                    workbook: &workbook,
-                    sheet: u32::MAX,
-                    theme: &CanvasTheme::light()
-                },
-                rect(),
-                [],
-                &Metrics,
-            )
-            .is_err()
-    );
-    assert!(
-        WorksheetCompiler::new()
             .prepare(
                 WorksheetContext {
                     workbook: &workbook,
@@ -494,95 +335,33 @@ fn invalid_sheet_is_rejected_even_without_cells() {
 }
 
 #[test]
-fn invalid_late_coordinate_returns_an_error_instead_of_partial_scene() {
+fn invalid_coordinates_return_an_error_instead_of_a_scene() {
     let workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
-    let cells = [
-        CellPlacement {
-            coordinate: CellCoord { row: 1, col: 1 },
-            bounds: rect(),
+    for coordinate in [
+        CellCoord { row: 0, col: 1 },
+        CellCoord { row: 1, col: 0 },
+        CellCoord {
+            row: 1_048_577,
+            col: 1,
         },
-        CellPlacement {
-            coordinate: CellCoord { row: 0, col: 1 },
-            bounds: rect(),
-        },
-    ];
-    let error = WorksheetCompiler::new()
-        .prepare_cells(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            rect(),
-            cells,
-            &Metrics,
-        )
-        .unwrap_err();
-    assert_eq!(error.cell.row, 0);
-}
-
-#[test]
-fn zero_width_placement_at_max_coordinate_is_ignored_safely() {
-    let workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
-    let prepared = WorksheetCompiler::new()
-        .prepare_cells(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            rect(),
-            [CellPlacement {
-                coordinate: CellCoord { row: 1, col: 1 },
-                bounds: PixelRect {
-                    top_left: Point { x: i32::MAX, y: 0 },
-                    width: 0,
-                    height: 30,
-                },
-            }],
-            &Metrics,
-        )
-        .unwrap();
-
-    assert_eq!(prepared.cell_count(), 1);
-}
-
-#[test]
-fn one_pixel_placement_at_max_coordinate_is_ignored_safely() {
-    let workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
-    for bounds in [
-        PixelRect {
-            top_left: Point {
-                x: i32::MAX - 1,
-                y: 0,
-            },
-            width: 1,
-            height: 30,
-        },
-        PixelRect {
-            top_left: Point {
-                x: 0,
-                y: i32::MAX - 1,
-            },
-            width: 100,
-            height: 1,
+        CellCoord {
+            row: 1,
+            col: 16_385,
         },
     ] {
-        WorksheetCompiler::new()
-            .prepare_cells(
-                WorksheetContext {
-                    workbook: &workbook,
-                    sheet: 0,
-                    theme: &CanvasTheme::light(),
-                },
-                rect(),
-                [CellPlacement {
-                    coordinate: CellCoord { row: 1, col: 1 },
-                    bounds,
-                }],
-                &Metrics,
-            )
-            .unwrap();
+        assert!(
+            WorksheetCompiler::new()
+                .prepare(
+                    WorksheetContext {
+                        workbook: &workbook,
+                        sheet: 0,
+                        theme: &CanvasTheme::light()
+                    },
+                    WorksheetViewport::aligned(coordinate, 172, 54),
+                    &Metrics,
+                )
+                .is_err()
+        );
     }
 }
 
@@ -783,17 +562,13 @@ fn linked_cells_paint_the_link_color_and_an_underline() {
     let theme = CanvasTheme::light();
     let paint = |row: i32| -> (String, usize, usize) {
         let prepared = WorksheetCompiler::new()
-            .prepare_cells(
+            .prepare(
                 WorksheetContext {
                     workbook: &workbook,
                     sheet: 0,
                     theme: &theme,
                 },
-                rect(),
-                [CellPlacement {
-                    coordinate: CellCoord { row, col: 1 },
-                    bounds: rect(),
-                }],
+                WorksheetViewport::aligned(CellCoord { row, col: 1 }, 172, 44),
                 &Metrics,
             )
             .expect("cell preparation");

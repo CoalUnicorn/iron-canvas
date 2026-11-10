@@ -18,10 +18,9 @@ use std::fmt;
 
 use iron_canvas_core::CanvasTheme;
 pub use iron_canvas_core::scene::RenderBackend;
-use iron_canvas_core::text_shaper::{TextLayoutCache, TextMetricsKey, TextShaper};
 use iron_canvas_ironcalc::{
     PreparedWorksheet, WorksheetAxes, WorksheetAxesInput, WorksheetCompileError, WorksheetCompiler,
-    WorksheetContext, WorksheetReuse, WorksheetViewport,
+    WorksheetContext, WorksheetViewport,
 };
 use ironcalc_base::UserModel;
 
@@ -142,14 +141,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             .checked_add(1)
             .ok_or(RenderError::SequenceExhausted)?;
 
-        // Prepare from the live model for every request. Temporary layout storage
-        // has zero capacity so an earlier measurement cannot supply this frame.
-        let mut layouts = TextLayoutCache::new(0, 0);
-        let mut shaper = TextShaper::new(
-            self.backend.metrics(),
-            TextMetricsKey::new(0, 0),
-            &mut layouts,
-        );
+        // Prepare from the live model for every request.
         let context = WorksheetContext {
             workbook,
             sheet: request.sheet,
@@ -162,15 +154,7 @@ impl<B: RenderBackend> CanvasSession<B> {
         });
         let mut worksheet = self
             .compiler
-            .prepare_with_shaper(
-                context,
-                request.viewport,
-                &mut shaper,
-                WorksheetReuse {
-                    axes,
-                    ..WorksheetReuse::default()
-                },
-            )
+            .prepare_with_axes(context, request.viewport, self.backend.metrics(), axes)
             .map_err(RenderError::Preparation)?;
         overlays::compose(
             &mut worksheet,

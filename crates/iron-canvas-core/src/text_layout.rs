@@ -104,14 +104,12 @@ pub struct TextLayoutOptions {
 /// glue can form a group wider than the available width; the caller clips it.
 ///
 /// Existing line strings reuse their storage across cells and frames.
-/// `scratch` remains available for source compatibility.
 pub fn layout_text_into(
     metrics: &dyn TextMetrics,
     font_css: &str,
     text: &str,
     options: TextLayoutOptions,
     out: &mut Vec<TextLine>,
-    scratch: &mut String,
 ) -> bool {
     let usable_w = f64::from(options.bounds.width) - 2.0 * options.horizontal_padding;
     layout_text_lines_into(
@@ -122,51 +120,15 @@ pub fn layout_text_into(
         usable_w,
         options.approx_char_width,
         out,
-        scratch,
     );
-
-    position_text_lines(
-        out,
-        options,
-        TextLineMetrics::resolve(
-            metrics,
-            font_css,
-            options.font_size_px,
-            options.line_height_factor,
-        ),
-    )
-}
-
-/// Apply placement after line breaking, including after a cache lookup.
-pub(crate) fn position_text_lines(
-    out: &mut [TextLine],
-    options: TextLayoutOptions,
-    metrics: TextLineMetrics,
-) -> bool {
-    let usable_w = f64::from(options.bounds.width) - 2.0 * options.horizontal_padding;
+    let metrics = TextLineMetrics::resolve(
+        metrics,
+        font_css,
+        options.font_size_px,
+        options.line_height_factor,
+    );
     position_lines(out, options, metrics);
     lines_escape_clip(out, usable_w, options.clip, metrics.height)
-}
-
-/// Split and wrap text while reusing both output line strings and scratch
-/// storage. This lower-level entry point is useful to callers that need line
-/// counts or widths without positioning paint output.
-// Keep this public scratch input until the next API change.
-#[allow(clippy::too_many_arguments)]
-pub fn layout_text_lines_into(
-    metrics: &dyn TextMetrics,
-    font_css: &str,
-    text: &str,
-    wrap: bool,
-    usable_w: f64,
-    approx_char_w: f64,
-    out: &mut Vec<TextLine>,
-    wrap_buf: &mut String,
-) {
-    // Preserve the public API's existing effect while the private line breaker
-    // no longer needs this string for storage.
-    wrap_buf.clear();
-    layout_lines_into(metrics, font_css, text, wrap, usable_w, approx_char_w, out);
 }
 
 fn position_lines(lines: &mut [TextLine], options: TextLayoutOptions, metrics: TextLineMetrics) {
@@ -269,7 +231,9 @@ fn emergency_break(left: &str, right: &str) -> bool {
         })
 }
 
-fn layout_lines_into(
+/// Split and wrap text without placement. Keep line strings in the output
+/// storage so callers can use it for the next cell.
+pub fn layout_text_lines_into(
     metrics: &dyn TextMetrics,
     font_css: &str,
     text: &str,
@@ -437,7 +401,6 @@ mod tests {
             "one two\nthree",
             options(TextVerticalAlign::Top),
             &mut lines,
-            &mut String::new(),
         );
 
         assert_eq!(
@@ -461,7 +424,6 @@ mod tests {
             52.0,
             12.0,
             &mut lines,
-            &mut String::new(),
         );
 
         assert_eq!(
@@ -484,7 +446,6 @@ mod tests {
             20.0,
             12.0,
             &mut lines,
-            &mut String::new(),
         );
 
         assert_eq!(lines[0].text, "a\u{00a0}b");
@@ -499,7 +460,6 @@ mod tests {
             "unbroken",
             options(TextVerticalAlign::Top),
             &mut lines,
-            &mut String::new(),
         );
 
         assert!(!clipped);
@@ -509,16 +469,7 @@ mod tests {
 
     fn wrapped(metrics: &dyn TextMetrics, text: &str, width: f64) -> Vec<TextLine> {
         let mut lines = Vec::new();
-        layout_text_lines_into(
-            metrics,
-            "12px test",
-            text,
-            true,
-            width,
-            10.0,
-            &mut lines,
-            &mut String::new(),
-        );
+        layout_text_lines_into(metrics, "12px test", text, true, width, 10.0, &mut lines);
         lines
     }
 
@@ -665,7 +616,6 @@ mod tests {
                 "a\nb",
                 options(align),
                 &mut lines,
-                &mut String::new()
             ));
             assert_eq!(lines[0].center_y, first);
             assert_eq!(lines[1].center_y, first + 21.0);
@@ -691,6 +641,53 @@ mod tests {
     }
 
     #[test]
+    fn changed_font_measurements_update_lines_and_positions() {
+        use crate::painter::FontMetrics;
+        use std::cell::Cell;
+
+        struct ChangingMetrics {
+            width: Cell<f64>,
+            ascent: Cell<f64>,
+        }
+        impl TextMetrics for ChangingMetrics {
+            fn measure_text_width(&self, text: &str, _: &str) -> f64 {
+                text.chars().count() as f64 * self.width.get()
+            }
+
+            fn font_metrics(&self, _: &str) -> Option<FontMetrics> {
+                Some(FontMetrics {
+                    ascent: self.ascent.get(),
+                    descent: 4.0,
+                    line_gap: 2.0,
+                })
+            }
+        }
+
+        let metrics = ChangingMetrics {
+            width: Cell::new(4.0),
+            ascent: Cell::new(12.0),
+        };
+        let mut lines = Vec::new();
+        let options = options(TextVerticalAlign::Top);
+        layout_text_into(&metrics, "font", "one two", options, &mut lines);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].width, 28.0);
+        assert_eq!(lines[0].center_y, 12.0);
+
+        // The font name stays the same after the host supplies new measurements.
+        metrics.width.set(10.0);
+        metrics.ascent.set(20.0);
+        layout_text_into(&metrics, "font", "one two", options, &mut lines);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "one ");
+        assert_eq!(lines[0].width, 40.0);
+        assert_eq!(lines[1].text, "two");
+        assert_eq!(lines[1].width, 30.0);
+        assert_eq!(lines[0].center_y, 16.0);
+        assert_eq!(lines[1].center_y, 42.0);
+    }
+
+    #[test]
     fn positions_centered_text_from_resolved_alignment() {
         let mut layout = options(TextVerticalAlign::Center);
         layout.bounds.width = 101;
@@ -698,14 +695,7 @@ mod tests {
         layout.clip = layout.bounds;
         layout.horizontal = TextAlign::Center;
         let mut lines = Vec::new();
-        layout_text_into(
-            &FixedMetrics,
-            "12px sans-serif",
-            "one",
-            layout,
-            &mut lines,
-            &mut String::new(),
-        );
+        layout_text_into(&FixedMetrics, "12px sans-serif", "one", layout, &mut lines);
 
         assert_eq!(lines[0].center_x, 50.5);
         assert_eq!(lines[0].center_y, 30.5);
@@ -723,7 +713,6 @@ mod tests {
             "one",
             layout,
             &mut Vec::new(),
-            &mut String::new(),
         );
 
         assert!(clipped);
@@ -732,7 +721,6 @@ mod tests {
     #[test]
     fn reuses_line_string_allocations_when_line_count_shrinks() {
         let mut lines = Vec::new();
-        let mut scratch = String::new();
         let options = options(TextVerticalAlign::Top);
         layout_text_into(
             &FixedMetrics,
@@ -740,17 +728,9 @@ mod tests {
             "one two three",
             options,
             &mut lines,
-            &mut scratch,
         );
         let capacity = lines[0].text.capacity();
-        layout_text_into(
-            &FixedMetrics,
-            "12px sans-serif",
-            "x",
-            options,
-            &mut lines,
-            &mut scratch,
-        );
+        layout_text_into(&FixedMetrics, "12px sans-serif", "x", options, &mut lines);
 
         assert_eq!(lines.len(), 1);
         assert!(lines[0].text.capacity() >= capacity);
@@ -767,7 +747,6 @@ mod tests {
             "one\ntwo",
             layout,
             &mut Vec::new(),
-            &mut String::new(),
         );
 
         assert!(clipped);

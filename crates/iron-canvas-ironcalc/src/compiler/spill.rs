@@ -21,8 +21,6 @@ const COLUMN_LIMIT: usize = 64;
 pub(super) struct SpillSource {
     pub placement: CellPlacement,
     pub clip: PixelRect,
-    /// Visible pane slot when the source lies inside the pane.
-    pub slot: Option<usize>,
     ink_left: f64,
     ink_right: f64,
 }
@@ -81,12 +79,9 @@ fn eligible(record: CellView<'_>) -> bool {
             })
 }
 
-impl Attempt<'_, '_, '_> {
-    fn blocker(&self, cell: CellCoord, slot: Option<usize>, merges: &[MergedCell]) -> bool {
-        let record = match slot {
-            Some(index) => self.cached.view_index(index),
-            None => self.cached.view(cell),
-        };
+impl Attempt<'_, '_> {
+    fn blocker(&self, cell: CellCoord, merges: &[MergedCell]) -> bool {
+        let record = self.records[&cell].view();
         // Fills and borders paint before text. They do not occupy an empty
         // cell. Resolved borders can also come from the row above or below;
         // those shared edges cannot determine horizontal text spill.
@@ -95,12 +90,10 @@ impl Attempt<'_, '_, '_> {
 
     /// Find the nearest occupied cell outside one pane edge. Only an eligible
     /// text source can make the intervening styles relevant to this frame.
-    #[allow(clippy::too_many_arguments)]
     fn outside_source(
         &mut self,
         row: &AxisCell,
         edge: &AxisCell,
-        edge_slot: Option<usize>,
         direction: i32,
         limits: (i32, i32),
         merges: &[MergedCell],
@@ -111,7 +104,6 @@ impl Attempt<'_, '_, '_> {
                 row: row.index,
                 col: edge.index,
             },
-            edge_slot,
             merges,
         ) {
             return Ok(Vec::new());
@@ -157,7 +149,7 @@ impl Attempt<'_, '_, '_> {
                 None => previous = column,
                 Some(CellType::Text) => {
                     self.read(coordinate)?;
-                    if eligible(self.cached.view(coordinate)) {
+                    if eligible(self.records[&coordinate].view()) {
                         if direction < 0 {
                             cells.reverse();
                         }
@@ -173,13 +165,10 @@ impl Attempt<'_, '_, '_> {
 
     /// Resolve each row before paint. Hidden-index gaps are hard boundaries.
     /// Full cell records are shared with ordinary paint and merge composition.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_spill(
         &mut self,
         row: &AxisCell,
         visible: &[AxisCell],
-        visible_first: usize,
-        has_text: bool,
         pane_clip: PixelRect,
         limits: (i32, i32),
         merges: &[MergedCell],
@@ -188,51 +177,40 @@ impl Attempt<'_, '_, '_> {
         let (Some(first), Some(last)) = (visible.first(), visible.last()) else {
             return Ok(SpillPlan::default());
         };
-        // Visible cells are already loaded. Search only the two pane edges.
-        // Empty regions outside the pane need no style reads when there is no
-        // text source within the fixed limit.
-        let last_slot = visible_first + visible.len() - 1;
-        let left = self.outside_source(
-            row,
-            first,
-            Some(visible_first),
-            -1,
-            limits,
-            merges,
-            &mut extent,
-        )?;
-        let right =
-            self.outside_source(row, last, Some(last_slot), 1, limits, merges, &mut extent)?;
-        // An empty row with no offscreen source cannot produce a spill.
-        if left.is_empty() && right.is_empty() && !has_text {
-            return Ok(SpillPlan::default());
-        }
-        let mut slots = vec![None; left.len()];
-        let mut columns = left;
-        columns.extend_from_slice(visible);
-        slots.extend((0..visible.len()).map(|offset| Some(visible_first + offset)));
-        slots.extend(std::iter::repeat_n(None, right.len()));
-        columns.extend(right);
-        // Offscreen sources and their intermediate cells still need keyed reads.
-        for (column, slot) in columns.iter().zip(&slots) {
-            if slot.is_none() {
-                self.read(CellCoord {
-                    row: row.index,
-                    col: column.index,
-                })?;
-            }
-        }
-
-        let mut plan = SpillPlan::default();
-        for (index, (column, slot)) in columns.iter().zip(&slots).enumerate() {
+        // Read visible cells before checking the pane edges. Paint uses these
+        // same records after the spill boundaries are known.
+        let mut has_text = false;
+        for column in visible {
             let coordinate = CellCoord {
                 row: row.index,
                 col: column.index,
             };
-            let record = match *slot {
-                Some(slot) => self.cached.view_index(slot),
-                None => self.cached.view(coordinate),
+            self.read(coordinate)?;
+            has_text |= !self.records[&coordinate].value.is_empty();
+        }
+        let left = self.outside_source(row, first, -1, limits, merges, &mut extent)?;
+        let right = self.outside_source(row, last, 1, limits, merges, &mut extent)?;
+        if left.is_empty() && right.is_empty() && !has_text {
+            return Ok(SpillPlan::default());
+        }
+        let mut columns = left;
+        columns.extend_from_slice(visible);
+        columns.extend(right);
+        // Offscreen sources and intervening cells use the same read path.
+        for column in &columns {
+            self.read(CellCoord {
+                row: row.index,
+                col: column.index,
+            })?;
+        }
+
+        let mut plan = SpillPlan::default();
+        for (index, column) in columns.iter().enumerate() {
+            let coordinate = CellCoord {
+                row: row.index,
+                col: column.index,
             };
+            let record = self.records[&coordinate].view();
             if !eligible(record) || merged(coordinate, merges) || row.extent < 10 {
                 continue;
             }
@@ -245,7 +223,7 @@ impl Attempt<'_, '_, '_> {
                 height: row.extent,
             };
             let layout = text::layout(
-                self.shaper,
+                self.metrics,
                 &record.extended.style,
                 record.kind,
                 record.value,
@@ -281,7 +259,6 @@ impl Attempt<'_, '_, '_> {
                             row: row.index,
                             col: next.index,
                         },
-                        slots[left - 1],
                         merges,
                     )
                 {
@@ -300,7 +277,6 @@ impl Attempt<'_, '_, '_> {
                             row: row.index,
                             col: next.index,
                         },
-                        slots[right + 1],
                         merges,
                     )
                 {
@@ -321,7 +297,6 @@ impl Attempt<'_, '_, '_> {
                     coordinate,
                     bounds: rect,
                 },
-                slot: *slot,
                 clip: PixelRect {
                     top_left: iron_canvas_core::Point {
                         x: x1,

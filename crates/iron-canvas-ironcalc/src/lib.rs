@@ -15,8 +15,8 @@ pub use axis_sizes::{
 };
 
 pub use compiler::{
-    BlockCacheIdentity, CellPlacement, CellReadOperation, CfDataBarPaint, CfDecorationPaint,
-    CfIconPaint, CfRatingPaint, FrozenAxes, PreparedWorksheet, ScrollPosition, WorksheetAxesInput,
-    WorksheetBlockCache, WorksheetCompileError, WorksheetCompiler, WorksheetContext,
-    WorksheetMetadata, WorksheetReuse, WorksheetViewport, row_header_width,
+    CellPlacement, CellReadOperation, CfDataBarPaint, CfDecorationPaint, CfIconPaint,
+    CfRatingPaint, FrozenAxes, PreparedWorksheet, ScrollPosition, WorksheetAxesInput,
+    WorksheetCompileError, WorksheetCompiler, WorksheetContext, WorksheetViewport,
+    row_header_width,
 };

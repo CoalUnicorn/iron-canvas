@@ -36,7 +36,6 @@ fn measureless_fallback_uses_the_shared_character_estimate() {
         70.0,
         12.0,
         &mut lines,
-        &mut String::new(),
     );
 
     assert_eq!(
@@ -75,7 +74,6 @@ fn public_layout_api_wraps_and_positions_resolved_text() {
             approx_char_width: 12.0,
         },
         &mut lines,
-        &mut String::new(),
     );
 
     assert_eq!(

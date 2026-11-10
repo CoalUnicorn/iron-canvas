@@ -1,16 +1,9 @@
-//! Rendering evidence and an opt-in release measurement for native block reads.
-//! compiler.rs loads this file as a unit-test module for private read-path access.
+//! Check complete output for the former block-read fixture cases.
+//! compiler.rs registers this test module.
 use super::*;
 use iron_canvas_core::painter::TextMetrics;
 #[cfg(not(target_arch = "wasm32"))]
 use iron_canvas_core::scene::RenderBackend;
-
-struct Metrics;
-impl TextMetrics for Metrics {
-    fn measure_text_width(&self, text: &str, _: &str) -> f64 {
-        text.chars().count() as f64 * 8.0
-    }
-}
 
 fn fixture(case: &str) -> (UserModel<'static>, WorksheetViewport) {
     let mut model = if case == "cf" {
@@ -113,109 +106,24 @@ fn fixture(case: &str) -> (UserModel<'static>, WorksheetViewport) {
 fn prepare(
     model: &UserModel<'_>,
     viewport: WorksheetViewport,
-    blocks: bool,
-    shaper: &mut TextShaper<'_>,
+    metrics: &dyn TextMetrics,
 ) -> PreparedWorksheet {
-    composition::prepare_with_blocks(
-        WorksheetContext {
-            workbook: model,
-            sheet: 0,
-            theme: &CanvasTheme::light(),
-        },
-        viewport,
-        shaper,
-        WorksheetReuse::default(),
-        blocks.then(cells::BlockLimits::default),
-    )
-    .unwrap()
-}
-
-#[test]
-#[ignore = "run in release with CELL_BLOCK_CASE, CELL_BLOCK_MODE, and CELL_BLOCK_CACHE"]
-fn measure_preparation() {
-    if std::hint::black_box(cfg!(debug_assertions)) {
-        panic!("measure with --release");
-    }
-    let case = std::env::var("CELL_BLOCK_CASE").unwrap();
-    assert!(
-        [
-            "plain", "dense", "cf", "all_cf", "borders", "hidden", "frozen", "fills"
-        ]
-        .contains(&case.as_str())
-    );
-    let mode = std::env::var("CELL_BLOCK_MODE").unwrap();
-    assert!(["individual", "block", "runs"].contains(&mode.as_str()));
-    let warm = std::env::var("CELL_BLOCK_CACHE").unwrap() == "warm";
-    let repeats: usize = std::env::var("CELL_BLOCK_REPEATS")
-        .unwrap_or("31".into())
-        .parse()
-        .unwrap();
-    assert!(repeats > 0);
-    let (model, viewport) = fixture(&case);
-    let compile = |shaper: &mut TextShaper<'_>| {
-        composition::prepare_with_fill_paint(
+    WorksheetCompiler::new()
+        .prepare(
             WorksheetContext {
-                workbook: &model,
+                workbook: model,
                 sheet: 0,
                 theme: &CanvasTheme::light(),
             },
             viewport,
-            shaper,
-            WorksheetReuse::default(),
-            (mode != "individual").then(cells::BlockLimits::default),
-            if mode == "runs" {
-                cells::FillPaint::Runs
-            } else {
-                cells::FillPaint::Cells
-            },
-            None,
+            metrics,
         )
         .unwrap()
-    };
-    let mut cache = TextLayoutCache::default();
-    let mut shaper = TextShaper::new(&Metrics, TextMetricsKey::new(0, 0), &mut cache);
-    if warm {
-        drop(compile(&mut shaper));
-    }
-    let mut times = Vec::new();
-    let mut last = None;
-    for _ in 0..repeats {
-        // Cold runs use a new layout cache. The immutable workbook and metrics
-        // stay equal between modes. Drop the prior scene outside the timer.
-        drop(last.take());
-        let mut cold_cache = TextLayoutCache::default();
-        let mut cold_shaper = TextShaper::new(&Metrics, TextMetricsKey::new(0, 0), &mut cold_cache);
-        let start = std::time::Instant::now();
-        let frame = if warm {
-            compile(&mut shaper)
-        } else {
-            compile(&mut cold_shaper)
-        };
-        times.push(start.elapsed().as_nanos());
-        last = Some(frame);
-    }
-    times.sort_unstable();
-    let frame = last.unwrap();
-    let stats = &frame.read_stats;
-    let primitives: usize = frame.scene.passes.iter().map(|pass| pass.len()).sum();
-    println!(
-        "MEASURE,{case},{mode},{},{},{},{},{},{},{},{},{},{}",
-        if warm { "warm" } else { "cold" },
-        times[times.len() / 2],
-        times[times.len() / 10],
-        times[(times.len() - 1) * 9 / 10],
-        stats.block_calls,
-        stats.block_cells,
-        stats.block_styles,
-        stats.fallback_cells,
-        frame.extended_style_reads,
-        primitives
-    );
 }
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn native_pixels_and_export_documents_match_individual_reads() {
+fn complete_scenes_reach_native_svg_and_pdf_output() {
     use iron_canvas_export::{PdfSceneBackend, SvgSceneBackend};
     use iron_canvas_native::NativeSceneBackend;
     for case in [
@@ -224,38 +132,30 @@ fn native_pixels_and_export_documents_match_individual_reads() {
         let (model, viewport) = fixture(case);
         for scale in [1.0, 1.25, 2.0] {
             let mut backend = NativeSceneBackend::new(scale).unwrap();
-            let mut cache = TextLayoutCache::default();
-            let mut shaper =
-                TextShaper::new(backend.metrics(), TextMetricsKey::new(0, 0), &mut cache);
-            let reference = prepare(&model, viewport, false, &mut shaper);
-            let block = prepare(&model, viewport, true, &mut shaper);
-            assert_eq!(reference.scene, block.scene, "{case}, {scale}");
-            let a = backend.stage_frame(&reference.scene).unwrap();
-            let b = backend.stage_frame(&block.scene).unwrap();
-            let mut pixels = Vec::new();
-            a.with_data(|data| pixels.extend_from_slice(data)).unwrap();
-            b.with_data(|data| assert_eq!(pixels, data, "{case}, {scale}"))
+            let frame = prepare(&model, viewport, backend.metrics());
+            assert!(frame.cell_count() > 0, "{case}");
+            let staged = backend.stage_frame(&frame.scene).unwrap();
+            assert_eq!(
+                staged.width(),
+                (f64::from(viewport.width) * scale).ceil() as i32
+            );
+            assert_eq!(
+                staged.height(),
+                (f64::from(viewport.height) * scale).ceil() as i32
+            );
+            staged
+                .with_data(|bytes| assert!(bytes.iter().any(|byte| *byte != 0), "{case}, {scale}"))
                 .unwrap();
         }
-        fn documents<B: RenderBackend>(
-            backend: &mut B,
-            model: &UserModel<'_>,
-            viewport: WorksheetViewport,
-        ) where
-            B::StagedFrame: PartialEq + std::fmt::Debug,
-            B::Error: std::fmt::Debug,
-        {
-            let mut cache = TextLayoutCache::default();
-            let mut shaper =
-                TextShaper::new(backend.metrics(), TextMetricsKey::new(0, 0), &mut cache);
-            let reference = prepare(model, viewport, false, &mut shaper);
-            let block = prepare(model, viewport, true, &mut shaper);
-            assert_eq!(
-                backend.stage_frame(&reference.scene).unwrap(),
-                backend.stage_frame(&block.scene).unwrap()
-            );
-        }
-        documents(&mut SvgSceneBackend::new(), &model, viewport);
-        documents(&mut PdfSceneBackend::new(), &model, viewport);
+        let mut svg = SvgSceneBackend::new();
+        let frame = prepare(&model, viewport, svg.metrics());
+        let document = svg.stage_frame(&frame.scene).unwrap();
+        assert!(document.contains("<svg"), "{case}");
+        assert!(document.contains("</svg>"), "{case}");
+        let mut pdf = PdfSceneBackend::new();
+        let frame = prepare(&model, viewport, pdf.metrics());
+        let document = pdf.stage_frame(&frame.scene).unwrap();
+        assert!(document.starts_with(b"%PDF-"), "{case}");
+        assert!(document.ends_with(b"%%EOF"), "{case}");
     }
 }
