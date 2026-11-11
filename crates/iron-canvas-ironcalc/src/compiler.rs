@@ -18,7 +18,6 @@ pub(crate) use text::font_css;
 pub use cf::{CfDataBarPaint, CfDecorationPaint, CfIconPaint, CfRatingPaint};
 pub use composition::row_header_width;
 
-use crate::axis_sizes::WorksheetAxes;
 pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
@@ -32,7 +31,6 @@ use ironcalc_base::{
     links::CellLinkView,
     types::{CellType, MergedCell, Worksheet},
 };
-use std::rc::Rc;
 use std::{collections::HashMap, fmt};
 
 // The pinned engine keeps these limits private. Keep the worksheet limits
@@ -86,42 +84,32 @@ pub struct FrozenAxes {
     pub cols: i32,
 }
 
-/// Worksheet content and query data from [`WorksheetCompiler`].
-/// Use [`Self::cell_count`] and [`Self::cells`] to inspect placements.
-/// Viewports derive placements from [`Self::geometry`].
+/// Drawing commands and query data for one render attempt.
+/// Publish `data` after drawing succeeds. Drop `scene` after publication.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedWorksheet {
     pub scene: GridScene,
-    /// Number of leading scene passes that contain worksheet content. Later
-    /// passes are host overlays.
-    pub model_passes: usize,
-    pub geometry: Option<Rc<GridGeometry>>,
-    pub frozen: FrozenAxes,
-    pub merges: Rc<[MergedCell]>,
-    pub links: Rc<[CellLinkView]>,
+    pub data: WorksheetQueryData,
     /// Calls to `get_extended_cell_style` during this preparation.
     pub extended_style_reads: usize,
 }
 
-/// Borrowed full-sheet axes and the identity they must match.
-///
-/// The scope sheet ID must equal the live worksheet ID. The index selects the
-/// worksheet; it is not part of the axes identity.
-#[derive(Debug, Clone, Copy)]
-pub struct WorksheetAxesInput<'a> {
-    pub axes: &'a WorksheetAxes,
-    /// Workbook identity from the render request.
-    pub workbook_id: u64,
-    /// Content revision from the render request.
-    pub revision: u64,
+/// Owned query data for one prepared viewport.
+/// Derive cell placements from the geometry of the displayed frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorksheetQueryData {
+    pub geometry: GridGeometry,
+    pub frozen: FrozenAxes,
+    pub merges: Vec<MergedCell>,
+    pub links: Vec<CellLinkView>,
 }
 
-impl PreparedWorksheet {
+impl WorksheetQueryData {
     /// Count visible placements. Exclude extra text-spill and merge reads.
     pub fn cell_count(&self) -> usize {
         self.geometry
+            .panes
             .iter()
-            .flat_map(|geometry| &geometry.panes)
             .map(|pane| pane.rows.len() * pane.columns.len())
             .sum()
     }
@@ -130,20 +118,17 @@ impl PreparedWorksheet {
     /// Bounds include the full cell, even where the pane clips it.
     /// Exclude additional cells read for text spill and merge anchors.
     pub fn cells(&self) -> impl Iterator<Item = CellPlacement> + '_ {
-        self.geometry
-            .iter()
-            .flat_map(|geometry| &geometry.panes)
-            .flat_map(|pane| {
-                pane.rows.iter().flat_map(move |row| {
-                    pane.columns.iter().map(move |col| CellPlacement {
-                        coordinate: CellCoord {
-                            row: row.index,
-                            col: col.index,
-                        },
-                        bounds: composition::cell_rect(row, col),
-                    })
+        self.geometry.panes.iter().flat_map(|pane| {
+            pane.rows.iter().flat_map(move |row| {
+                pane.columns.iter().map(move |col| CellPlacement {
+                    coordinate: CellCoord {
+                        row: row.index,
+                        col: col.index,
+                    },
+                    bounds: composition::cell_rect(row, col),
                 })
             })
+        })
     }
 }
 
@@ -192,18 +177,7 @@ impl WorksheetCompiler {
         viewport: WorksheetViewport,
         metrics: &dyn TextMetrics,
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        self.prepare_with_axes(context, viewport, metrics, None)
-    }
-
-    /// Prepare current content with optional checked worksheet axes.
-    pub fn prepare_with_axes(
-        &self,
-        context: WorksheetContext<'_, '_>,
-        viewport: WorksheetViewport,
-        metrics: &dyn TextMetrics,
-        axes: Option<WorksheetAxesInput<'_>>,
-    ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        composition::prepare(context, viewport, metrics, axes)
+        composition::prepare(context, viewport, metrics)
     }
 }
 
@@ -252,7 +226,7 @@ struct Attempt<'w, 'm> {
     show_grid: bool,
     records: HashMap<CellCoord, CellRecord>,
     reads: usize,
-    links: Rc<[CellLinkView]>,
+    links: Vec<CellLinkView>,
     lines: Vec<iron_canvas_core::text_layout::TextLine>,
 }
 impl<'w, 'm> Attempt<'w, 'm> {
@@ -274,8 +248,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             .map_err(|e| err(CellReadOperation::Sheet, e))?;
         let links = workbook
             .get_links_list(sheet)
-            .map_err(|e| err(CellReadOperation::Links, e))?
-            .into();
+            .map_err(|e| err(CellReadOperation::Links, e))?;
         Ok(Self {
             context,
             metrics,

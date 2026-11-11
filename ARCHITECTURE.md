@@ -1,12 +1,10 @@
-> Implementation update, 2026-11-10: the session prepares and draws a complete
-> frame for every request. Session caches, retained pixel planning, compiler
-> reuse, cached text layout, painter caches, and scene string interning are removed.
-> Related sections below describe the previous implementation. Prepared axes
-> and committed scene ownership remain for later steps. See the
-> [reset plan](docs/plans/2026-11-09-minimal-renderer-reset.md),
-> [session record](docs/plans/2026-11-10-minimal-renderer-step2.md),
-> [compiler record](docs/plans/2026-11-10-minimal-renderer-step3.md), and
-> [painter record](docs/plans/2026-11-10-minimal-renderer-step4.md).
+> Implementation update, 2026-11-11: each request prepares and draws a complete
+> frame. Caches, retained pixel planning, and compiler reuse are removed.
+> The committed frame now owns query data without drawing commands.
+> Overlay selection uses checked snapshots. Related sections below describe
+> the previous implementation. Prepared axes remain for the next removal step.
+> See the [reset plan](docs/plans/2026-11-09-minimal-renderer-reset.md) and the
+> [scene ownership record](docs/plans/2026-11-11-minimal-renderer-step5.md).
 
 <!-- last-verified-against: M4 completion (2026-10-06) -->
 <!-- working-tree-verified: P2 cache sections, 2026-10-17 -->

@@ -133,7 +133,7 @@ fn complete_scenes_reach_native_svg_and_pdf_output() {
         for scale in [1.0, 1.25, 2.0] {
             let mut backend = NativeSceneBackend::new(scale).unwrap();
             let frame = prepare(&model, viewport, backend.metrics());
-            assert!(frame.cell_count() > 0, "{case}");
+            assert!(frame.data.cell_count() > 0, "{case}");
             let staged = backend.stage_frame(&frame.scene).unwrap();
             assert_eq!(
                 staged.width(),

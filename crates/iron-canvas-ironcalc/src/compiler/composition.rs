@@ -1,12 +1,13 @@
 use super::*;
 use iron_canvas_core::{
-    Axis, AxisExtents, Point, RunAxis, Side,
+    Axis, Point, Side,
     geometry::path::PointF,
     painter::{TextAlign, TextBaseline},
     scene::Primitive,
     scene_geometry::{AxisCell, AxisError, GridGeometry, GridPane, GridRange, sample_bands},
 };
 use ironcalc_base::{expressions::utils::number_to_column, types::Border};
+use std::rc::Rc;
 
 /// Height of the column-header strip, in logical pixels.
 const HEADER_STRIP_HEIGHT: i32 = 24;
@@ -46,7 +47,6 @@ pub(super) fn prepare(
     context: WorksheetContext<'_, '_>,
     viewport: WorksheetViewport,
     metrics: &dyn TextMetrics,
-    axes: Option<WorksheetAxesInput<'_>>,
 ) -> Result<PreparedWorksheet, WorksheetCompileError> {
     let WorksheetContext {
         workbook,
@@ -54,18 +54,10 @@ pub(super) fn prepare(
         theme,
     } = context;
     let mut attempt = Attempt::new(context, metrics)?;
-    let supplied_axes = match axes {
-        Some(input) => {
-            validate_axes(&attempt, input)?;
-            Some(input.axes)
-        }
-        None => None,
-    };
     let (frozen, merges) = read_structure(&attempt, viewport)?;
     let mut dimensions = Dimensions {
         workbook,
         sheet,
-        axes: supplied_axes.map(|axes| (&axes.rows, &axes.cols)),
         rows: HashMap::new(),
         cols: HashMap::new(),
     };
@@ -86,48 +78,21 @@ pub(super) fn prepare(
 
     // Keep query data in engine types. All reads stop before staging starts.
     Ok(PreparedWorksheet {
-        model_passes: scene.passes.len(),
         scene,
-        geometry: Some(geometry),
-        frozen,
-        merges,
-        links: attempt.links,
+        data: WorksheetQueryData {
+            geometry,
+            frozen,
+            merges,
+            links: attempt.links,
+        },
         extended_style_reads: attempt.reads,
     })
-}
-
-/// Reject axes from another source before any dimension is read.
-/// The live worksheet supplies the stable sheet ID for the comparison.
-fn validate_axes(
-    attempt: &Attempt<'_, '_>,
-    input: WorksheetAxesInput<'_>,
-) -> Result<(), WorksheetCompileError> {
-    let cell = CellCoord { row: 1, col: 1 };
-    let error = |message: &str| attempt.error(cell, CellReadOperation::Request, message.into());
-    let Some(scope) = input.axes.scope else {
-        return Err(error("axes have no source identity"));
-    };
-    let sheet_id = attempt
-        .context
-        .workbook
-        .get_model()
-        .workbook
-        .worksheet(attempt.context.sheet)
-        .map_err(|e| attempt.error(cell, CellReadOperation::Sheet, e))?
-        .sheet_id;
-    if scope.workbook_id != input.workbook_id || scope.revision != input.revision {
-        return Err(error("axes belong to another workbook or revision"));
-    }
-    if scope.sheet_id != sheet_id {
-        return Err(error("axes belong to another sheet"));
-    }
-    Ok(())
 }
 
 fn read_structure(
     attempt: &Attempt<'_, '_>,
     viewport: WorksheetViewport,
-) -> Result<(FrozenAxes, Rc<[MergedCell]>), WorksheetCompileError> {
+) -> Result<(FrozenAxes, Vec<MergedCell>), WorksheetCompileError> {
     let workbook = attempt.context.workbook;
     let sheet = attempt.context.sheet;
     let first = viewport.scroll.first_cell;
@@ -151,10 +116,9 @@ fn read_structure(
     let frozen_cols = workbook
         .get_frozen_columns_count(sheet)
         .map_err(|e| err(CellReadOperation::Freeze, e))?;
-    let merges: Rc<[MergedCell]> = workbook
+    let merges = workbook
         .get_merged_cells(sheet)
-        .map_err(|e| err(CellReadOperation::Merges, e))?
-        .into();
+        .map_err(|e| err(CellReadOperation::Merges, e))?;
     for merge in merges.iter() {
         if merge.row < 1
             || merge.column < 1
@@ -191,7 +155,7 @@ fn read_structure(
 /// for exports; a nonzero offset there is rejected.
 fn validate_scroll_axis(
     attempt: &Attempt<'_, '_>,
-    dimensions: &mut Dimensions<'_, '_, '_>,
+    dimensions: &mut Dimensions<'_, '_>,
     axis: Axis,
     first: i32,
     offset: i32,
@@ -242,8 +206,8 @@ fn prepare_geometry(
     attempt: &mut Attempt<'_, '_>,
     viewport: WorksheetViewport,
     frozen: FrozenAxes,
-    dimensions: &mut Dimensions<'_, '_, '_>,
-) -> Result<Rc<GridGeometry>, WorksheetCompileError> {
+    dimensions: &mut Dimensions<'_, '_>,
+) -> Result<GridGeometry, WorksheetCompileError> {
     let first = viewport.scroll.first_cell;
     validate_scroll_axis(
         attempt,
@@ -299,7 +263,7 @@ fn prepare_geometry(
         x: header_width,
         y: header_height,
     };
-    Ok(Rc::new(GridGeometry::new(clip, origin, rows, columns)))
+    Ok(GridGeometry::new(clip, origin, rows, columns))
 }
 
 fn paint_cells(
@@ -307,7 +271,7 @@ fn paint_cells(
     geometry: &GridGeometry,
     frozen: FrozenAxes,
     merges: &[MergedCell],
-    dimensions: &mut Dimensions<'_, '_, '_>,
+    dimensions: &mut Dimensions<'_, '_>,
 ) -> Result<GridScene, WorksheetCompileError> {
     let cell_count: usize = geometry
         .panes
@@ -389,7 +353,7 @@ fn paint_merges(
     attempt: &mut Attempt<'_, '_>,
     geometry: &GridGeometry,
     merges: &[MergedCell],
-    dimensions: &mut Dimensions<'_, '_, '_>,
+    dimensions: &mut Dimensions<'_, '_>,
     scene: &mut GridScene,
 ) -> Result<(), WorksheetCompileError> {
     // Merges cover the completed ordinary-cell passes. Each pane uses the
@@ -683,23 +647,14 @@ fn headers(out: &mut SceneBuilder, geometry: &GridGeometry, theme: &CanvasTheme)
     out.stroke_line(Side::Bottom.line(top), &theme.header_border_color, 1.0);
     out.stroke_line(Side::Right.line(left), &theme.header_border_color, 1.0);
 }
-struct Dimensions<'w, 'm, 'a> {
+struct Dimensions<'w, 'm> {
     workbook: &'w UserModel<'m>,
     sheet: u32,
-    /// Supplied rounded runs. `None` selects the individual getters.
-    axes: Option<(&'a RunAxis, &'a RunAxis)>,
     rows: HashMap<i32, i32>,
     cols: HashMap<i32, i32>,
 }
-impl Dimensions<'_, '_, '_> {
+impl Dimensions<'_, '_> {
     fn extent(&mut self, axis: Axis, index: i32) -> Result<f64, String> {
-        if let Some((rows, cols)) = self.axes {
-            let extents = match axis {
-                Axis::Row => rows,
-                Axis::Column => cols,
-            };
-            return Ok(f64::from(AxisExtents::extent(extents, index)));
-        }
         let dimensions = match axis {
             Axis::Row => &mut self.rows,
             Axis::Column => &mut self.cols,
@@ -719,17 +674,6 @@ impl Dimensions<'_, '_, '_> {
         Ok(f64::from(value))
     }
     fn sum(&mut self, axis: Axis, first: i32, end: i32) -> Result<i32, String> {
-        // A prefix difference replaces the per-index loop on the axes path.
-        if let Some((rows, cols)) = self.axes {
-            let extents = match axis {
-                Axis::Row => rows,
-                Axis::Column => cols,
-            };
-            let after = AxisExtents::extent_before(extents, end);
-            let before = AxisExtents::extent_before(extents, first);
-            let total = after.checked_sub(before).ok_or("merge extent overflow")?;
-            return i32::try_from(total).map_err(|_| "merge extent overflow".into());
-        }
         let mut total = 0_i32;
         for i in first..end {
             total = total

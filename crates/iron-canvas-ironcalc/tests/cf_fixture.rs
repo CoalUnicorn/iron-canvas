@@ -138,7 +138,7 @@ fn cf_fixture_renders_through_svg_backend() {
         )
         .unwrap();
     // Every visible cell uses an individual style read.
-    assert!(prepared.extended_style_reads >= prepared.cell_count());
+    assert!(prepared.extended_style_reads >= prepared.data.cell_count());
     assert!(
         prepared.scene.passes[1]
             .iter()
@@ -225,6 +225,7 @@ fn a_compiled_gradient_bar_uses_the_resolved_shade() {
             )
             .expect("cell preparation");
         let bounds = prepared
+            .data
             .cells()
             .find(|cell| cell.coordinate == coordinate)
             .unwrap()

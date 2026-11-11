@@ -2,9 +2,7 @@ use iron_canvas_core::{
     CanvasTheme, CellCoord, PixelRect, Point, painter::TextMetrics, scene::Primitive,
 };
 use iron_canvas_ironcalc::{
-    AxesScope, AxisSource, CellPlacement, CellReadOperation, PreparedWorksheet, WorksheetAxes,
-    WorksheetAxesInput, WorksheetCompiler, WorksheetContext, WorksheetViewport, get_column_sizes,
-    get_row_sizes,
+    CellPlacement, PreparedWorksheet, WorksheetCompiler, WorksheetContext, WorksheetViewport,
 };
 use ironcalc_base::UserModel;
 use ironcalc_base::expressions::types::Area;
@@ -55,14 +53,20 @@ fn preparation_includes_offscreen_links_and_merges() {
         })
         .unwrap();
     let frame = prepared(&workbook);
-    assert_eq!(frame.links.len(), 1);
-    assert_eq!((frame.links[0].row, frame.links[0].column), (100, 1));
-    assert_eq!(frame.merges.len(), 1);
-    assert_eq!((frame.merges[0].row, frame.merges[0].column), (100, 3));
+    assert_eq!(frame.data.links.len(), 1);
+    assert_eq!(
+        (frame.data.links[0].row, frame.data.links[0].column),
+        (100, 1)
+    );
+    assert_eq!(frame.data.merges.len(), 1);
+    assert_eq!(
+        (frame.data.merges[0].row, frame.data.merges[0].column),
+        (100, 3)
+    );
 }
 
 #[test]
-fn supplied_axes_match_the_individual_dimension_path() {
+fn variable_sizes_and_hidden_cells_shape_the_visible_geometry() {
     let mut workbook = UserModel::new_empty("axes", "en", "UTC", "en").unwrap();
     for row in 1..=40 {
         workbook
@@ -104,74 +108,43 @@ fn supplied_axes_match_the_individual_dimension_path() {
             &Metrics,
         )
         .unwrap();
-    let source = AxisSource::resolve(&workbook, 0, 9, 4).unwrap();
-    let axes = WorksheetAxes::from_sizes(
-        &get_row_sizes(&workbook, 0).unwrap(),
-        &get_column_sizes(&workbook, 0).unwrap(),
-    )
-    .unwrap()
-    .with_scope(AxesScope {
-        workbook_id: 9,
-        sheet_id: source.sheet_id,
-        revision: 4,
-    });
-    let supplied_axes = Some(WorksheetAxesInput {
-        axes: &axes,
-        workbook_id: 9,
-        revision: 4,
-    });
-    let supplied = compiler
-        .prepare_with_axes(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &theme,
-            },
-            viewport,
-            &Metrics,
-            supplied_axes,
-        )
-        .unwrap();
-    assert_eq!(supplied.scene, direct.scene);
-    assert_eq!(supplied.geometry, direct.geometry);
-    assert_eq!(supplied.merges, direct.merges);
-
-    // Another workbook or revision is a request error, not a silent resample.
-    for (workbook_id, revision) in [(8, 4), (9, 5)] {
-        let stale = Some(WorksheetAxesInput {
-            axes: &axes,
-            workbook_id,
-            revision,
-        });
-        let error = compiler
-            .prepare_with_axes(
-                WorksheetContext {
-                    workbook: &workbook,
-                    sheet: 0,
-                    theme: &theme,
-                },
-                viewport,
-                &Metrics,
-                stale,
-            )
-            .unwrap_err();
-        assert_eq!(error.operation, CellReadOperation::Request, "{error}");
+    let cells: Vec<_> = direct.data.cells().collect();
+    assert!(!cells.is_empty());
+    for cell in &cells {
+        assert!(!(5..=7).contains(&cell.coordinate.row));
+        assert_ne!(cell.coordinate.col, 3);
+        assert_eq!(
+            cell.bounds.height,
+            workbook
+                .get_row_height(0, cell.coordinate.row)
+                .unwrap()
+                .round() as i32
+        );
+        assert_eq!(
+            cell.bounds.width,
+            workbook
+                .get_column_width(0, cell.coordinate.col)
+                .unwrap()
+                .round() as i32
+        );
     }
-    // The scope sheet ID must match the compiled worksheet index.
-    workbook.new_sheet().unwrap();
-    let error = compiler
-        .prepare_with_axes(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 1,
-                theme: &theme,
-            },
-            viewport,
-            &Metrics,
-            supplied_axes,
-        )
-        .unwrap_err();
-    assert_eq!(error.operation, CellReadOperation::Request, "{error}");
+    let after_hidden_rows = cells
+        .iter()
+        .find(|cell| cell.coordinate == CellCoord { row: 8, col: 4 })
+        .unwrap();
+    // Row 1 is taller after `set_user_input` auto-fits it. Hidden rows 5-7
+    // contribute zero extent. Derive the offset from the current getters.
+    let visible_rows: i32 = (1..=4)
+        .map(|row| workbook.get_row_height(0, row).unwrap().round() as i32)
+        .sum();
+    assert_eq!(
+        after_hidden_rows.bounds.top_left,
+        Point {
+            x: direct.data.geometry.origin.x + 21 + 22,
+            y: direct.data.geometry.origin.y + visible_rows,
+        }
+    );
+    assert_eq!(direct.data.merges.len(), 1);
 }
 
 #[test]
@@ -217,12 +190,12 @@ fn viewport_placements_keep_pane_order_and_full_bounds() {
         },
     })
     .collect();
-    assert_eq!(prepared.cell_count(), expected.len());
-    assert_eq!(prepared.cells().collect::<Vec<_>>(), expected);
+    assert_eq!(prepared.data.cell_count(), expected.len());
+    assert_eq!(prepared.data.cells().collect::<Vec<_>>(), expected);
 
     let cloned = prepared.clone();
     drop(prepared);
-    assert_eq!(cloned.cells().collect::<Vec<_>>(), expected);
+    assert_eq!(cloned.data.cells().collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -240,8 +213,8 @@ fn empty_viewports_have_no_placements() {
                 &Metrics,
             )
             .unwrap();
-        assert_eq!(prepared.cell_count(), 0);
-        assert_eq!(prepared.cells().next(), None);
+        assert_eq!(prepared.data.cell_count(), 0);
+        assert_eq!(prepared.data.cells().next(), None);
     }
 }
 
@@ -264,7 +237,7 @@ fn compiler_reads_visible_cells_without_changing_workbook_or_view() {
         )
         .unwrap();
     assert_eq!(frame.extended_style_reads, 1);
-    assert_eq!(frame.cell_count(), 1);
+    assert_eq!(frame.data.cell_count(), 1);
     assert_eq!(workbook.to_bytes(), before);
     assert!(
         frame.scene.passes[4]
@@ -412,7 +385,7 @@ fn prepared_worksheet_reports_static_and_formula_links_with_static_precedence() 
         .expect("static link write");
     workbook.evaluate();
 
-    let links = prepared(&workbook).links;
+    let links = prepared(&workbook).data.links;
     let at = |row, column| {
         links
             .iter()
@@ -447,7 +420,7 @@ fn prepared_worksheet_preserves_internal_formula_link_kind() {
         .expect("formula write");
     workbook.evaluate();
 
-    let links = prepared(&workbook).links;
+    let links = prepared(&workbook).data.links;
     let link = links
         .iter()
         .find(|link| (link.row, link.column) == (2, 1))
@@ -478,6 +451,7 @@ fn precedent_edit_moves_the_link_target_and_an_error_drops_it() {
 
     let target_at = |workbook: &UserModel<'_>, row, column| {
         prepared(workbook)
+            .data
             .links
             .iter()
             .find(|link| (link.row, link.column) == (row, column))
@@ -526,7 +500,7 @@ fn prepared_worksheet_reports_the_engine_merged_list() {
     };
     workbook.merge_cells(&area).expect("merge must succeed");
 
-    let merges = prepared(&workbook).merges;
+    let merges = prepared(&workbook).data.merges;
     assert_eq!(merges.len(), 1);
     assert_eq!(
         (
@@ -539,7 +513,7 @@ fn prepared_worksheet_reports_the_engine_merged_list() {
     );
 
     workbook.unmerge_cells(&area).expect("unmerge must succeed");
-    assert!(prepared(&workbook).merges.is_empty());
+    assert!(prepared(&workbook).data.merges.is_empty());
 }
 
 /// Both link kinds look like links: hyperlink color and an underline.
@@ -626,9 +600,10 @@ fn pixel_offsets_shift_scrolling_slots_but_not_frozen_slots() {
             &Metrics,
         )
         .unwrap();
-    let origin = prepared.geometry.as_ref().unwrap().origin;
+    let origin = prepared.data.geometry.origin;
     let rect = |row, col| {
         prepared
+            .data
             .cells()
             .find(|cell| cell.coordinate == CellCoord { row, col })
             .unwrap()
@@ -649,7 +624,7 @@ fn pixel_offsets_shift_scrolling_slots_but_not_frozen_slots() {
             y: origin.y + 20 - 5,
         }
     );
-    let geometry = prepared.geometry.as_ref().unwrap();
+    let geometry = &prepared.data.geometry;
     let fragment = geometry
         .fragments(GridRange {
             first: CellCoord { row: 3, col: 3 },

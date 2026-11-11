@@ -16,11 +16,11 @@ pub use overlays::{FormulaOverlay, OverlayError, OverlayState};
 
 use std::fmt;
 
-use iron_canvas_core::CanvasTheme;
 pub use iron_canvas_core::scene::RenderBackend;
+use iron_canvas_core::{CanvasTheme, CellCoord};
 use iron_canvas_ironcalc::{
-    PreparedWorksheet, WorksheetAxes, WorksheetAxesInput, WorksheetCompileError, WorksheetCompiler,
-    WorksheetContext, WorksheetViewport,
+    CellReadOperation, WorksheetCompileError, WorksheetCompiler, WorksheetContext,
+    WorksheetQueryData, WorksheetViewport,
 };
 use ironcalc_base::UserModel;
 
@@ -45,13 +45,17 @@ pub struct RenderRequest {
     pub overlays: OverlayState,
 }
 
-/// Fully prepared, owned worksheet content for a single render attempt.
+/// Query data for the last successfully published frame.
+/// Drawing commands end with the render attempt.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PreparedWorksheetFrame {
+pub struct CommittedFrame {
     pub sequence: u64,
     pub sheet: u32,
     pub revision: RevisionToken,
-    pub worksheet: PreparedWorksheet,
+    pub worksheet: WorksheetQueryData,
+    pub sheet_id: u32,
+    pub viewport: WorksheetViewport,
+    pub formula_references: Vec<FormulaOverlay>,
 }
 
 /// An error that prevented the candidate frame from being committed.
@@ -87,19 +91,12 @@ pub struct RenderOutcome {
     pub extended_style_reads: usize,
 }
 
-/// Query data and input from the last successful publication.
-struct Committed {
-    frame: PreparedWorksheetFrame,
-    request: RenderRequest,
-}
-
 /// Owns the current backend and the last successfully committed frame.
 pub struct CanvasSession<B> {
     compiler: WorksheetCompiler,
     backend: B,
-    committed: Option<Committed>,
+    committed: Option<CommittedFrame>,
     next_sequence: u64,
-    axes: Option<std::rc::Rc<WorksheetAxes>>,
 }
 
 impl<B: RenderBackend> CanvasSession<B> {
@@ -109,16 +106,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             backend,
             committed: None,
             next_sequence: 1,
-            axes: None,
         }
-    }
-
-    /// Supply prepared axes for later frame attempts.
-    ///
-    /// Axes must carry an `AxesScope`. The compiler validates it against each
-    /// request's workbook, stable sheet ID, and content revision.
-    pub fn set_axes(&mut self, axes: Option<std::rc::Rc<WorksheetAxes>>) {
-        self.axes = axes;
     }
 
     /// Prepare and stage a full candidate before publishing either backend
@@ -147,14 +135,9 @@ impl<B: RenderBackend> CanvasSession<B> {
             sheet: request.sheet,
             theme: &request.theme,
         };
-        let axes = self.axes.as_deref().map(|axes| WorksheetAxesInput {
-            axes,
-            workbook_id: request.revision.workbook_id,
-            revision: request.revision.revision,
-        });
         let mut worksheet = self
             .compiler
-            .prepare_with_axes(context, request.viewport, self.backend.metrics(), axes)
+            .prepare(context, request.viewport, self.backend.metrics())
             .map_err(RenderError::Preparation)?;
         overlays::compose(
             &mut worksheet,
@@ -163,46 +146,56 @@ impl<B: RenderBackend> CanvasSession<B> {
             &request.theme,
         );
 
-        // Draw separately before publication. Queries continue to describe the
-        // displayed frame if either backend operation fails.
-        let staged = self
-            .backend
-            .stage_frame(&worksheet.scene)
-            .map_err(RenderError::Backend)?;
-        self.backend
-            .commit_frame(staged)
-            .map_err(RenderError::Backend)?;
+        // Capture the stable identity before staging. A later sheet reorder
+        // cannot make queries for this image identify another worksheet.
+        let sheet_id = workbook
+            .get_model()
+            .workbook
+            .worksheet(request.sheet)
+            .map_err(|message| {
+                RenderError::Preparation(WorksheetCompileError {
+                    sheet: request.sheet,
+                    cell: CellCoord { row: 1, col: 1 },
+                    operation: CellReadOperation::Sheet,
+                    message,
+                })
+            })?
+            .sheet_id;
+
         let outcome = RenderOutcome {
             sequence,
             sheet: request.sheet,
             revision: request.revision,
-            cell_count: worksheet.cell_count(),
+            cell_count: worksheet.data.cell_count(),
             extended_style_reads: worksheet.extended_style_reads,
         };
-        self.committed = Some(Committed {
-            frame: PreparedWorksheetFrame {
-                sequence,
-                sheet: request.sheet,
-                revision: request.revision,
-                worksheet,
-            },
-            request: request.clone(),
-        });
+        let candidate = CommittedFrame {
+            sequence,
+            sheet: request.sheet,
+            sheet_id,
+            revision: request.revision,
+            worksheet: worksheet.data,
+            viewport: request.viewport,
+            formula_references: request.overlays.formula_references.clone(),
+        };
+
+        // Stage complete output and release commands before publication.
+        // A failure leaves the displayed frame and its query data together.
+        let staged = self
+            .backend
+            .stage_frame(&worksheet.scene)
+            .map_err(RenderError::Backend)?;
+        drop(worksheet.scene);
+        self.backend
+            .commit_frame(staged)
+            .map_err(RenderError::Backend)?;
+        self.committed = Some(candidate);
         self.next_sequence = next_sequence;
         Ok(outcome)
     }
 
-    /// Drop caller-supplied axes after a worksheet dimension change.
-    pub fn invalidate_content(&mut self) {
-        self.axes = None;
-    }
-
-    pub fn committed_frame(&self) -> Option<&PreparedWorksheetFrame> {
-        self.committed.as_ref().map(|committed| &committed.frame)
-    }
-
-    pub(crate) fn committed_request(&self) -> Option<&RenderRequest> {
-        self.committed.as_ref().map(|committed| &committed.request)
+    pub fn committed_frame(&self) -> Option<&CommittedFrame> {
+        self.committed.as_ref()
     }
 
     pub fn backend(&self) -> &B {

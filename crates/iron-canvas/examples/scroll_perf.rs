@@ -11,7 +11,10 @@
 use std::{env, hint::black_box, time::Instant};
 
 #[cfg(target_os = "linux")]
-use iron_canvas::{CanvasSession, OverlayState, RenderBackend, RenderRequest, RevisionToken};
+use iron_canvas::{
+    AreaId, CanvasSession, OverlayState, RenderBackend, RenderRequest, RevisionToken,
+    SelectionArea, SelectionKind, SelectionMode, SelectionSnapshot, SelectionTarget,
+};
 #[cfg(target_os = "linux")]
 use iron_canvas_core::{CanvasTheme, CellCoord, scene_geometry::GridRange};
 #[cfg(target_os = "linux")]
@@ -87,11 +90,30 @@ fn scroll_request(options: &Options) -> RenderRequest {
             OverlayState::default()
         } else {
             OverlayState {
-                selection: vec![GridRange {
-                    first: CellCoord { row: 1, col: 1 },
-                    last: CellCoord { row: 1, col: 1 },
-                }],
-                active_cell: Some(CellCoord { row: 1, col: 1 }),
+                selection_snapshot: Some(
+                    SelectionSnapshot::new(
+                        1,
+                        0,
+                        0,
+                        vec![SelectionArea::new(
+                            AreaId(1),
+                            SelectionTarget::new(
+                                SelectionKind::Cells,
+                                CellCoord { row: 1, col: 1 },
+                                CellCoord { row: 1, col: 1 },
+                                GridRange {
+                                    first: CellCoord { row: 1, col: 1 },
+                                    last: CellCoord { row: 1, col: 1 },
+                                },
+                            )
+                            .unwrap(),
+                        )],
+                        AreaId(1),
+                        CellCoord { row: 1, col: 1 },
+                        SelectionMode::Normal,
+                    )
+                    .unwrap(),
+                ),
                 ..OverlayState::default()
             }
         },

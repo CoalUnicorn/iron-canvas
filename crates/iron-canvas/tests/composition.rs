@@ -1,7 +1,13 @@
+#[path = "support/selection.rs"]
+mod test_selection;
+
+#[path = "support/recording_backend.rs"]
+mod recording_backend;
+use recording_backend::RecordingBackend;
+
 use iron_canvas::{
-    CanvasSession, FormulaOverlay, FormulaRefHit, HostIntent, OverlayError, OverlayState,
-    PointerAction, RefCorner, RefZone, RenderBackend, RenderError, RenderRequest, RevisionToken,
-    SELECTION_LIMIT,
+    CanvasSession, FormulaOverlay, FormulaRefHit, HostIntent, OverlayState, PointerAction,
+    RefCorner, RefZone, RenderBackend, RenderRequest, RevisionToken, SELECTION_LIMIT,
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord, Point, Side,
@@ -68,10 +74,10 @@ fn header_fill_counts(overlays: OverlayState) -> (usize, usize) {
     let w = workbook();
     let mut request = request();
     request.overlays = overlays;
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     session.render(&w, &request).unwrap();
     let cell = session.cell_rect(5, 5).unwrap();
-    let scene = &session.committed_frame().unwrap().worksheet.scene;
+    let scene = session.backend().scene();
     (
         selection_fill_count(
             scene,
@@ -99,20 +105,35 @@ fn header_strips_follow_selection_kind() {
     };
 
     let full_row = OverlayState {
-        selection: vec![range(5, 1, 5, 16_384)],
-        active_cell: Some(coord(5, 5)),
+        selection_snapshot: Some(test_selection::snapshot(
+            1,
+            0,
+            1,
+            vec![range(5, 1, 5, 16_384)],
+            coord(5, 5),
+        )),
         ..Default::default()
     };
     assert_eq!(header_fill_counts(full_row), (1, 0));
     let full_column = OverlayState {
-        selection: vec![range(1, 5, 1_048_576, 5)],
-        active_cell: Some(coord(5, 5)),
+        selection_snapshot: Some(test_selection::snapshot(
+            1,
+            0,
+            1,
+            vec![range(1, 5, 1_048_576, 5)],
+            coord(5, 5),
+        )),
         ..Default::default()
     };
     assert_eq!(header_fill_counts(full_column), (0, 1));
     let sheet = OverlayState {
-        selection: vec![range(1, 1, 1_048_576, 16_384)],
-        active_cell: Some(coord(5, 5)),
+        selection_snapshot: Some(test_selection::snapshot(
+            1,
+            0,
+            1,
+            vec![range(1, 1, 1_048_576, 16_384)],
+            coord(5, 5),
+        )),
         ..Default::default()
     };
     assert_eq!(header_fill_counts(sheet), (1, 1));
@@ -149,14 +170,14 @@ fn header_strips_follow_selection_kind() {
 }
 
 #[test]
-fn snapshots_override_legacy_input_and_union_fills_headers_without_multi_area_handles() {
+fn snapshots_union_fills_and_headers_without_multi_area_handles() {
     use iron_canvas::{
         AreaId, OverlayError, RenderError, SelectionArea, SelectionKind, SelectionMode,
         SelectionSnapshot, SelectionTarget,
     };
     let w = workbook();
     let mut request = request();
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     let areas = [range(1, 1, 7, 7), range(3, 3, 9, 9)]
         .into_iter()
         .enumerate()
@@ -179,16 +200,10 @@ fn snapshots_override_legacy_input_and_union_fills_headers_without_multi_area_ha
     .unwrap();
     request.overlays.selection_snapshot = Some(snapshot.clone());
     session.render(&w, &request).unwrap();
-    let scene = session.committed_frame().unwrap().worksheet.scene.clone();
+    let scene = session.backend().scene().clone();
     assert!(scene.passes.last().unwrap().is_empty());
     let rect = session.cell_rect(5, 5).unwrap();
-    let geometry = session
-        .committed_frame()
-        .unwrap()
-        .worksheet
-        .geometry
-        .as_ref()
-        .unwrap();
+    let geometry = &session.committed_frame().unwrap().worksheet.geometry;
     for point in [
         rect.center(),
         Point {
@@ -206,10 +221,8 @@ fn snapshots_override_legacy_input_and_union_fills_headers_without_multi_area_ha
         assert_eq!(count, 1, "overlap at {point:?}");
     }
     assert_eq!(geometry.panes.len(), 4);
-    request.overlays.selection = vec![range(1, 1, 1, 1)];
-    request.overlays.active_cell = Some(coord(1, 1));
     assert!(session.render(&w, &request).unwrap().extended_style_reads > 0);
-    assert_eq!(session.committed_frame().unwrap().worksheet.scene, scene);
+    assert_eq!(*session.backend().scene(), scene);
     let before = session.committed_frame().cloned();
     request.revision.workbook_id = 2;
     assert!(matches!(
@@ -226,17 +239,32 @@ fn snapshots_override_legacy_input_and_union_fills_headers_without_multi_area_ha
     assert_eq!(session.committed_frame(), before.as_ref());
 }
 #[test]
-fn legacy_selection_limits_are_enforced_before_paint() {
-    let w = workbook();
-    let mut request = request();
-    request.overlays.selection = (1..=SELECTION_LIMIT as i32 + 1)
-        .map(|row| range(row, 1, row, 1))
+fn selection_limits_are_enforced_by_the_snapshot_constructor() {
+    use iron_canvas::{
+        AreaId, SelectionArea, SelectionError, SelectionKind, SelectionMode, SelectionSnapshot,
+        SelectionTarget,
+    };
+    let areas = (1..=SELECTION_LIMIT as i32 + 1)
+        .map(|row| {
+            let range = range(row, 1, row, 1);
+            SelectionArea::new(
+                AreaId(row as u64),
+                SelectionTarget::new(SelectionKind::Cells, range.first, range.last, range).unwrap(),
+            )
+        })
         .collect();
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
-    assert!(matches!(
-        session.render(&w, &request),
-        Err(RenderError::InvalidOverlay(OverlayError::AreaLimit))
-    ));
+    assert_eq!(
+        SelectionSnapshot::new(
+            1,
+            0,
+            0,
+            areas,
+            AreaId(1),
+            coord(1, 1),
+            SelectionMode::Normal
+        ),
+        Err(SelectionError::AreaLimit)
+    );
 }
 
 #[test]
@@ -244,10 +272,10 @@ fn frozen_panes_hidden_axes_headers_and_explicit_sheet_share_hit_geometry() {
     let mut w = workbook();
     w.new_sheet().unwrap();
     let before = w.to_bytes();
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     session.render(&w, &request()).unwrap();
     let frame = session.committed_frame().unwrap();
-    let geometry = frame.worksheet.geometry.as_ref().unwrap();
+    let geometry = &frame.worksheet.geometry;
     assert_eq!(geometry.panes.len(), 4);
     assert!(
         frame
@@ -308,13 +336,21 @@ fn offscreen_merge_anchor_is_read_once_and_link_intents_do_not_write() {
     )
     .unwrap();
     let before = w.to_bytes();
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     let mut req = request();
-    req.overlays.active_cell = Some(coord(5, 5));
-    session.render(&w, &req).unwrap();
+    req.overlays.selection_snapshot = Some(
+        iron_canvas::SelectionSnapshot::for_active_cell(
+            req.revision.workbook_id,
+            req.sheet,
+            req.revision.revision,
+            coord(5, 5),
+        )
+        .unwrap(),
+    );
+    let outcome = session.render(&w, &req).unwrap();
     let worksheet = &session.committed_frame().unwrap().worksheet;
     // Each visible cell is read once. The offscreen anchor adds one read.
-    assert_eq!(worksheet.extended_style_reads, worksheet.cell_count() + 1);
+    assert_eq!(outcome.extended_style_reads, worksheet.cell_count() + 1);
     assert!(!worksheet.cells().any(|cell| cell.coordinate == coord(3, 3)));
     let fragments = session.visible_fragments(range(3, 3, 7, 7));
     assert_eq!(fragments.len(), 1);
@@ -345,12 +381,12 @@ fn merge_crossing_freeze_has_four_fragments_and_one_anchor_read() {
         height: 7,
     })
     .unwrap();
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
-    session.render(&w, &request()).unwrap();
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
+    let outcome = session.render(&w, &request()).unwrap();
     assert_eq!(session.visible_fragments(range(1, 1, 7, 7)).len(), 4);
     let worksheet = &session.committed_frame().unwrap().worksheet;
     // Merge and overlay paint use the records read for the visible cells.
-    assert_eq!(worksheet.extended_style_reads, worksheet.cell_count());
+    assert_eq!(outcome.extended_style_reads, worksheet.cell_count());
     for fragment in session.visible_fragments(range(1, 1, 7, 7)) {
         assert_eq!(
             session
@@ -444,9 +480,13 @@ fn pdf_and_svg_stage_the_identical_prepared_scene_with_overlays() {
     let w = workbook();
     let mut request = request();
     request.overlays = OverlayState {
-        selection_snapshot: None,
-        selection: vec![range(1, 1, 7, 7)],
-        active_cell: Some(coord(1, 1)),
+        selection_snapshot: Some(test_selection::snapshot(
+            1,
+            0,
+            1,
+            vec![range(1, 1, 7, 7)],
+            coord(1, 1),
+        )),
         clipboard: Some(range(5, 5, 6, 6)),
         formula_references: vec![
             FormulaOverlay {
@@ -461,27 +501,42 @@ fn pdf_and_svg_stage_the_identical_prepared_scene_with_overlays() {
             },
         ],
     };
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
-    session.render(&w, &request).unwrap();
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
+    let outcome = session.render(&w, &request).unwrap();
     let worksheet = &session.committed_frame().unwrap().worksheet;
     // Merge and overlay paint use the records read for the visible cells.
-    assert_eq!(worksheet.extended_style_reads, worksheet.cell_count());
+    assert_eq!(outcome.extended_style_reads, worksheet.cell_count());
     assert!(
-        worksheet
-            .scene
+        session
+            .backend()
+            .scene()
             .passes
             .iter()
             .flat_map(|p| p.iter())
             .any(|p| matches!(p,Primitive::StrokePath {style,..} if !style.dash.is_empty()))
     );
     let mut pdf = PdfSceneBackend::new();
-    let stage = pdf.stage_frame(&worksheet.scene).unwrap();
+    let stage = pdf.stage_frame(session.backend().scene()).unwrap();
     pdf.commit_frame(stage).unwrap();
     let document = String::from_utf8_lossy(pdf.document().unwrap());
     assert!(document.starts_with("%PDF-"));
     assert!(document.contains("/MediaBox [0 0 400 220]"));
-    assert!(session.backend().document().unwrap().contains("#3358B7"));
-    assert!(!session.backend().document().unwrap().contains("#F0C419"));
+    assert!(
+        session
+            .backend()
+            .inner()
+            .document()
+            .unwrap()
+            .contains("#3358B7")
+    );
+    assert!(
+        !session
+            .backend()
+            .inner()
+            .document()
+            .unwrap()
+            .contains("#F0C419")
+    );
 }
 
 #[test]
@@ -501,7 +556,7 @@ fn formula_ref_hit_test_classifies_zones_and_skips_static_overlays() {
             color_index: 1,
         },
     ];
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     session.render(&w, &request).unwrap();
     let draggable_refs = [0];
 
@@ -559,7 +614,7 @@ fn formula_ref_hit_test_treats_frozen_pane_edges_as_body() {
         range: reference,
         color_index: 0,
     }];
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     session.render(&w, &request).unwrap();
 
     let fragments = session.visible_fragments(reference);
@@ -587,17 +642,26 @@ fn dragged_range_overlay_covers_both_corners_and_draws_its_handle() {
     let mut request = request();
     let forward = range(5, 5, 6, 6);
     let backward = range(6, 6, 5, 5);
-    request.overlays.selection = vec![backward];
-    request.overlays.active_cell = Some(coord(5, 5));
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    request.overlays.selection_snapshot = Some(test_selection::snapshot(
+        request.revision.workbook_id,
+        request.sheet,
+        request.revision.revision,
+        vec![backward],
+        coord(5, 5),
+    ));
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     session.render(&w, &request).unwrap();
 
-    let worksheet = &session.committed_frame().unwrap().worksheet;
     let selection_rect = session.visible_fragments(forward)[0].rect;
     let handle_rect = session
         .autofill_handle_rect(backward)
         .expect("selected range handle");
-    let primitives = worksheet.scene.passes.iter().flat_map(|pass| pass.iter());
+    let primitives = session
+        .backend()
+        .scene()
+        .passes
+        .iter()
+        .flat_map(|pass| pass.iter());
 
     assert!(primitives.clone().any(|primitive| matches!(
         primitive,
@@ -635,9 +699,14 @@ fn offset_viewport_clips_merge_text_border_and_overlay_queries() {
     request.viewport = WorksheetViewport::aligned(coord(5, 5), 400, 220);
     request.viewport.scroll.offset_x = 7;
     request.viewport.scroll.offset_y = 5;
-    request.overlays.selection = vec![range(5, 5, 6, 6)];
-    request.overlays.active_cell = Some(coord(5, 5));
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    request.overlays.selection_snapshot = Some(test_selection::snapshot(
+        request.revision.workbook_id,
+        request.sheet,
+        request.revision.revision,
+        vec![range(5, 5, 6, 6)],
+        coord(5, 5),
+    ));
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     session.render(&w, &request).unwrap();
 
     let full = session.cell_rect(5, 5).expect("full cell rect");
@@ -664,7 +733,7 @@ fn offset_viewport_clips_merge_text_border_and_overlay_queries() {
         Some(GridHit::Cell(coord(5, 5)))
     );
 
-    let scene = &session.committed_frame().unwrap().worksheet.scene;
+    let scene = session.backend().scene();
     let primitives = scene.passes.iter().flat_map(|pass| pass.iter());
     assert!(primitives.clone().any(|primitive| matches!(
         primitive,
@@ -686,8 +755,16 @@ fn offset_viewport_clips_merge_text_border_and_overlay_queries() {
 fn active_cell_overlay_draws_an_autofill_handle() {
     let w = workbook();
     let mut request = request();
-    request.overlays.active_cell = Some(coord(5, 5));
-    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    request.overlays.selection_snapshot = Some(
+        iron_canvas::SelectionSnapshot::for_active_cell(
+            request.revision.workbook_id,
+            request.sheet,
+            request.revision.revision,
+            coord(5, 5),
+        )
+        .unwrap(),
+    );
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     session.render(&w, &request).unwrap();
 
     let handle_rect = session
@@ -695,10 +772,8 @@ fn active_cell_overlay_draws_an_autofill_handle() {
         .expect("active cell handle");
     assert!(
         session
-            .committed_frame()
-            .unwrap()
-            .worksheet
-            .scene
+            .backend()
+            .scene()
             .passes
             .iter()
             .flat_map(|pass| pass.iter())
@@ -715,9 +790,9 @@ fn active_cell_overlay_draws_an_autofill_handle() {
 fn native_stages_the_shared_scene_and_rejects_invalid_sizes_without_publication() {
     use iron_canvas_native::NativeSceneBackend;
     let w = workbook();
-    let mut source = CanvasSession::new(SvgSceneBackend::new());
+    let mut source = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     source.render(&w, &request()).unwrap();
-    let scene = &source.committed_frame().unwrap().worksheet.scene;
+    let scene = source.backend().scene();
     let mut native = NativeSceneBackend::new(1.25).unwrap();
     let stage = native.stage_frame(scene).unwrap();
     native.commit_frame(stage).unwrap();

@@ -10,6 +10,8 @@ pub struct AreaId(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionKind {
+    /// Paint only the active cell outline and handle. Do not tint its headers.
+    ActiveCell,
     Cells,
     Rows,
     Columns,
@@ -70,6 +72,9 @@ impl SelectionTarget {
         let full_rows = range.first.col == 1 && range.last.col == LAST_COLUMN;
         let full_cols = range.first.row == 1 && range.last.row == LAST_ROW;
         if match kind {
+            SelectionKind::ActiveCell => {
+                range.first != range.last || anchor != focus || anchor != range.first
+            }
             SelectionKind::Cells => full_rows || full_cols,
             SelectionKind::Rows => !full_rows,
             SelectionKind::Columns => !full_cols,
@@ -160,6 +165,19 @@ impl SelectionSnapshot {
         if !active.range().contains(active_cell) {
             return Err(SelectionError::InvalidActiveCell);
         }
+        // An active-only view has no selection coverage. A second area would
+        // give that view conflicting paint rules.
+        if areas
+            .iter()
+            .any(|area| area.target.kind == SelectionKind::ActiveCell)
+        {
+            if areas.len() != 1 {
+                return Err(SelectionError::InvalidArea);
+            }
+            if active.range().first != active_cell {
+                return Err(SelectionError::InvalidActiveCell);
+            }
+        }
         bounded_union(areas.iter().map(SelectionArea::range))?;
         let last_area_id = areas.iter().map(|area| area.id.0).max().unwrap_or(0);
         Ok(Self {
@@ -173,6 +191,34 @@ impl SelectionSnapshot {
             mode,
         })
     }
+    /// Build a checked active-only view without selection fill or header tint.
+    pub fn for_active_cell(
+        workbook_id: u64,
+        sheet: u32,
+        revision: u64,
+        cell: CellCoord,
+    ) -> Result<Self, SelectionError> {
+        let target = SelectionTarget::new(
+            SelectionKind::ActiveCell,
+            cell,
+            cell,
+            GridRange {
+                first: cell,
+                last: cell,
+            },
+        )?;
+        let id = AreaId(1);
+        Self::new(
+            workbook_id,
+            sheet,
+            revision,
+            vec![SelectionArea::new(id, target)],
+            id,
+            cell,
+            SelectionMode::Normal,
+        )
+    }
+
     pub fn workbook_id(&self) -> u64 {
         self.workbook_id
     }

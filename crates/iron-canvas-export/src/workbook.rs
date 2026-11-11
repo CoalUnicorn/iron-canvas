@@ -594,8 +594,9 @@ mod tests {
             metrics,
         )
         .expect("prepare export");
-        let geometry = prepared.geometry.as_ref().expect("regular geometry");
+        let geometry = &prepared.data.geometry;
         let cell = prepared
+            .data
             .cells()
             .find(|placement| placement.coordinate == CellCoord { row: 1, col: 1 })
             .expect("A1 placement");

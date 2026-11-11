@@ -114,7 +114,6 @@ impl std::error::Error for NavigationError {}
 pub enum GridError {
     UnknownView(ViewIdentity),
     IdentityMismatch,
-    AxesMismatch,
     GenerationExhausted,
     InvalidDelta,
     /// The target is outside the sheet or has no visible extent.
@@ -132,7 +131,6 @@ impl std::fmt::Display for GridError {
                 identity.workbook_id, identity.view_id, identity.sheet_id
             ),
             Self::IdentityMismatch => f.write_str("view identity does not match the engine sheet"),
-            Self::AxesMismatch => f.write_str("axis sizes do not match the view identity"),
             Self::GenerationExhausted => f.write_str("view generation is exhausted"),
             Self::InvalidDelta => f.write_str("scroll delta is not finite"),
             Self::NotVisible => {

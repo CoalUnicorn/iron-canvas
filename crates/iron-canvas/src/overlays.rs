@@ -1,11 +1,9 @@
 //! Spreadsheet overlay composition from owned, already prepared content.
 
 use crate::interaction::{LAST_COLUMN, LAST_ROW, autofill_handle_rect, logical_range};
-use crate::selection::{
-    SELECTION_LIMIT, SelectionKind, SelectionSnapshot, bounded_union, union_ranges,
-};
+use crate::selection::{SelectionKind, SelectionSnapshot, union_ranges};
 use iron_canvas_core::{
-    CanvasTheme, CellCoord, PixelRect, Point, Side,
+    CanvasTheme, PixelRect, Point, Side,
     geometry::{
         constants::{DASHED_RECT_PATTERN, DEFAULT_MITER_LIMIT, STANDARD_BORDER_WIDTH},
         path::{Path, PathCmd, PointF},
@@ -28,10 +26,8 @@ pub struct FormulaOverlay {
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlayState {
-    /// A snapshot replaces legacy selection and active-cell paint input.
+    /// Checked selection and active-cell input for this frame.
     pub selection_snapshot: Option<SelectionSnapshot>,
-    pub selection: Vec<GridRange>,
-    pub active_cell: Option<CellCoord>,
     pub clipboard: Option<GridRange>,
     /// The host resolves formula references. This type describes only paint.
     pub formula_references: Vec<FormulaOverlay>,
@@ -41,8 +37,6 @@ pub struct OverlayState {
 pub enum OverlayError {
     Workbook,
     Sheet,
-    AreaLimit,
-    PieceLimit,
 }
 impl std::fmt::Display for OverlayError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -59,14 +53,7 @@ impl OverlayState {
             if selection.sheet() != request.sheet {
                 return Err(OverlayError::Sheet);
             }
-            return Ok(());
         }
-        // Legacy ranges are public input. Apply the same bounds as snapshots
-        // before the paint pass clones and unions them.
-        if self.selection.len() > SELECTION_LIMIT {
-            return Err(OverlayError::AreaLimit);
-        }
-        bounded_union(self.selection.iter().copied()).map_err(|_| OverlayError::PieceLimit)?;
         Ok(())
     }
 }
@@ -80,43 +67,31 @@ pub(crate) fn compose(
     state: &OverlayState,
     theme: &CanvasTheme,
 ) {
-    let Some(geometry) = worksheet.geometry.as_ref() else {
-        return;
-    };
-    // Logical coverage stays disjoint before pane clipping. This prevents
-    // overlapping areas from applying the transparent fill more than once.
-    let ranges: Vec<_> = state.selection_snapshot.as_ref().map_or_else(
-        || state.selection.clone(),
-        |snapshot| snapshot.areas().iter().map(|area| area.range()).collect(),
-    );
-    let active = state
-        .selection_snapshot
-        .as_ref()
-        .map_or(state.active_cell, |snapshot| Some(snapshot.active_cell()));
-    let active_index = state.selection_snapshot.as_ref().map_or_else(
-        || {
-            active
-                .and_then(|cell| ranges.iter().rposition(|range| range.contains(cell)))
-                .or_else(|| ranges.len().checked_sub(1))
-        },
-        |snapshot| {
-            snapshot
-                .areas()
-                .iter()
-                .position(|area| area.id() == snapshot.active_area())
-        },
-    );
+    let geometry = &worksheet.data.geometry;
+    let selection = state.selection_snapshot.as_ref();
+    // Active-only input has no selected area to fill or tint. The active cell
+    // still uses the same restoration, outline, and handle as other views.
+    let areas = selection
+        .filter(|snapshot| snapshot.areas()[0].target().kind() != SelectionKind::ActiveCell)
+        .map_or(&[][..], SelectionSnapshot::areas);
+    let active = selection.map(SelectionSnapshot::active_cell);
+    let active_index = selection.and_then(|snapshot| {
+        areas
+            .iter()
+            .position(|area| area.id() == snapshot.active_area())
+    });
     let mut fills = SceneBuilder::default();
     let mut strokes = SceneBuilder::default();
-    for range in union_ranges(ranges.iter().copied()) {
+    // Disjoint coverage prevents repeated transparent fills in overlaps.
+    for range in union_ranges(areas.iter().map(|area| area.range())) {
         for fragment in geometry.fragments(range) {
             fills.rect_fill(fragment.rect, &theme.selection_fill);
         }
     }
     // Keep area boundaries separate from coverage pieces. Decomposition seams
     // have no visible outline and cannot become future gesture borders.
-    for (index, range) in ranges.iter().enumerate() {
-        for fragment in geometry.fragments(*range) {
+    for (index, area) in areas.iter().enumerate() {
+        for fragment in geometry.fragments(area.range()) {
             outline(
                 &mut strokes,
                 fragment.rect,
@@ -132,7 +107,7 @@ pub(crate) fn compose(
     let mut restore: Vec<Rc<[Primitive]>> = Vec::new();
     if let Some(active) = active {
         let model_passes = worksheet.scene.passes.len();
-        for fragment in geometry.fragments(logical_range(worksheet, active)) {
+        for fragment in geometry.fragments(logical_range(&worksheet.data, active)) {
             restore.push(Rc::from([Primitive::Clip {
                 rect: fragment.rect,
             }]));
@@ -182,19 +157,9 @@ pub(crate) fn compose(
     let mut header = SceneBuilder::default();
     let mut rows = Vec::new();
     let mut columns = Vec::new();
-    let kinds: Vec<Option<SelectionKind>> = state.selection_snapshot.as_ref().map_or_else(
-        || ranges.iter().map(|_| None).collect(),
-        |snapshot| {
-            snapshot
-                .areas()
-                .iter()
-                .map(|area| Some(area.target().kind()))
-                .collect()
-        },
-    );
-    for (range, kind) in ranges.iter().zip(kinds) {
-        let (row_strip, column_strip) = header_strips(*range, kind);
-        for fragment in geometry.fragments(*range) {
+    for area in areas {
+        let (row_strip, column_strip) = header_strips(area.target().kind());
+        for fragment in geometry.fragments(area.range()) {
             if row_strip {
                 rows.push((fragment.rect.top(), fragment.rect.bottom()));
             }
@@ -237,21 +202,16 @@ pub(crate) fn compose(
             );
         }
     }
-    let single_finite = state
-        .selection_snapshot
-        .as_ref()
-        .map_or(ranges.len() <= 1, |snapshot| {
-            snapshot.areas().len() == 1
-                && snapshot.areas()[0].target().kind() == SelectionKind::Cells
-        });
-    let autofill_range = if single_finite {
-        ranges
-            .first()
-            .copied()
-            .or_else(|| active.map(|cell| logical_range(worksheet, cell)))
-    } else {
-        None
-    };
+    let autofill_range = selection.and_then(|snapshot| match snapshot.areas() {
+        [area] => match area.target().kind() {
+            SelectionKind::ActiveCell => {
+                Some(logical_range(&worksheet.data, snapshot.active_cell()))
+            }
+            SelectionKind::Cells => Some(area.range()),
+            SelectionKind::Rows | SelectionKind::Columns | SelectionKind::Sheet => None,
+        },
+        _ => None,
+    });
     let mut autofill = SceneBuilder::default();
     if let Some(range) = autofill_range {
         let last = range.normalized().last;
@@ -271,18 +231,13 @@ pub(crate) fn compose(
 }
 
 /// Which header strips a selection covers.
-fn header_strips(range: GridRange, kind: Option<SelectionKind>) -> (bool, bool) {
-    if let Some(kind) = kind {
-        return match kind {
-            SelectionKind::Rows => (true, false),
-            SelectionKind::Columns => (false, true),
-            SelectionKind::Cells | SelectionKind::Sheet => (true, true),
-        };
+fn header_strips(kind: SelectionKind) -> (bool, bool) {
+    match kind {
+        SelectionKind::ActiveCell => (false, false),
+        SelectionKind::Rows => (true, false),
+        SelectionKind::Columns => (false, true),
+        SelectionKind::Cells | SelectionKind::Sheet => (true, true),
     }
-    let range = range.normalized();
-    let full_rows = range.first.col == 1 && range.last.col == LAST_COLUMN;
-    let full_columns = range.first.row == 1 && range.last.row == LAST_ROW;
-    (full_rows || !full_columns, full_columns || !full_rows)
 }
 
 fn outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &str, dashed: bool) {

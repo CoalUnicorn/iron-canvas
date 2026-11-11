@@ -271,7 +271,7 @@ mod tests {
             draw_frame(&mut state, sheet, &context, 900, 620);
             let frame = state.session.committed_frame().unwrap();
             assert_eq!(frame.sheet, sheet);
-            assert!(frame.worksheet.extended_style_reads > 0);
+            assert!(frame.worksheet.cell_count() > 0);
         }
     }
 }

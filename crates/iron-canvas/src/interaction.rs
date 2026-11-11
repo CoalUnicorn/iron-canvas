@@ -6,7 +6,7 @@ use iron_canvas_core::{
     scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment, contains},
 };
 use iron_canvas_ironcalc::{
-    PreparedWorksheet, WorksheetViewport,
+    WorksheetQueryData, WorksheetViewport,
     autofit::{self, AutoFitError},
 };
 use ironcalc_base::{UserModel, links::CellLinkView, types::MergedCell};
@@ -85,11 +85,7 @@ pub enum HostIntent {
 }
 impl<B: RenderBackend> CanvasSession<B> {
     pub fn hit_test(&self, point: Point) -> Option<GridHit> {
-        self.committed_frame()?
-            .worksheet
-            .geometry
-            .as_ref()?
-            .hit_test(point)
+        self.committed_frame()?.worksheet.geometry.hit_test(point)
     }
 
     /// Resolve a draggable formula-reference overlay against the committed
@@ -101,13 +97,11 @@ impl<B: RenderBackend> CanvasSession<B> {
         draggable_ref_indices: &[usize],
     ) -> Option<FormulaRefHit> {
         let frame = self.committed_frame()?;
-        let geometry = frame.worksheet.geometry.as_deref()?;
+        let geometry = &frame.worksheet.geometry;
         let GridHit::Cell(grab_cell) = geometry.hit_test(point)? else {
             return None;
         };
-        let request = self.committed_request()?;
-
-        for (ref_idx, reference) in request.overlays.formula_references.iter().enumerate().rev() {
+        for (ref_idx, reference) in frame.formula_references.iter().enumerate().rev() {
             if !draggable_ref_indices.contains(&ref_idx) || reference.sheet != frame.sheet {
                 continue;
             }
@@ -126,7 +120,7 @@ impl<B: RenderBackend> CanvasSession<B> {
 
     pub fn display_cell_at(&self, point: Point) -> Option<DisplayCell<'_>> {
         let worksheet = &self.committed_frame()?.worksheet;
-        let geometry = worksheet.geometry.as_ref()?;
+        let geometry = &worksheet.geometry;
         let GridHit::Cell(physical) = geometry.hit_test(point)? else {
             return None;
         };
@@ -164,7 +158,7 @@ impl<B: RenderBackend> CanvasSession<B> {
     /// [`cell_rect`]: Self::cell_rect
     pub fn visible_fragments(&self, range: GridRange) -> Vec<RangeFragment> {
         self.committed_frame()
-            .and_then(|f| f.worksheet.geometry.as_ref())
+            .map(|f| &f.worksheet.geometry)
             .map_or_else(Vec::new, |g| g.fragments(range))
     }
     pub fn link_at(&self, point: Point) -> Option<&CellLinkView> {
@@ -196,15 +190,13 @@ impl<B: RenderBackend> CanvasSession<B> {
     }
     /// The viewport of the last committed request, after a successful commit.
     pub fn committed_viewport(&self) -> Option<WorksheetViewport> {
-        self.committed
-            .as_ref()
-            .map(|committed| committed.request.viewport)
+        self.committed.as_ref().map(|committed| committed.viewport)
     }
     /// The `(row, column)` origin the committed frame actually scrolled to,
     /// after freeze clamping. Falls back to the requested viewport on an axis
     /// with no scrolling band (a frozen band that consumed the extent).
     pub fn scroll_origin(&self) -> Option<CellCoord> {
-        let requested = self.committed.as_ref()?.request.viewport.scroll.first_cell;
+        let requested = self.committed.as_ref()?.viewport.scroll.first_cell;
         let geometry = self.committed_geometry();
         let row = geometry
             .and_then(|g| g.row_bands.iter().find(|b| !b.frozen))
@@ -226,7 +218,7 @@ impl<B: RenderBackend> CanvasSession<B> {
     ) -> Option<(i32, i32)> {
         let frame = self.committed_frame()?;
         let sheet = frame.sheet;
-        let geometry = frame.worksheet.geometry.as_deref()?;
+        let geometry = &frame.worksheet.geometry;
         let frozen = frame.worksheet.frozen;
         let origin = self.scroll_origin()?;
         let pane = geometry.scroll_pane_rect();
@@ -290,7 +282,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             .ok_or(AutoFitError::Sheet)
     }
     fn committed_geometry(&self) -> Option<&GridGeometry> {
-        self.committed_frame()?.worksheet.geometry.as_deref()
+        Some(&self.committed_frame()?.worksheet.geometry)
     }
     /// Return an intent. The host decides whether and how to apply it.
     pub fn pointer_intent(&self, point: Point, action: PointerAction) -> Option<HostIntent> {
@@ -474,7 +466,7 @@ fn origin_showing(
     Some(current.max(smallest))
 }
 
-pub(crate) fn logical_range(worksheet: &PreparedWorksheet, cell: CellCoord) -> GridRange {
+pub(crate) fn logical_range(worksheet: &WorksheetQueryData, cell: CellCoord) -> GridRange {
     worksheet
         .merges
         .iter()

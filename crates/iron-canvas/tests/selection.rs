@@ -233,3 +233,42 @@ fn intersecting_full_axis_shapes_reject_piece_growth_before_the_area_limit() {
     }
     assert!(rejected);
 }
+
+#[test]
+fn active_only_views_reject_coverage_and_mixed_areas() {
+    let active = cell(2, 3);
+    let view = SelectionSnapshot::for_active_cell(7, 0, 0, active).unwrap();
+    assert_eq!(view.areas().len(), 1);
+    assert_eq!(view.active_cell(), active);
+    assert_eq!(view.areas()[0].target().kind(), SelectionKind::ActiveCell);
+    assert_eq!(
+        SelectionSnapshot::for_active_cell(7, 0, 0, cell(0, 3)),
+        Err(SelectionError::Bounds)
+    );
+    assert_eq!(
+        SelectionTarget::new(
+            SelectionKind::ActiveCell,
+            active,
+            cell(2, 4),
+            GridRange {
+                first: active,
+                last: cell(2, 4)
+            },
+        ),
+        Err(SelectionError::InvalidArea)
+    );
+    let mut areas = view.areas().to_vec();
+    areas.push(SelectionArea::new(AreaId(2), target(4, 4, 5, 5)));
+    assert_eq!(
+        SelectionSnapshot::new(
+            7,
+            0,
+            0,
+            areas,
+            view.active_area(),
+            active,
+            SelectionMode::Normal
+        ),
+        Err(SelectionError::InvalidArea)
+    );
+}

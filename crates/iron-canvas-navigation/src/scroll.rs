@@ -23,8 +23,6 @@ pub(crate) struct ViewState {
     fractional_x: f64,
     fractional_y: f64,
     generation: u64,
-    /// Content revision of the newest axes accepted for this view.
-    axes_revision: u64,
 }
 
 impl ViewState {
@@ -33,7 +31,6 @@ impl ViewState {
             position,
             fractional_x: 0.0,
             fractional_y: 0.0,
-            axes_revision: 0,
             generation: 0,
         }
     }
@@ -41,27 +38,10 @@ impl ViewState {
 
 pub(crate) type ViewMap = HashMap<ViewIdentity, ViewState>;
 
-/// Reject cached axes with a different source identity or an older revision.
-/// Unscoped axes stay available for tests and exports.
-///
-/// Return the newest revision accepted for the view. A newer revision comes
-/// from a rebuilt axis cache after a content or dimension change. An older
-/// revision is a stale cache and would move the view against old extents.
-fn validate_axes(
-    axes: &WorksheetAxes,
-    identity: ViewIdentity,
-    accepted_revision: u64,
-) -> Result<u64, GridError> {
-    let Some(axes_scope) = axes.scope else {
-        return Ok(accepted_revision);
-    };
-    if axes_scope.workbook_id != identity.workbook_id
-        || axes_scope.sheet_id != identity.sheet_id
-        || axes_scope.revision < accepted_revision
-    {
-        return Err(GridError::AxesMismatch);
-    }
-    Ok(axes_scope.revision)
+/// Build dimensions from the current sheet. Resolve its stable ID before use.
+fn current_axes(model: &UserModel<'_>, identity: ViewIdentity) -> Result<WorksheetAxes, GridError> {
+    let sheet = sheet_index(model, identity.sheet_id)?;
+    WorksheetAxes::from_model(model, sheet).map_err(|error| GridError::Engine(error.to_string()))
 }
 
 fn row_window(axes: &WorksheetAxes, frozen: i32) -> ScrollAxisWindow {
@@ -107,23 +87,16 @@ impl NavigationController {
         &mut self,
         model: &mut UserModel<'_>,
         identity: ViewIdentity,
-        axes: &WorksheetAxes,
         pane: Pane,
         origin: Option<CellCoord>,
     ) -> Result<Outcome, GridError> {
+        let current = current_axes(model, identity)?;
+        let axes = &current;
         let existing = self.views.get(&identity).copied();
-        let axes_revision = validate_axes(
-            axes,
-            identity,
-            existing.map_or(0, |state| state.axes_revision),
-        )?;
         if let Some(state) = existing {
             let position = self.normalize(state.position, axes, pane, true);
             let changed = position != state.position;
-            let mut state = ViewState {
-                axes_revision,
-                ..state
-            };
+            let mut state = state;
             state.position = position;
             if changed {
                 state.generation = state
@@ -161,10 +134,7 @@ impl NavigationController {
             &axes.cols,
             column_window(axes, pane.frozen_columns),
         );
-        let mut state = ViewState {
-            axes_revision,
-            ..ViewState::new(position)
-        };
+        let mut state = ViewState::new(position);
         let changed = position != aligned;
         if changed {
             state.generation = state
@@ -192,19 +162,14 @@ impl NavigationController {
         &self,
         model: &UserModel<'_>,
         identity: ViewIdentity,
-        axes: &WorksheetAxes,
     ) -> Result<ViewState, GridError> {
         let Some(state) = self.views.get(&identity).copied() else {
             return Err(GridError::UnknownView(identity));
         };
-        let axes_revision = validate_axes(axes, identity, state.axes_revision)?;
         if selected_sheet_id(model)? != identity.sheet_id {
             return Err(GridError::IdentityMismatch);
         }
-        Ok(ViewState {
-            axes_revision,
-            ..state
-        })
+        Ok(state)
     }
 
     fn scroll_pixels(
@@ -219,7 +184,6 @@ impl NavigationController {
         let Some(mut state) = self.views.get(&identity).copied() else {
             return Err(GridError::UnknownView(identity));
         };
-        state.axes_revision = validate_axes(axes, identity, state.axes_revision)?;
         if !dx.is_finite() || !dy.is_finite() {
             return Err(GridError::InvalidDelta);
         }
@@ -301,23 +265,29 @@ impl NavigationController {
         model: &mut UserModel<'_>,
         identity: ViewIdentity,
         command: GridCommand,
-        axes: &WorksheetAxes,
         pane: Pane,
     ) -> Result<Outcome, GridError> {
+        // Background views can scroll. Selection commands use the selected sheet.
+        if matches!(command, GridCommand::Scroll { .. }) {
+            if !self.views.contains_key(&identity) {
+                return Err(GridError::UnknownView(identity));
+            }
+        } else {
+            self.validated_state(model, identity)?;
+        }
+        let current = current_axes(model, identity)?;
+        let axes = &current;
         match command {
             GridCommand::Scroll { dx, dy } => {
                 self.scroll_pixels(model, identity, dx, dy, axes, pane)
             }
             GridCommand::Navigate(intent) => {
-                // Validate before the engine write. The engine can move a
-                // selection even when the caller supplied a stale view.
-                self.validated_state(model, identity, axes)?;
                 let result = match apply_navigation(model, intent, pane.height) {
                     Ok(result) => result,
                     Err(error) => {
                         // The engine can move before it reports an error. Follow
                         // the view it now shows, then report the failure.
-                        let _ = self.sync(model, identity, axes, pane);
+                        let _ = self.sync(model, identity, pane);
                         return Err(GridError::Navigation(error));
                     }
                 };
@@ -328,7 +298,7 @@ impl NavigationController {
             }
             GridCommand::Reveal(target) => {
                 validate_reveal_target(&target)?;
-                let state = self.validated_state(model, identity, axes)?;
+                let state = self.validated_state(model, identity)?;
                 let mut position = state.position;
                 let reveal =
                     self.reveal_target(model, identity, &mut position, &target, axes, pane)?;
@@ -342,9 +312,11 @@ impl NavigationController {
         &mut self,
         model: &UserModel<'_>,
         identity: ViewIdentity,
-        axes: &WorksheetAxes,
         pane: Pane,
     ) -> Result<Outcome, GridError> {
+        self.validated_state(model, identity)?;
+        let current = current_axes(model, identity)?;
+        let axes = &current;
         let (state, position) = self.reconcile(model, identity, axes, pane)?;
         let changed = position != state.position;
         let mut state = state;
@@ -370,17 +342,13 @@ impl NavigationController {
         &mut self,
         model: &mut UserModel<'_>,
         identity: ViewIdentity,
-        axes: &WorksheetAxes,
         pane: Pane,
     ) -> Result<Outcome, GridError> {
         let Some(state) = self.views.get(&identity).copied() else {
             return Err(GridError::UnknownView(identity));
         };
-        let axes_revision = validate_axes(axes, identity, state.axes_revision)?;
-        let state = ViewState {
-            axes_revision,
-            ..state
-        };
+        let current = current_axes(model, identity)?;
+        let axes = &current;
         let position = self.normalize(state.position, axes, pane, true);
         self.commit(
             model,
@@ -398,7 +366,7 @@ impl NavigationController {
         axes: &WorksheetAxes,
         pane: Pane,
     ) -> Result<(ViewState, ScrollPosition), GridError> {
-        let state = self.validated_state(model, identity, axes)?;
+        let state = self.validated_state(model, identity)?;
         let view = model.get_selected_view();
         let mut position = state.position;
         if view.top_row != position.first_cell.row {
@@ -830,21 +798,12 @@ fn reveal_axis(
 mod tests {
     use super::*;
     use iron_canvas_core::navigation::{Direction, NavigationIntent};
-    use iron_canvas_ironcalc::{AxesScope, AxisSizes, SizeRun, get_column_sizes, get_row_sizes};
 
     fn model() -> UserModel<'static> {
         let mut model = UserModel::new_empty("scroll", "en", "UTC", "en").unwrap();
         model.set_rows_height(0, 1, 200, 20.0).unwrap();
         model.set_columns_width(0, 1, 200, 30.0).unwrap();
         model
-    }
-
-    fn axes(model: &UserModel<'_>) -> WorksheetAxes {
-        WorksheetAxes::from_sizes(
-            &get_row_sizes(model, 0).unwrap(),
-            &get_column_sizes(model, 0).unwrap(),
-        )
-        .unwrap()
     }
 
     fn scope(model: &UserModel<'_>, view_id: u64) -> ViewIdentity {
@@ -864,20 +823,23 @@ mod tests {
         }
     }
 
-    /// Move one view to a cell with pixel input. Test rows are 20 pixels and
-    /// test columns are 30 pixels.
+    /// Move one view to a cell with pixel input from the current dimensions.
     fn move_to(
         controller: &mut NavigationController,
         model: &mut UserModel<'_>,
         scope: ViewIdentity,
-        axes: &WorksheetAxes,
         viewport: Pane,
         row: i32,
         col: i32,
     ) {
         let position = controller.view_position(scope).unwrap();
-        let dx = (col - position.first_cell.col) * 30 - position.offset_x;
-        let dy = (row - position.first_cell.row) * 20 - position.offset_y;
+        let axes = WorksheetAxes::from_model(model, model.get_selected_sheet()).unwrap();
+        let dx = axes.cols.extent_before(col)
+            - axes.cols.extent_before(position.first_cell.col)
+            - i64::from(position.offset_x);
+        let dy = axes.rows.extent_before(row)
+            - axes.rows.extent_before(position.first_cell.row)
+            - i64::from(position.offset_y);
         if dx == 0 && dy == 0 {
             return;
         }
@@ -886,10 +848,9 @@ mod tests {
                 model,
                 scope,
                 GridCommand::Scroll {
-                    dx: f64::from(dx),
-                    dy: f64::from(dy),
+                    dx: dx as f64,
+                    dy: dy as f64,
                 },
-                axes,
                 viewport,
             )
             .unwrap();
@@ -898,20 +859,18 @@ mod tests {
     #[test]
     fn fractional_pixels_accumulate_and_keep_signed_remainders() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
         controller.activate(scope);
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
         let update = controller
             .command(
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: 7.6 },
-                &axes,
                 viewport,
             )
             .unwrap();
@@ -922,7 +881,6 @@ mod tests {
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: 7.6 },
-                &axes,
                 viewport,
             )
             .unwrap();
@@ -933,7 +891,6 @@ mod tests {
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: 6.0 },
-                &axes,
                 viewport,
             )
             .unwrap();
@@ -947,7 +904,6 @@ mod tests {
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: -7.4 },
-                &axes,
                 viewport,
             )
             .unwrap();
@@ -956,61 +912,40 @@ mod tests {
     }
 
     #[test]
-    fn pixels_cross_long_hidden_intervals_without_per_row_work() {
+    fn pixels_cross_hidden_intervals_from_current_dimensions() {
         let mut model = model();
-        let hidden = AxisSizes {
-            default_size: 25.0,
-            runs: vec![SizeRun {
-                first: 2,
-                last: 1_000_000,
-                size: 0.0,
-            }],
-        };
-        let rows = hidden.to_run_axis(1_048_576).unwrap();
-        let columns = AxisSizes {
-            default_size: 90.0,
-            runs: Vec::new(),
-        }
-        .to_run_axis(16_384)
-        .unwrap();
-        let axes = WorksheetAxes {
-            rows,
-            cols: columns,
-            scope: None,
-        };
+        model.set_rows_hidden(0, 2, 2_000, true).unwrap();
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
-        model.set_top_left_visible_cell(1_000_000, 1).unwrap();
+        model.set_top_left_visible_cell(2_000, 1).unwrap();
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
         assert_eq!(
             controller.view_position(scope).unwrap().first_cell.row,
-            1_000_001
+            2_001
         );
         let update = controller
             .command(
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: 10.0 },
-                &axes,
                 viewport,
             )
             .unwrap();
         assert_eq!(update.position.offset_y, 10);
-        assert!(update.position.first_cell.row > 1_000_000);
+        assert!(update.position.first_cell.row > 2_000);
     }
 
     #[test]
     fn exhausted_generation_rejects_the_change_before_the_engine_write() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
         controller.views.get_mut(&scope).unwrap().generation = u64::MAX;
         let before = controller.view_position(scope).unwrap();
@@ -1022,7 +957,6 @@ mod tests {
                     dx: 120.0,
                     dy: 80.0
                 },
-                &axes,
                 viewport,
             ),
             Err(GridError::GenerationExhausted)
@@ -1040,12 +974,11 @@ mod tests {
     #[test]
     fn navigate_validates_the_view_and_sheet_before_the_engine_write() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
         model.set_selected_cell(5, 5).unwrap();
         let before = model.get_selected_cell();
@@ -1060,7 +993,6 @@ mod tests {
                 &mut model,
                 unknown,
                 GridCommand::Navigate(NavigationIntent::Step(Direction::Down)),
-                &axes,
                 viewport,
             ),
             Err(GridError::UnknownView(unknown))
@@ -1082,7 +1014,6 @@ mod tests {
                 &mut model,
                 other_sheet,
                 GridCommand::Navigate(NavigationIntent::Step(Direction::Down)),
-                &axes,
                 viewport,
             ),
             Err(GridError::IdentityMismatch)
@@ -1093,13 +1024,12 @@ mod tests {
     #[test]
     fn engine_setter_failure_keeps_the_accepted_position() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
         controller.activate(scope);
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
         controller.fail_next_engine_write = true;
         let before = controller.view_position(scope).unwrap();
@@ -1110,7 +1040,6 @@ mod tests {
                 dx: 150.0,
                 dy: 100.0,
             },
-            &axes,
             viewport,
         );
         assert!(matches!(result, Err(GridError::Engine(_))));
@@ -1122,19 +1051,18 @@ mod tests {
     #[test]
     fn views_keep_separate_positions_and_sheet_deletion_clears_them() {
         let mut model = model();
-        let axes = axes(&model);
         let first = scope(&model, 0);
         let second = scope(&model, 1);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
         controller.activate(first);
         controller
-            .attach(&mut model, first, &axes, viewport, None)
+            .attach(&mut model, first, viewport, None)
             .unwrap();
         controller
-            .attach(&mut model, second, &axes, viewport, None)
+            .attach(&mut model, second, viewport, None)
             .unwrap();
-        move_to(&mut controller, &mut model, first, &axes, viewport, 4, 3);
+        move_to(&mut controller, &mut model, first, viewport, 4, 3);
         // The primary view mirrors the engine; the secondary view keeps its
         // own origin and never moves the selected engine sheet.
         assert_eq!(controller.view_position(first).unwrap().first_cell.row, 4);
@@ -1143,7 +1071,7 @@ mod tests {
             CellCoord { row: 1, col: 1 }
         );
         assert_eq!(model.get_selected_view().top_row, 4);
-        move_to(&mut controller, &mut model, second, &axes, viewport, 7, 2);
+        move_to(&mut controller, &mut model, second, viewport, 7, 2);
         assert_eq!(
             controller.view_position(second).unwrap().first_cell,
             CellCoord { row: 7, col: 2 }
@@ -1152,14 +1080,14 @@ mod tests {
         assert_eq!(model.get_selected_view().top_row, 4);
         // Re-import restores the saved position, not the engine origin.
         let restored = controller
-            .attach(&mut model, first, &axes, viewport, None)
+            .attach(&mut model, first, viewport, None)
             .unwrap();
         assert_eq!(restored.position.first_cell.row, 4);
         controller.remove_sheet(first.workbook_id, first.sheet_id);
         assert!(controller.view_position(first).is_none());
         assert!(controller.view_position(second).is_none());
         let reimported = controller
-            .attach(&mut model, first, &axes, viewport, None)
+            .attach(&mut model, first, viewport, None)
             .unwrap();
         assert_eq!(reimported.position.first_cell.row, 4);
         assert_eq!(reimported.generation, 0);
@@ -1170,7 +1098,6 @@ mod tests {
     #[test]
     fn restoring_a_primary_view_restores_the_engine_origin() {
         let mut model = model();
-        let axes = axes(&model);
         let first = scope(&model, 0);
         let second = scope(&model, 1);
         let viewport = pane(100, 100);
@@ -1178,23 +1105,23 @@ mod tests {
 
         controller.activate(first);
         controller
-            .attach(&mut model, first, &axes, viewport, None)
+            .attach(&mut model, first, viewport, None)
             .unwrap();
-        move_to(&mut controller, &mut model, first, &axes, viewport, 10, 1);
+        move_to(&mut controller, &mut model, first, viewport, 10, 1);
         assert_eq!(model.get_selected_view().top_row, 10);
 
         controller
-            .attach(&mut model, second, &axes, viewport, None)
+            .attach(&mut model, second, viewport, None)
             .unwrap();
         controller.activate(second);
-        move_to(&mut controller, &mut model, second, &axes, viewport, 20, 1);
+        move_to(&mut controller, &mut model, second, viewport, 20, 1);
         assert_eq!(model.get_selected_view().top_row, 20);
 
         // The saved position stays equal, but the engine origin still belongs
         // to the other view. Restoring the primary view must move the engine.
         controller.activate(first);
         let restored = controller
-            .attach(&mut model, first, &axes, viewport, None)
+            .attach(&mut model, first, viewport, None)
             .unwrap();
         assert_eq!(restored.position.first_cell.row, 10);
         assert!(!restored.changed);
@@ -1207,14 +1134,13 @@ mod tests {
         let mut model = model();
         model.set_rows_hidden(0, 2, 2, true).unwrap();
         model.set_top_left_visible_cell(2, 1).unwrap();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
         controller.activate(scope);
 
         let update = controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
 
         assert_eq!(update.position.first_cell.row, 3);
@@ -1227,7 +1153,6 @@ mod tests {
     #[test]
     fn aligned_attach_reports_generation_zero() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
@@ -1235,7 +1160,6 @@ mod tests {
             .attach(
                 &mut model,
                 scope,
-                &axes,
                 viewport,
                 Some(CellCoord { row: 2, col: 2 }),
             )
@@ -1246,94 +1170,172 @@ mod tests {
     }
 
     #[test]
-    fn scoped_axes_reject_another_workbook_or_sheet() {
-        let mut model = model();
-        let axes = axes(&model);
-        let scope = scope(&model, 0);
-        let viewport = pane(100, 100);
-        let wrong = axes.clone().with_scope(AxesScope {
-            workbook_id: scope.workbook_id + 1,
-            sheet_id: scope.sheet_id + 1,
-            revision: 0,
-        });
-        let mut controller = NavigationController::default();
-        controller.activate(scope);
-
-        assert!(matches!(
-            controller.attach(&mut model, scope, &wrong, viewport, None),
-            Err(GridError::AxesMismatch)
-        ));
-        controller
-            .attach(&mut model, scope, &axes, viewport, None)
-            .unwrap();
-        assert!(matches!(
-            controller.command(
-                &mut model,
-                scope,
-                GridCommand::Scroll { dx: 0.0, dy: 1.0 },
-                &wrong,
-                viewport,
-            ),
-            Err(GridError::AxesMismatch)
-        ));
-    }
-
-    #[test]
-    fn stale_axes_are_rejected_after_a_newer_revision_is_accepted() {
-        let mut model = model();
-        let plain = axes(&model);
-        let scope = scope(&model, 0);
-        let viewport = pane(100, 100);
-        let older = plain.clone().with_scope(AxesScope {
-            workbook_id: scope.workbook_id,
-            sheet_id: scope.sheet_id,
-            revision: 4,
-        });
-        let newer = plain.with_scope(AxesScope {
-            workbook_id: scope.workbook_id,
-            sheet_id: scope.sheet_id,
-            revision: 5,
-        });
-        let mut controller = NavigationController::default();
-        controller
-            .attach(&mut model, scope, &older, viewport, None)
-            .unwrap();
-        // A dimension change rebuilds the axes at the new revision.
-        controller
-            .resize(&mut model, scope, &newer, viewport)
-            .unwrap();
-        // A cached old revision must not move the view against old extents.
-        assert_eq!(
-            controller.command(
-                &mut model,
-                scope,
-                GridCommand::Scroll { dx: 0.0, dy: 5.0 },
-                &older,
-                viewport,
-            ),
-            Err(GridError::AxesMismatch)
-        );
-        assert!(matches!(
-            controller.attach(&mut model, scope, &older, viewport, None),
-            Err(GridError::AxesMismatch)
-        ));
-        assert!(
+    fn operations_read_changed_dimensions_and_hidden_cells() {
+        for operation in 0..4 {
+            let mut model = model();
+            let identity = scope(&model, 0);
+            let viewport = pane(90, 60);
+            let mut controller = NavigationController::default();
+            controller.activate(identity);
+            controller
+                .attach(&mut model, identity, viewport, None)
+                .unwrap();
             controller
                 .command(
                     &mut model,
-                    scope,
-                    GridCommand::Scroll { dx: 0.0, dy: 5.0 },
-                    &newer,
+                    identity,
+                    GridCommand::Scroll { dx: 15.0, dy: 15.0 },
                     viewport,
                 )
-                .is_ok()
+                .unwrap();
+
+            model.set_rows_height(0, 1, 1, 10.0).unwrap();
+            model.set_columns_width(0, 1, 1, 10.0).unwrap();
+            let apply = |controller: &mut NavigationController, model: &mut UserModel<'_>| {
+                match operation {
+                    0 => controller.attach(model, identity, viewport, None),
+                    1 => controller.command(
+                        model,
+                        identity,
+                        GridCommand::Scroll { dx: 0.0, dy: 0.0 },
+                        viewport,
+                    ),
+                    2 => controller.sync(model, identity, viewport),
+                    _ => controller.resize(model, identity, viewport),
+                }
+                .unwrap()
+            };
+            let resized = apply(&mut controller, &mut model);
+            assert_eq!(resized.position.first_cell, CellCoord { row: 2, col: 2 });
+            assert_eq!(
+                (resized.position.offset_x, resized.position.offset_y),
+                (5, 5)
+            );
+            assert_eq!(resized.generation, 2);
+
+            model.set_rows_hidden(0, 2, 2, true).unwrap();
+            model.set_columns_hidden(0, 2, 2, true).unwrap();
+            model.set_top_left_visible_cell(2, 2).unwrap();
+            let hidden = apply(&mut controller, &mut model);
+            assert_eq!(hidden.position.first_cell, CellCoord { row: 3, col: 3 });
+            assert_eq!((hidden.position.offset_x, hidden.position.offset_y), (5, 5));
+            assert_eq!(hidden.generation, 3);
+        }
+    }
+
+    #[test]
+    fn background_view_uses_its_sheet_dimensions_without_changing_the_selected_sheet() {
+        let mut model = model();
+        let identity = scope(&model, 0);
+        let viewport = pane(90, 60);
+        let mut controller = NavigationController::default();
+        controller.activate(identity);
+        controller
+            .attach(&mut model, identity, viewport, None)
+            .unwrap();
+        model.new_sheet().unwrap();
+        model.set_rows_height(1, 1, 10, 80.0).unwrap();
+        model.set_columns_width(1, 1, 10, 90.0).unwrap();
+        model.set_selected_sheet(1).unwrap();
+        model.set_selected_cell(4, 5).unwrap();
+        model.set_top_left_visible_cell(3, 4).unwrap();
+        let before = model.get_selected_view();
+
+        // The primary view still belongs to sheet A while the engine shows B.
+        let moved = controller
+            .command(
+                &mut model,
+                identity,
+                GridCommand::Scroll { dx: 35.0, dy: 25.0 },
+                viewport,
+            )
+            .unwrap();
+        assert_eq!(moved.position.first_cell, CellCoord { row: 2, col: 2 });
+        assert_eq!((moved.position.offset_x, moved.position.offset_y), (5, 5));
+        assert!(!moved.mirrored);
+
+        model.set_rows_height(0, 2, 2, 3.0).unwrap();
+        model.set_columns_width(0, 2, 2, 3.0).unwrap();
+        let resized = controller.resize(&mut model, identity, viewport).unwrap();
+        assert_eq!(resized.position.first_cell, CellCoord { row: 3, col: 3 });
+        assert_eq!(
+            (resized.position.offset_x, resized.position.offset_y),
+            (2, 2)
         );
+        assert!(!resized.mirrored);
+        let restored = controller
+            .attach(&mut model, identity, viewport, None)
+            .unwrap();
+        assert_eq!(restored.position, resized.position);
+        assert!(!restored.mirrored);
+        let after = model.get_selected_view();
+        assert_eq!(
+            (
+                after.sheet,
+                after.row,
+                after.column,
+                after.top_row,
+                after.left_column
+            ),
+            (
+                before.sheet,
+                before.row,
+                before.column,
+                before.top_row,
+                before.left_column
+            )
+        );
+        assert_eq!(after.range, before.range);
+
+        assert_eq!(
+            controller.sync(&model, identity, viewport),
+            Err(GridError::IdentityMismatch)
+        );
+        assert_eq!(
+            controller.command(
+                &mut model,
+                identity,
+                GridCommand::Navigate(NavigationIntent::Step(Direction::Down)),
+                viewport,
+            ),
+            Err(GridError::IdentityMismatch)
+        );
+        assert_eq!(
+            model.get_selected_cell(),
+            (before.sheet, before.row, before.column)
+        );
+    }
+
+    #[test]
+    fn sheet_reordering_keeps_the_stable_identity_and_current_dimensions() {
+        let mut model = model();
+        model.set_rows_height(0, 1, 5, 40.0).unwrap();
+        let identity = scope(&model, 0);
+        let viewport = pane(90, 60);
+        let mut controller = NavigationController::default();
+        controller
+            .attach(&mut model, identity, viewport, None)
+            .unwrap();
+        model.new_sheet().unwrap();
+        model.move_sheet(0, 1).unwrap();
+        model.set_selected_sheet(1).unwrap();
+
+        let moved = controller
+            .command(
+                &mut model,
+                identity,
+                GridCommand::Scroll { dx: 0.0, dy: 30.0 },
+                viewport,
+            )
+            .unwrap();
+        assert_eq!(moved.position.first_cell.row, 1);
+        assert_eq!(moved.position.offset_y, 30);
+        assert_eq!(selected_sheet_id(&model).unwrap(), identity.sheet_id);
     }
 
     #[test]
     fn sync_handles_a_frozen_column_band_that_consumes_the_axis() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = Pane {
             width: 90,
@@ -1344,9 +1346,9 @@ mod tests {
         let mut controller = NavigationController::default();
         controller.activate(scope);
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
-        let update = controller.sync(&model, scope, &axes, viewport).unwrap();
+        let update = controller.sync(&model, scope, viewport).unwrap();
         assert_eq!(update.position.first_cell.col, 16_384);
         assert_eq!(update.position.offset_x, 0);
     }
@@ -1354,13 +1356,12 @@ mod tests {
     #[test]
     fn fractional_pixels_accumulate_away_from_the_top_boundary() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
         controller.activate(scope);
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
 
         for _ in 0..2 {
@@ -1369,7 +1370,6 @@ mod tests {
                     &mut model,
                     scope,
                     GridCommand::Scroll { dx: 0.0, dy: 0.5 },
-                    &axes,
                     viewport,
                 )
                 .unwrap();
@@ -1386,13 +1386,12 @@ mod tests {
     #[test]
     fn fractional_pixels_clear_only_the_outward_direction() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
         controller.activate(scope);
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
 
         // A negative fraction at the top is outward and is discarded.
@@ -1401,7 +1400,6 @@ mod tests {
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: -0.5 },
-                &axes,
                 viewport,
             )
             .unwrap();
@@ -1410,38 +1408,28 @@ mod tests {
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: 1.0 },
-                &axes,
                 viewport,
             )
             .unwrap();
         assert_eq!(down.position.offset_y, 1);
 
-        // The same rule applies at the end of the axis. Use zero default
-        // extents so row 196 is the last reachable cell.
-        let rows = AxisSizes {
-            default_size: 0.0,
-            runs: vec![SizeRun {
-                first: 1,
-                last: 200,
-                size: 20.0,
-            }],
-        };
-        let columns = AxisSizes {
-            default_size: 0.0,
-            runs: vec![SizeRun {
-                first: 1,
-                last: 200,
-                size: 30.0,
-            }],
-        };
-        let axes = WorksheetAxes::from_sizes(&rows, &columns).unwrap();
-        move_to(&mut controller, &mut model, scope, &axes, viewport, 196, 1);
+        // Set only the final ten rows. The sheet keeps its actual row limit.
+        model
+            .set_rows_height(0, LAST_ROW - 9, LAST_ROW, 20.0)
+            .unwrap();
+        move_to(
+            &mut controller,
+            &mut model,
+            scope,
+            viewport,
+            LAST_ROW - 4,
+            1,
+        );
         controller
             .command(
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: 0.5 },
-                &axes,
                 viewport,
             )
             .unwrap();
@@ -1450,66 +1438,51 @@ mod tests {
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: -1.0 },
-                &axes,
                 viewport,
             )
             .unwrap();
-        assert_eq!(up.position.first_cell.row, 195);
+        assert_eq!(up.position.first_cell.row, LAST_ROW - 5);
         assert_eq!(up.position.offset_y, 19);
     }
 
     #[test]
     fn resize_clamps_the_saved_position() {
         let mut model = model();
-        // Bound the axes so the end clamp has a reachable edge.
-        let rows = AxisSizes {
-            default_size: 0.0,
-            runs: vec![SizeRun {
-                first: 1,
-                last: 200,
-                size: 20.0,
-            }],
-        };
-        let columns = AxisSizes {
-            default_size: 0.0,
-            runs: vec![SizeRun {
-                first: 1,
-                last: 200,
-                size: 30.0,
-            }],
-        };
-        let axes = WorksheetAxes::from_sizes(&rows, &columns).unwrap();
+        model
+            .set_rows_height(0, LAST_ROW - 9, LAST_ROW, 20.0)
+            .unwrap();
         let scope = scope(&model, 0);
         let viewport = pane(90, 60);
         let mut controller = NavigationController::default();
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
-        move_to(&mut controller, &mut model, scope, &axes, viewport, 196, 1);
-        let resized = controller
-            .resize(&mut model, scope, &axes, pane(90, 200))
-            .unwrap();
-        assert_eq!(resized.position.first_cell.row, 191);
+        move_to(
+            &mut controller,
+            &mut model,
+            scope,
+            viewport,
+            LAST_ROW - 4,
+            1,
+        );
+        let resized = controller.resize(&mut model, scope, pane(90, 200)).unwrap();
+        assert_eq!(resized.position.first_cell.row, LAST_ROW - 9);
         assert_eq!(resized.position.offset_y, 0);
     }
 
     #[test]
     fn command_reveals_a_same_origin_target_inline() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let pane = pane(100, 100);
         let mut controller = NavigationController::default();
         controller.activate(scope);
-        controller
-            .attach(&mut model, scope, &axes, pane, None)
-            .unwrap();
+        controller.attach(&mut model, scope, pane, None).unwrap();
         let scrolled = controller
             .command(
                 &mut model,
                 scope,
                 GridCommand::Scroll { dx: 0.0, dy: 5.0 },
-                &axes,
                 pane,
             )
             .unwrap();
@@ -1522,7 +1495,6 @@ mod tests {
                 &mut model,
                 scope,
                 GridCommand::Navigate(NavigationIntent::SheetStart),
-                &axes,
                 pane,
             )
             .unwrap();
@@ -1533,13 +1505,10 @@ mod tests {
     #[test]
     fn command_reveals_an_active_cell_target() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let pane = pane(100, 100);
         let mut controller = NavigationController::default();
-        controller
-            .attach(&mut model, scope, &axes, pane, None)
-            .unwrap();
+        controller.attach(&mut model, scope, pane, None).unwrap();
         let update = controller
             .command(
                 &mut model,
@@ -1549,7 +1518,6 @@ mod tests {
                     last: CellCoord { row: 21, col: 1 },
                     focus: None,
                 }),
-                &axes,
                 pane,
             )
             .unwrap();
@@ -1561,13 +1529,10 @@ mod tests {
     #[test]
     fn command_reveals_the_opposite_corner_target() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let pane = pane(100, 100);
         let mut controller = NavigationController::default();
-        controller
-            .attach(&mut model, scope, &axes, pane, None)
-            .unwrap();
+        controller.attach(&mut model, scope, pane, None).unwrap();
         let update = controller
             .command(
                 &mut model,
@@ -1577,7 +1542,6 @@ mod tests {
                     last: CellCoord { row: 11, col: 1 },
                     focus: Some(CellCoord { row: 11, col: 1 }),
                 }),
-                &axes,
                 pane,
             )
             .unwrap();
@@ -1589,12 +1553,11 @@ mod tests {
     #[test]
     fn reveal_rejects_targets_outside_the_sheet() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let viewport = pane(100, 100);
         let mut controller = NavigationController::default();
         controller
-            .attach(&mut model, scope, &axes, viewport, None)
+            .attach(&mut model, scope, viewport, None)
             .unwrap();
         let before = controller.view_position(scope).unwrap();
         let target = |row, col| RevealTarget {
@@ -1619,13 +1582,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                controller.command(
-                    &mut model,
-                    scope,
-                    GridCommand::Reveal(invalid),
-                    &axes,
-                    viewport,
-                ),
+                controller.command(&mut model, scope, GridCommand::Reveal(invalid), viewport,),
                 Err(GridError::NotVisible)
             );
             assert_eq!(controller.view_position(scope), Some(before));
@@ -1636,7 +1593,6 @@ mod tests {
                     &mut model,
                     scope,
                     GridCommand::Reveal(target(80, 1)),
-                    &axes,
                     viewport,
                 )
                 .is_ok()
@@ -1646,13 +1602,10 @@ mod tests {
     #[test]
     fn command_skips_full_row_and_full_column_targets() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let pane = pane(100, 100);
         let mut controller = NavigationController::default();
-        controller
-            .attach(&mut model, scope, &axes, pane, None)
-            .unwrap();
+        controller.attach(&mut model, scope, pane, None).unwrap();
         let full_row = controller
             .command(
                 &mut model,
@@ -1665,7 +1618,6 @@ mod tests {
                     },
                     focus: None,
                 }),
-                &axes,
                 pane,
             )
             .unwrap();
@@ -1682,7 +1634,6 @@ mod tests {
                     },
                     focus: None,
                 }),
-                &axes,
                 pane,
             )
             .unwrap();
@@ -1695,15 +1646,12 @@ mod tests {
     #[test]
     fn sync_follows_the_engine_origin_without_revealing() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let pane = pane(100, 100);
         let mut controller = NavigationController::default();
-        controller
-            .attach(&mut model, scope, &axes, pane, None)
-            .unwrap();
+        controller.attach(&mut model, scope, pane, None).unwrap();
         model.set_top_left_visible_cell(5, 1).unwrap();
-        let update = controller.sync(&model, scope, &axes, pane).unwrap();
+        let update = controller.sync(&model, scope, pane).unwrap();
         assert_eq!(update.position.first_cell.row, 5);
         assert_eq!(update.position.offset_y, 0);
         assert_eq!(update.reveal, RevealOutcome::NotRequested);
@@ -1712,36 +1660,29 @@ mod tests {
     #[test]
     fn attach_restores_the_saved_view_and_engine_origin() {
         let mut model = model();
-        let axes = axes(&model);
         let first = scope(&model, 0);
         let second = scope(&model, 1);
         let pane = pane(100, 100);
         let mut controller = NavigationController::default();
         controller.activate(first);
-        controller
-            .attach(&mut model, first, &axes, pane, None)
-            .unwrap();
+        controller.attach(&mut model, first, pane, None).unwrap();
         controller
             .command(
                 &mut model,
                 first,
                 GridCommand::Scroll { dx: 0.0, dy: 180.0 },
-                &axes,
                 pane,
             )
             .unwrap();
         assert_eq!(model.get_selected_view().top_row, 10);
 
-        controller
-            .attach(&mut model, second, &axes, pane, None)
-            .unwrap();
+        controller.attach(&mut model, second, pane, None).unwrap();
         controller.activate(second);
         controller
             .command(
                 &mut model,
                 second,
                 GridCommand::Scroll { dx: 0.0, dy: 200.0 },
-                &axes,
                 pane,
             )
             .unwrap();
@@ -1750,9 +1691,7 @@ mod tests {
         // The saved position survives the other primary view. Activation
         // restores it and mirrors the engine origin.
         controller.activate(first);
-        let restored = controller
-            .attach(&mut model, first, &axes, pane, None)
-            .unwrap();
+        let restored = controller.attach(&mut model, first, pane, None).unwrap();
         assert_eq!(restored.position.first_cell.row, 10);
         assert!(restored.mirrored);
         assert_eq!(model.get_selected_view().top_row, 10);
@@ -1761,21 +1700,17 @@ mod tests {
     #[test]
     fn command_keeps_the_accepted_state_after_an_engine_failure() {
         let mut model = model();
-        let axes = axes(&model);
         let scope = scope(&model, 0);
         let pane = pane(100, 100);
         let mut controller = NavigationController::default();
         controller.activate(scope);
-        controller
-            .attach(&mut model, scope, &axes, pane, None)
-            .unwrap();
+        controller.attach(&mut model, scope, pane, None).unwrap();
         controller.fail_next_engine_write = true;
         let before = controller.view_position(scope).unwrap();
         let result = controller.command(
             &mut model,
             scope,
             GridCommand::Scroll { dx: 0.0, dy: 80.0 },
-            &axes,
             pane,
         );
         assert!(matches!(result, Err(GridError::Engine(_))));

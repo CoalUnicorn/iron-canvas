@@ -4,21 +4,20 @@ use iron_canvas::{
 use iron_canvas_core::{
     CanvasTheme, CellCoord, PixelRect, Point,
     painter::TextMetrics,
-    scene::GridScene,
+    scene::{GridScene, Primitive},
     scene_geometry::{GridRange, GridResize},
 };
 use iron_canvas_export::SvgSceneBackend;
-use iron_canvas_ironcalc::{
-    AxesScope, WorksheetAxes, WorksheetViewport, get_column_sizes, get_row_sizes,
-};
+use iron_canvas_ironcalc::WorksheetViewport;
 use ironcalc_base::UserModel;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 struct FailingBackend {
     svg: SvgSceneBackend,
     fail_stage: bool,
     fail_commit: bool,
     stages: usize,
+    pass_handles: Vec<Weak<[Primitive]>>,
 }
 impl RenderBackend for FailingBackend {
     type StagedFrame = String;
@@ -28,6 +27,7 @@ impl RenderBackend for FailingBackend {
     }
     fn stage_frame(&mut self, scene: &GridScene) -> Result<String, Self::Error> {
         self.stages += 1;
+        self.pass_handles = scene.passes.iter().map(Rc::downgrade).collect();
         if self.fail_stage {
             return Err("stage");
         }
@@ -54,7 +54,7 @@ fn request() -> RenderRequest {
     }
 }
 #[test]
-fn errors_preserve_visible_svg_and_committed_scene_then_retry_advances_once() {
+fn errors_preserve_visible_svg_and_queries_while_releasing_commands() {
     let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "before").unwrap();
     let mut session = CanvasSession::new(FailingBackend {
@@ -62,9 +62,22 @@ fn errors_preserve_visible_svg_and_committed_scene_then_retry_advances_once() {
         fail_stage: false,
         fail_commit: false,
         stages: 0,
+        pass_handles: Vec::new(),
     });
     let mut request = request();
+    request.overlays.selection_snapshot = Some(
+        iron_canvas::SelectionSnapshot::for_active_cell(1, 0, 0, CellCoord { row: 1, col: 1 })
+            .unwrap(),
+    );
     session.render(&workbook, &request).unwrap();
+    // Weak references detect command ownership without keeping the commands alive.
+    assert!(
+        session
+            .backend()
+            .pass_handles
+            .iter()
+            .all(|pass| pass.upgrade().is_none())
+    );
     let committed = session.committed_frame().cloned();
     let visible = session.backend().svg.document().unwrap().to_owned();
     workbook.set_user_input(0, 1, 1, "after").unwrap();
@@ -76,10 +89,19 @@ fn errors_preserve_visible_svg_and_committed_scene_then_retry_advances_once() {
             session.render(&workbook, &request),
             Err(RenderError::Backend(_))
         ));
+        assert!(
+            session
+                .backend()
+                .pass_handles
+                .iter()
+                .all(|pass| pass.upgrade().is_none())
+        );
         assert_eq!(session.committed_frame(), committed.as_ref());
         assert_eq!(session.backend().svg.document(), Some(visible.as_str()));
     }
     session.backend_mut().fail_commit = false;
+    // Clear selection ownership so this attempt reaches sheet preparation.
+    request.overlays = Default::default();
     request.sheet = u32::MAX;
     request.viewport.width = 0;
     let stages = session.backend().stages;
@@ -142,16 +164,17 @@ fn repeated_requests_prepare_and_stage_complete_frames() {
         fail_stage: false,
         fail_commit: false,
         stages: 0,
+        pass_handles: Vec::new(),
     });
     let request = request();
     let warm = session.render(&workbook, &request).unwrap();
     assert!(warm.extended_style_reads > 0, "{warm:?}");
-    let warmed = session.committed_frame().unwrap().worksheet.scene.clone();
+    let warmed = session.backend().svg.document().unwrap().to_owned();
     let fresh = session.render(&workbook, &request).unwrap();
     assert_eq!(fresh.extended_style_reads, warm.extended_style_reads);
     assert_eq!(fresh.sequence, warm.sequence + 1);
     assert_eq!(session.backend().stages, 2);
-    assert_eq!(session.committed_frame().unwrap().worksheet.scene, warmed);
+    assert_eq!(session.backend().svg.document().unwrap(), warmed);
 }
 
 #[test]
@@ -179,51 +202,36 @@ fn edits_without_revision_changes_reach_the_next_frame() {
 }
 
 #[test]
-fn prepared_axes_are_validated_and_used_by_the_session() {
+fn dimension_changes_without_revision_changes_reach_the_next_frame() {
     let mut workbook = UserModel::new_empty("axes", "en", "UTC", "en").unwrap();
     workbook.set_rows_height(0, 1, 40, 30.0).unwrap();
-    let sheet_id = workbook.get_model().workbook.worksheet(0).unwrap().sheet_id;
-    let axes = WorksheetAxes::from_sizes(
-        &get_row_sizes(&workbook, 0).unwrap(),
-        &get_column_sizes(&workbook, 0).unwrap(),
-    )
-    .unwrap();
+    workbook.set_columns_width(0, 1, 10, 50.0).unwrap();
     let request = request();
     let mut session = CanvasSession::new(SvgSceneBackend::new());
-
-    // Axes from another revision are rejected during preparation.
-    session.set_axes(Some(Rc::new(axes.clone().with_scope(AxesScope {
-        workbook_id: 1,
-        sheet_id,
-        revision: 2,
-    }))));
-    assert!(matches!(
-        session.render(&workbook, &request),
-        Err(RenderError::Preparation(_))
-    ));
-
-    // Current axes produce the same scene as the individual getter path.
-    let axes = Rc::new(axes.with_scope(AxesScope {
-        workbook_id: 1,
-        sheet_id,
-        revision: 1,
-    }));
-    session.set_axes(Some(Rc::clone(&axes)));
     session.render(&workbook, &request).unwrap();
-    let with_axes = session.committed_frame().unwrap().worksheet.scene.clone();
+    let first = session.cell_rect(1, 1).unwrap();
+    assert_eq!((first.width, first.height), (50, 30));
+    assert!(session.cell_rect(2, 2).is_some());
 
-    let mut plain = CanvasSession::new(SvgSceneBackend::new());
-    plain.render(&workbook, &request).unwrap();
-    assert_eq!(with_axes, plain.committed_frame().unwrap().worksheet.scene);
-
-    // Clear supplied axes to return to dimensions from the model.
-    session.set_axes(Some(Rc::new(axes.as_ref().clone().with_scope(AxesScope {
-        workbook_id: 1,
-        sheet_id,
-        revision: 99,
-    }))));
-    session.set_axes(None);
-    assert!(session.render(&workbook, &request).is_ok());
+    // Each render reads current dimensions, including hidden rows and columns.
+    workbook.set_rows_height(0, 1, 1, 42.0).unwrap();
+    workbook.set_columns_width(0, 1, 1, 70.0).unwrap();
+    workbook.set_rows_hidden(0, 2, 2, true).unwrap();
+    workbook.set_columns_hidden(0, 2, 2, true).unwrap();
+    session.render(&workbook, &request).unwrap();
+    let changed = session.cell_rect(1, 1).unwrap();
+    assert_eq!((changed.width, changed.height), (70, 42));
+    assert_eq!(changed.top_left, first.top_left);
+    assert!(session.cell_rect(2, 1).is_none());
+    assert!(session.cell_rect(1, 2).is_none());
+    let next = session.cell_rect(3, 3).unwrap();
+    assert_eq!(
+        next.top_left,
+        Point {
+            x: changed.right(),
+            y: changed.bottom(),
+        }
+    );
 }
 
 #[test]

@@ -10,13 +10,12 @@ pub mod axis_sizes;
 pub mod compiler;
 
 pub use axis_sizes::{
-    AxesScope, Axis, AxisRun, AxisSizeBuilder, AxisSizeError, AxisSizeProgress, AxisSizes,
-    AxisSource, SizeRun, WorksheetAxes, get_column_sizes, get_row_sizes,
+    Axis, AxisRun, AxisSizeError, AxisSizes, SizeRun, WorksheetAxes, get_column_sizes,
+    get_row_sizes,
 };
 
 pub use compiler::{
     CellPlacement, CellReadOperation, CfDataBarPaint, CfDecorationPaint, CfIconPaint,
-    CfRatingPaint, FrozenAxes, PreparedWorksheet, ScrollPosition, WorksheetAxesInput,
-    WorksheetCompileError, WorksheetCompiler, WorksheetContext, WorksheetViewport,
-    row_header_width,
+    CfRatingPaint, FrozenAxes, PreparedWorksheet, ScrollPosition, WorksheetCompileError,
+    WorksheetCompiler, WorksheetContext, WorksheetQueryData, WorksheetViewport, row_header_width,
 };

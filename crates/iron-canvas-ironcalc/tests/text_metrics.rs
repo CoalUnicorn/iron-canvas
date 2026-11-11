@@ -71,6 +71,7 @@ fn autofit_and_compiler_share_measured_baselines_for_all_vertical_alignments() {
             .unwrap();
         let top = f64::from(
             frame
+                .data
                 .cells()
                 .find(|cell| cell.coordinate == CellCoord { row: 1, col: 1 })
                 .unwrap()
@@ -126,6 +127,7 @@ fn check_backend(metrics: &dyn TextMetrics) {
             )
             .unwrap();
         let cell = frame
+            .data
             .cells()
             .find(|cell| cell.coordinate == CellCoord { row: 1, col: 1 })
             .unwrap()
