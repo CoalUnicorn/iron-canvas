@@ -235,7 +235,6 @@ pub trait Painter: TextMetrics {
     fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: &str, width: f64);
     fn push_clip(&self, rect: PixelRect);
     fn pop_clip(&self);
-    #[allow(clippy::too_many_arguments)]
     fn fill_text(
         &self,
         text: &str,

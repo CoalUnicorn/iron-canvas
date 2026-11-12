@@ -217,7 +217,6 @@ impl SceneBuilder {
     pub fn pop_clip(&mut self) {
         self.ops.push(Primitive::EndClip);
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn fill_text(
         &mut self,
         text: &str,

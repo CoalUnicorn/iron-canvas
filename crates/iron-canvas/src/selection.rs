@@ -164,7 +164,6 @@ pub struct SelectionSnapshot {
 }
 
 impl SelectionSnapshot {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         workbook_id: u64,
         sheet: u32,
