@@ -19,3 +19,8 @@ pub use compiler::{
     CfRatingPaint, FrozenAxes, PreparedWorksheet, ScrollPosition, WorksheetCompileError,
     WorksheetCompiler, WorksheetContext, WorksheetQueryData, WorksheetViewport, row_header_width,
 };
+
+#[cfg(test)]
+mod test;
+#[cfg(test)]
+mod test_utils;

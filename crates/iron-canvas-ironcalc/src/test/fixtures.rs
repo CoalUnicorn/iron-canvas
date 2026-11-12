@@ -1,11 +1,11 @@
 //! Check complete output for worksheet fixture cases.
-//! compiler.rs registers this test module.
-use super::*;
-use iron_canvas_core::painter::TextMetrics;
+use crate::test_utils::{prepare as compile, viewport as aligned_viewport};
+use iron_canvas_core::CellCoord;
 #[cfg(not(target_arch = "wasm32"))]
 use iron_canvas_core::scene::RenderBackend;
+use ironcalc_base::UserModel;
 
-fn fixture(case: &str) -> (UserModel<'static>, WorksheetViewport) {
+fn fixture(case: &str) -> (UserModel<'static>, crate::WorksheetViewport) {
     let mut model = if case == "cf" {
         UserModel::from_model(
             ironcalc::import::load_from_xlsx(
@@ -90,7 +90,7 @@ fn fixture(case: &str) -> (UserModel<'static>, WorksheetViewport) {
         model.set_rows_hidden(0, 3, 1002, true).unwrap();
         model.set_columns_hidden(0, 3, 1002, true).unwrap();
     }
-    let mut viewport = WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 1280, 800);
+    let mut viewport = aligned_viewport(1, 1, 1280, 800);
     if case == "frozen" {
         model.set_frozen_rows_count(0, 2).unwrap();
         model.set_frozen_columns_count(0, 2).unwrap();
@@ -100,25 +100,6 @@ fn fixture(case: &str) -> (UserModel<'static>, WorksheetViewport) {
         };
     }
     (model, viewport)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn prepare(
-    model: &UserModel<'_>,
-    viewport: WorksheetViewport,
-    metrics: &dyn TextMetrics,
-) -> PreparedWorksheet {
-    WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: model,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            viewport,
-            metrics,
-        )
-        .unwrap()
 }
 
 #[test]
@@ -132,7 +113,7 @@ fn complete_scenes_reach_native_svg_and_pdf_output() {
         let (model, viewport) = fixture(case);
         for scale in [1.0, 1.25, 2.0] {
             let mut backend = NativeSceneBackend::new(scale).unwrap();
-            let frame = prepare(&model, viewport, backend.metrics());
+            let frame = compile(&model, viewport, backend.metrics());
             assert!(frame.data.cell_count() > 0, "{case}");
             let staged = backend.stage_frame(&frame.scene).unwrap();
             assert_eq!(
@@ -148,12 +129,12 @@ fn complete_scenes_reach_native_svg_and_pdf_output() {
                 .unwrap();
         }
         let mut svg = SvgSceneBackend::new();
-        let frame = prepare(&model, viewport, svg.metrics());
+        let frame = compile(&model, viewport, svg.metrics());
         let document = svg.stage_frame(&frame.scene).unwrap();
         assert!(document.contains("<svg"), "{case}");
         assert!(document.contains("</svg>"), "{case}");
         let mut pdf = PdfSceneBackend::new();
-        let frame = prepare(&model, viewport, pdf.metrics());
+        let frame = compile(&model, viewport, pdf.metrics());
         let document = pdf.stage_frame(&frame.scene).unwrap();
         assert!(document.starts_with(b"%PDF-"), "{case}");
         assert!(document.ends_with(b"%%EOF"), "{case}");

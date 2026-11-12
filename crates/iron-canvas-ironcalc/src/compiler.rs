@@ -1,11 +1,9 @@
 //! Read only IronCalc worksheet compilation. No legacy model adapter is used.
 mod borders;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../tests/cells_fill_tests.rs"]
 mod cells_fill_tests;
 #[cfg(test)]
-#[path = "../tests/cells_fixture_tests.rs"]
-mod cells_fixture_tests;
+mod cells_tests;
 mod cf;
 mod composition;
 mod glyphs;

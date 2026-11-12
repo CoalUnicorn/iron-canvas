@@ -1,26 +1,17 @@
 //! The fitted row and the emitted baselines use the same font extents.
-use iron_canvas_core::{
-    CanvasTheme, CellCoord,
-    painter::{FontMetrics, TextBaseline, TextMetrics},
-    scene::{Primitive, RenderBackend},
+use crate::autofit::fit_height;
+use crate::test_utils::{
+    FONT_METRICS, Metrics, area as area_of, prepare, viewport as aligned_viewport,
 };
-use iron_canvas_ironcalc::{
-    WorksheetCompiler, WorksheetContext, WorksheetViewport, autofit::fit_height,
+use iron_canvas_core::{
+    CellCoord,
+    painter::{TextBaseline, TextMetrics},
+    scene::{Primitive, RenderBackend},
 };
 use ironcalc_base::{UserModel, expressions::types::Area};
 
-struct Metrics;
-impl TextMetrics for Metrics {
-    fn measure_text_width(&self, text: &str, _: &str) -> f64 {
-        text.chars().count() as f64 * 10.0
-    }
-    fn font_metrics(&self, _: &str) -> Option<FontMetrics> {
-        Some(FontMetrics {
-            ascent: 13.0,
-            descent: 5.0,
-            line_gap: 3.0,
-        })
-    }
+fn metrics() -> Metrics {
+    Metrics::with_font_metrics(10.0, FONT_METRICS)
 }
 
 fn model() -> UserModel<'static> {
@@ -34,23 +25,14 @@ fn model() -> UserModel<'static> {
     model
 }
 fn area() -> Area {
-    Area {
-        sheet: 0,
-        row: 1,
-        column: 1,
-        width: 1,
-        height: 1,
-    }
-}
-fn viewport() -> WorksheetViewport {
-    WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 400, 300)
+    area_of(1, 1, 1, 1)
 }
 
 #[test]
 fn autofit_and_compiler_share_measured_baselines_for_all_vertical_alignments() {
     let mut model = model();
     assert_eq!(
-        fit_height(&model, &Metrics, 0, 1, 1, 1).unwrap(),
+        fit_height(&model, &metrics(), 0, 1, 1, 1).unwrap(),
         Some(47.0)
     );
     // In an 80-pixel cell the 39-pixel text block has 41 pixels of free space.
@@ -58,17 +40,7 @@ fn autofit_and_compiler_share_measured_baselines_for_all_vertical_alignments() {
         model
             .update_range_style(&area(), "alignment.vertical", align)
             .unwrap();
-        let frame = WorksheetCompiler::new()
-            .prepare(
-                WorksheetContext {
-                    workbook: &model,
-                    sheet: 0,
-                    theme: &CanvasTheme::light(),
-                },
-                viewport(),
-                &Metrics,
-            )
-            .unwrap();
+        let frame = prepare(&model, aligned_viewport(1, 1, 400, 300), &metrics());
         let top = f64::from(
             frame
                 .data
@@ -115,17 +87,7 @@ fn check_backend(metrics: &dyn TextMetrics) {
             .unwrap();
         let height = fit_height(&model, metrics, 0, 1, 1, 1).unwrap().unwrap();
         model.set_rows_height(0, 1, 1, height.ceil()).unwrap();
-        let frame = WorksheetCompiler::new()
-            .prepare(
-                WorksheetContext {
-                    workbook: &model,
-                    sheet: 0,
-                    theme: &CanvasTheme::light(),
-                },
-                viewport(),
-                metrics,
-            )
-            .unwrap();
+        let frame = prepare(&model, aligned_viewport(1, 1, 400, 300), metrics);
         let cell = frame
             .data
             .cells()
@@ -189,17 +151,7 @@ fn check_underline(metrics: &dyn TextMetrics) {
         model
             .update_range_style(&area(), "font.i", &italic.to_string())
             .unwrap();
-        let frame = WorksheetCompiler::new()
-            .prepare(
-                WorksheetContext {
-                    workbook: &model,
-                    sheet: 0,
-                    theme: &CanvasTheme::light(),
-                },
-                viewport(),
-                metrics,
-            )
-            .unwrap();
+        let frame = prepare(&model, aligned_viewport(1, 1, 400, 300), metrics);
         let mut baseline = None;
         let mut underline = None;
         for op in frame.scene.passes.iter().flat_map(|pass| pass.iter()) {

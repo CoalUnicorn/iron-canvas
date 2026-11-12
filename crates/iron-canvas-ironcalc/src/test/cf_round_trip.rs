@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use iron_canvas_ironcalc::{CfDataBarPaint, CfDecorationPaint};
+use crate::{CfDataBarPaint, CfDecorationPaint};
 use ironcalc::export::save_to_xlsx;
 use ironcalc::import::load_from_xlsx;
 use ironcalc_base::cf_types::{CfRuleInput, Cfvo};

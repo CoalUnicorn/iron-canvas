@@ -452,6 +452,17 @@ validation and limits.
 | `iron-canvas-export/src/{svg,pdf,common}/` | painters, scene backends, document assembly |
 | `iron-canvas-export/src/workbook.rs` | workbook-to-file export API (`export_xlsx`) |
 
+## Tests
+
+Tests run as crate-private `#[cfg(test)]` modules.
+Shared fixtures live in `src/test_utils.rs`: deterministic text metrics,
+viewport construction, range and link builders, and preparation helpers.
+Suites live under `src/test/`. Tests that need private compiler state stay
+beside that module in `src/compiler/cells_tests.rs` and
+`src/compiler/cells_fill_tests.rs`.
+Workbook fixtures stay in `tests/fixtures/`.
+The crate has no separate integration-test targets.
+
 ## Verification
 
 - `cargo test --workspace --all-targets --all-features --locked` — unit and

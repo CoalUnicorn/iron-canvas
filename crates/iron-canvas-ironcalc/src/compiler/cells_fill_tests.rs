@@ -1,17 +1,11 @@
 //! Check individual fill boundaries against explicit rectangles.
 //! compiler.rs registers this test module for native output checks.
 use super::*;
+use crate::test_utils::{Metrics, prepare, viewport};
 use iron_canvas_core::Point;
 use iron_canvas_core::scene::{Primitive, RenderBackend};
 use iron_canvas_native::NativeSceneBackend;
 use ironcalc_base::expressions::types::Area;
-
-struct Metrics;
-impl TextMetrics for Metrics {
-    fn measure_text_width(&self, text: &str, _: &str) -> f64 {
-        text.len() as f64 * 8.0
-    }
-}
 
 fn scenes() -> (GridScene, GridScene) {
     let mut model = UserModel::new_empty("fills", "en", "UTC", "en").unwrap();
@@ -32,17 +26,7 @@ fn scenes() -> (GridScene, GridScene) {
             "#00bfff",
         )
         .unwrap();
-    let frame = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &model,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 139, 72),
-            &Metrics,
-        )
-        .unwrap();
+    let frame = prepare(&model, viewport(1, 1, 139, 72), &Metrics::new(8.0));
     let mut actual = SceneBuilder::default();
     for command in frame.scene.passes[0].iter() {
         if let Primitive::RectFill { rect, color } = command

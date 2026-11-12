@@ -1,39 +1,14 @@
-use iron_canvas_core::{
-    CanvasTheme, CellCoord, PixelRect, Point, painter::TextMetrics, scene::Primitive,
+use crate::test_utils::{
+    Metrics, external_link, prepare, prepare_with, try_prepare, try_prepare_with, viewport,
 };
-use iron_canvas_ironcalc::{
-    CellPlacement, PreparedWorksheet, WorksheetCompiler, WorksheetContext, WorksheetViewport,
-};
-use ironcalc_base::UserModel;
+use crate::{CellPlacement, PreparedWorksheet};
+use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect, Point, scene::Primitive};
 use ironcalc_base::expressions::types::Area;
-use ironcalc_base::types as ic;
-struct Metrics;
-impl TextMetrics for Metrics {
-    fn measure_text_width(&self, text: &str, _: &str) -> f64 {
-        text.chars().count() as f64 * 8.0
-    }
-}
+use ironcalc_base::{UserModel, types::Link};
 
-/// Compile a small viewport with the shared metrics/theme the other tests use.
+/// Compile the small viewport used by most cases in this module.
 fn prepared(workbook: &UserModel<'_>) -> PreparedWorksheet {
-    WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
-            &Metrics,
-        )
-        .unwrap()
-}
-
-fn external(target: &str) -> ic::Link {
-    ic::Link::External {
-        target: target.to_string(),
-        tooltip: None,
-    }
+    prepare(workbook, viewport(1, 1, 100, 30), &Metrics::new(8.0))
 }
 
 #[test]
@@ -41,7 +16,7 @@ fn preparation_includes_offscreen_links_and_merges() {
     let mut workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "visible").unwrap();
     workbook
-        .set_cell_link(0, 100, 1, external("https://example.com"), None)
+        .set_cell_link(0, 100, 1, external_link("https://example.com"), None)
         .unwrap();
     workbook
         .merge_cells(&Area {
@@ -93,21 +68,7 @@ fn variable_sizes_and_hidden_cells_shape_the_visible_geometry() {
             height: 2,
         })
         .unwrap();
-    let compiler = WorksheetCompiler::new();
-    let theme = CanvasTheme::light();
-    let viewport = WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 700, 400);
-
-    let direct = compiler
-        .prepare(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &theme,
-            },
-            viewport,
-            &Metrics,
-        )
-        .unwrap();
+    let direct = prepare(&workbook, viewport(1, 1, 700, 400), &Metrics::new(8.0));
     let cells: Vec<_> = direct.data.cells().collect();
     assert!(!cells.is_empty());
     for cell in &cells {
@@ -156,18 +117,7 @@ fn viewport_placements_keep_pane_order_and_full_bounds() {
     workbook.set_frozen_columns_count(0, 2).unwrap();
     workbook.set_rows_hidden(0, 2, 2, true).unwrap();
     workbook.set_columns_hidden(0, 2, 2, true).unwrap();
-    let viewport = WorksheetViewport::aligned(CellCoord { row: 5, col: 5 }, 180, 82);
-    let prepared = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            viewport,
-            &Metrics,
-        )
-        .unwrap();
+    let prepared = prepare(&workbook, viewport(5, 5, 180, 82), &Metrics::new(8.0));
 
     // The last row and column cross the viewport edge. Their placements
     // retain full bounds so callers can position text before clipping.
@@ -202,17 +152,7 @@ fn viewport_placements_keep_pane_order_and_full_bounds() {
 fn empty_viewports_have_no_placements() {
     let workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
     for (width, height) in [(0, 0), (0, 100), (100, 0), (48, 100), (100, 24)] {
-        let prepared = WorksheetCompiler::new()
-            .prepare(
-                WorksheetContext {
-                    workbook: &workbook,
-                    sheet: 0,
-                    theme: &CanvasTheme::light(),
-                },
-                WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, width, height),
-                &Metrics,
-            )
-            .unwrap();
+        let prepared = prepare(&workbook, viewport(1, 1, width, height), &Metrics::new(8.0));
         assert_eq!(prepared.data.cell_count(), 0);
         assert_eq!(prepared.data.cells().next(), None);
     }
@@ -225,17 +165,7 @@ fn compiler_reads_visible_cells_without_changing_workbook_or_view() {
     workbook.set_rows_height(0, 1, 1, 30.0).unwrap();
     workbook.set_columns_width(0, 1, 1, 100.0).unwrap();
     let before = workbook.to_bytes();
-    let frame = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 172, 54),
-            &Metrics,
-        )
-        .unwrap();
+    let frame = prepare(&workbook, viewport(1, 1, 172, 54), &Metrics::new(8.0));
     assert_eq!(frame.extended_style_reads, 1);
     assert_eq!(frame.data.cell_count(), 1);
     assert_eq!(workbook.to_bytes(), before);
@@ -266,17 +196,13 @@ fn explicit_black_font_color_is_preserved_on_dark_theme() {
         .unwrap();
 
     let theme = CanvasTheme::dark();
-    let prepared = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &theme,
-            },
-            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 500, 44),
-            &Metrics,
-        )
-        .unwrap();
+    let prepared = prepare_with(
+        &workbook,
+        0,
+        &theme,
+        viewport(1, 1, 500, 44),
+        &Metrics::new(8.0),
+    );
     let text_colors: Vec<_> = prepared.scene.passes[4]
         .iter()
         .filter_map(|primitive| match primitive {
@@ -293,17 +219,14 @@ fn explicit_black_font_color_is_preserved_on_dark_theme() {
 fn invalid_sheet_is_rejected_even_without_cells() {
     let workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
     assert!(
-        WorksheetCompiler::new()
-            .prepare(
-                WorksheetContext {
-                    workbook: &workbook,
-                    sheet: u32::MAX,
-                    theme: &CanvasTheme::light()
-                },
-                WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 0, 0),
-                &Metrics,
-            )
-            .is_err()
+        try_prepare_with(
+            &workbook,
+            u32::MAX,
+            &CanvasTheme::light(),
+            viewport(1, 1, 0, 0),
+            &Metrics::new(8.0),
+        )
+        .is_err()
     );
 }
 
@@ -323,17 +246,12 @@ fn invalid_coordinates_return_an_error_instead_of_a_scene() {
         },
     ] {
         assert!(
-            WorksheetCompiler::new()
-                .prepare(
-                    WorksheetContext {
-                        workbook: &workbook,
-                        sheet: 0,
-                        theme: &CanvasTheme::light()
-                    },
-                    WorksheetViewport::aligned(coordinate, 172, 54),
-                    &Metrics,
-                )
-                .is_err()
+            try_prepare(
+                &workbook,
+                viewport(coordinate.row, coordinate.col, 172, 54),
+                &Metrics::new(8.0),
+            )
+            .is_err()
         );
     }
 }
@@ -345,17 +263,7 @@ fn explicit_sheet_does_not_change_selection() {
     workbook.set_user_input(0, 1, 1, "first sheet").unwrap();
     workbook.set_user_input(1, 1, 1, "second sheet").unwrap();
     let before = workbook.to_bytes();
-    let result = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
-            &Metrics,
-        )
-        .unwrap();
+    let result = prepare(&workbook, viewport(1, 1, 100, 30), &Metrics::new(8.0));
     assert!(
         result.scene.passes[4]
             .iter()
@@ -371,7 +279,7 @@ fn explicit_sheet_does_not_change_selection() {
 fn prepared_worksheet_reports_static_and_formula_links_with_static_precedence() {
     let mut workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
     workbook
-        .set_cell_link(0, 1, 1, external("https://static.example"), None)
+        .set_cell_link(0, 1, 1, external_link("https://static.example"), None)
         .expect("static link write");
     workbook
         .set_user_input(0, 2, 1, "=HYPERLINK(\"https://formula.example\",\"x\")")
@@ -381,7 +289,7 @@ fn prepared_worksheet_reports_static_and_formula_links_with_static_precedence() 
         .expect("formula write");
     workbook.evaluate();
     workbook
-        .set_cell_link(0, 3, 1, external("https://static-wins.example"), None)
+        .set_cell_link(0, 3, 1, external_link("https://static-wins.example"), None)
         .expect("static link write");
     workbook.evaluate();
 
@@ -395,19 +303,19 @@ fn prepared_worksheet_reports_static_and_formula_links_with_static_precedence() 
 
     let static_link = at(1, 1);
     assert!(!static_link.dynamic);
-    assert_eq!(static_link.link, external("https://static.example"));
+    assert_eq!(static_link.link, external_link("https://static.example"));
 
     let dynamic_link = at(2, 1);
     assert!(dynamic_link.dynamic);
     assert_eq!(
         dynamic_link.link,
-        external("https://formula.example"),
+        external_link("https://formula.example"),
         "a formula link keeps its dynamic flag"
     );
 
     let both = at(3, 1);
     assert!(!both.dynamic, "a worksheet link takes precedence");
-    assert_eq!(both.link, external("https://static-wins.example"));
+    assert_eq!(both.link, external_link("https://static-wins.example"));
 }
 
 /// An internal formula target (`#Sheet1!A5`) keeps its kind — the engine
@@ -428,7 +336,7 @@ fn prepared_worksheet_preserves_internal_formula_link_kind() {
     assert!(link.dynamic);
     assert_eq!(
         link.link,
-        ic::Link::Internal {
+        Link::Internal {
             location: "Sheet1!A5".to_string(),
             tooltip: None,
         }
@@ -458,7 +366,7 @@ fn precedent_edit_moves_the_link_target_and_an_error_drops_it() {
             .map(|link| link.link.clone())
     };
     let dynamic = target_at(&workbook, 3, 1).expect("the formula link is reported");
-    assert_eq!(dynamic, external("https://one.example"));
+    assert_eq!(dynamic, external_link("https://one.example"));
 
     // Move the precedent: the label is unchanged, so only the target moves.
     workbook
@@ -467,7 +375,7 @@ fn precedent_edit_moves_the_link_target_and_an_error_drops_it() {
     workbook.evaluate();
     assert_eq!(
         target_at(&workbook, 3, 1),
-        Some(external("https://two.example"))
+        Some(external_link("https://two.example"))
     );
     assert_eq!(
         workbook
@@ -529,23 +437,13 @@ fn linked_cells_paint_the_link_color_and_an_underline() {
         .unwrap();
     workbook.set_user_input(0, 3, 1, "plain").unwrap();
     workbook
-        .set_cell_link(0, 1, 1, external("https://example.com"), None)
+        .set_cell_link(0, 1, 1, external_link("https://example.com"), None)
         .expect("link write");
     workbook.evaluate();
 
     let theme = CanvasTheme::light();
     let paint = |row: i32| -> (String, usize, usize) {
-        let prepared = WorksheetCompiler::new()
-            .prepare(
-                WorksheetContext {
-                    workbook: &workbook,
-                    sheet: 0,
-                    theme: &theme,
-                },
-                WorksheetViewport::aligned(CellCoord { row, col: 1 }, 172, 44),
-                &Metrics,
-            )
-            .expect("cell preparation");
+        let prepared = prepare(&workbook, viewport(row, 1, 172, 44), &Metrics::new(8.0));
         let mut color = String::new();
         let mut texts = 0;
         let mut underlines = 0;
@@ -586,20 +484,10 @@ fn pixel_offsets_shift_scrolling_slots_but_not_frozen_slots() {
     workbook.set_columns_width(0, 1, 10, 30.0).unwrap();
     workbook.set_frozen_rows_count(0, 1).unwrap();
     workbook.set_frozen_columns_count(0, 1).unwrap();
-    let mut viewport = WorksheetViewport::aligned(CellCoord { row: 3, col: 3 }, 200, 120);
-    viewport.scroll.offset_x = 7;
-    viewport.scroll.offset_y = 5;
-    let prepared = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            viewport,
-            &Metrics,
-        )
-        .unwrap();
+    let mut vp = viewport(3, 3, 200, 120);
+    vp.scroll.offset_x = 7;
+    vp.scroll.offset_y = 5;
+    let prepared = prepare(&workbook, vp, &Metrics::new(8.0));
     let origin = prepared.data.geometry.origin;
     let rect = |row, col| {
         prepared
@@ -660,18 +548,8 @@ fn invalid_scroll_origins_are_rejected_against_live_dimensions() {
     workbook.set_rows_hidden(0, 3, 3, true).unwrap();
     workbook.set_frozen_rows_count(0, 1).unwrap();
     workbook.set_frozen_columns_count(0, 1).unwrap();
-    let compile = |viewport| {
-        WorksheetCompiler::new().prepare(
-            WorksheetContext {
-                workbook: &workbook,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            viewport,
-            &Metrics,
-        )
-    };
-    let aligned = WorksheetViewport::aligned(CellCoord { row: 2, col: 2 }, 200, 100);
+    let compile = |viewport| try_prepare(&workbook, viewport, &Metrics::new(8.0));
+    let aligned = viewport(2, 2, 200, 100);
     assert!(compile(aligned).is_ok());
     // The offset must stay inside the first cell.
     let mut outside = aligned;

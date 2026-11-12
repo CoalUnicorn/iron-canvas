@@ -1,23 +1,13 @@
 //! Exact spill policy checks with deterministic text measurements.
 
-use iron_canvas_core::{
-    CanvasTheme, CellCoord, Line, PixelRect, Side, painter::TextMetrics, scene::Primitive,
-};
-use iron_canvas_ironcalc::{
-    PreparedWorksheet, WorksheetCompiler, WorksheetContext, WorksheetViewport,
-};
+use crate::PreparedWorksheet;
+use crate::test_utils::{Metrics, prepare as compile, viewport as aligned_viewport};
+use iron_canvas_core::{CellCoord, Line, PixelRect, Side, scene::Primitive};
 use ironcalc_base::{
     UserModel,
     expressions::types::Area,
     types::{BorderItem, BorderStyle, Color},
 };
-
-struct Metrics;
-impl TextMetrics for Metrics {
-    fn measure_text_width(&self, text: &str, _: &str) -> f64 {
-        text.chars().count() as f64 * 10.0
-    }
-}
 
 const TEXT: &str = "abcdefghijklmnopqrst";
 
@@ -71,17 +61,11 @@ fn prepare_at(
     width: i32,
     height: i32,
 ) -> PreparedWorksheet {
-    WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: model,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            WorksheetViewport::aligned(CellCoord { row, col: first }, width, height),
-            &Metrics,
-        )
-        .unwrap()
+    compile(
+        model,
+        aligned_viewport(row, first, width, height),
+        &Metrics::default(),
+    )
 }
 
 fn rect(frame: &PreparedWorksheet, row: i32, col: i32) -> PixelRect {
@@ -548,20 +532,10 @@ fn svg_and_pdf_emit_the_spill_clip_selected_with_their_own_metrics() {
     use iron_canvas_export::{PdfSceneBackend, SvgSceneBackend};
     let mut model = model();
     model.set_user_input(0, 1, 1, TEXT).unwrap();
-    let viewport = WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 348, 120);
+    let vp = aligned_viewport(1, 1, 348, 120);
 
     let mut svg = SvgSceneBackend::new();
-    let frame = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &model,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            viewport,
-            svg.metrics(),
-        )
-        .unwrap();
+    let frame = compile(&model, vp, svg.metrics());
     let clip = text_paint(&frame, TEXT)[0].0;
     assert!(clip.width > rect(&frame, 1, 1).width);
     let output = svg.stage_frame(&frame.scene).unwrap();
@@ -574,17 +548,7 @@ fn svg_and_pdf_emit_the_spill_clip_selected_with_their_own_metrics() {
     )));
 
     let mut pdf = PdfSceneBackend::new();
-    let frame = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &model,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            viewport,
-            pdf.metrics(),
-        )
-        .unwrap();
+    let frame = compile(&model, vp, pdf.metrics());
     let clip = text_paint(&frame, TEXT)[0].0;
     assert!(clip.width > rect(&frame, 1, 1).width);
     let output = pdf.stage_frame(&frame.scene).unwrap();

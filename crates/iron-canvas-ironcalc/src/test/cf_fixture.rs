@@ -4,12 +4,11 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::CfDecorationPaint;
+use crate::test_utils::{prepare_with, viewport};
 use iron_canvas_core::scene::{Primitive, RenderBackend};
 use iron_canvas_core::{CanvasTheme, CellCoord};
 use iron_canvas_export::SvgSceneBackend;
-use iron_canvas_ironcalc::{
-    CfDecorationPaint, WorksheetCompiler, WorksheetContext, WorksheetViewport,
-};
 use ironcalc::import::{load_from_xlsx, load_from_xlsx_bytes};
 use ironcalc_base::cf_types::{CfRuleInput, Cfvo, Icon};
 use ironcalc_base::types::Color;
@@ -116,7 +115,7 @@ fn ratings_carry_the_engine_glyph_color_and_counts() {
 #[test]
 fn cf_fixture_renders_through_svg_backend() {
     let workbook = load_from_xlsx_bytes(
-        include_bytes!("fixtures/cf_tests.xlsx"),
+        include_bytes!("../../tests/fixtures/cf_tests.xlsx"),
         "cf_tests",
         "en",
         "UTC",
@@ -126,17 +125,13 @@ fn cf_fixture_renders_through_svg_backend() {
         Model::from_workbook(workbook, "en").expect("fixture model constructs"),
     );
     let mut backend = SvgSceneBackend::new();
-    let prepared = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &model,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 1100, 700),
-            backend.metrics(),
-        )
-        .unwrap();
+    let prepared = prepare_with(
+        &model,
+        0,
+        &CanvasTheme::light(),
+        viewport(1, 1, 1100, 700),
+        backend.metrics(),
+    );
     // Every visible cell uses an individual style read.
     assert!(prepared.extended_style_reads >= prepared.data.cell_count());
     assert!(
@@ -155,17 +150,13 @@ fn cf_fixture_renders_through_svg_backend() {
 fn compiler_suppresses_hidden_values_but_keeps_icon_primitives() {
     let model = load(FIXTURE);
     let backend = SvgSceneBackend::new();
-    let prepared = WorksheetCompiler::new()
-        .prepare(
-            WorksheetContext {
-                workbook: &model,
-                sheet: 0,
-                theme: &CanvasTheme::light(),
-            },
-            WorksheetViewport::aligned(CellCoord { row: 17, col: 2 }, 90, 34),
-            backend.metrics(),
-        )
-        .unwrap();
+    let prepared = prepare_with(
+        &model,
+        0,
+        &CanvasTheme::light(),
+        viewport(17, 2, 90, 34),
+        backend.metrics(),
+    );
     assert_eq!(prepared.extended_style_reads, 1);
     assert!(
         !prepared.scene.passes[4]
@@ -213,17 +204,13 @@ fn a_compiled_gradient_bar_uses_the_resolved_shade() {
 
     let backend = SvgSceneBackend::new();
     for coordinate in [CellCoord { row: 2, col: 8 }, CellCoord { row: 1, col: 26 }] {
-        let prepared = WorksheetCompiler::new()
-            .prepare(
-                WorksheetContext {
-                    workbook: &model,
-                    sheet: 0,
-                    theme: &CanvasTheme::light(),
-                },
-                WorksheetViewport::aligned(coordinate, 240, 80),
-                backend.metrics(),
-            )
-            .expect("cell preparation");
+        let prepared = prepare_with(
+            &model,
+            0,
+            &CanvasTheme::light(),
+            viewport(coordinate.row, coordinate.col, 240, 80),
+            backend.metrics(),
+        );
         let bounds = prepared
             .data
             .cells()
@@ -263,17 +250,13 @@ fn cf_fixture_shared_scene_reaches_native_raster_at_two_scales() {
     let workbook = load(FIXTURE);
     let svg = SvgSceneBackend::new();
     for sheet in [0, 1] {
-        let prepared = WorksheetCompiler::new()
-            .prepare(
-                WorksheetContext {
-                    workbook: &workbook,
-                    sheet,
-                    theme: &CanvasTheme::light(),
-                },
-                WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 1100, 700),
-                svg.metrics(),
-            )
-            .unwrap();
+        let prepared = prepare_with(
+            &workbook,
+            sheet,
+            &CanvasTheme::light(),
+            viewport(1, 1, 1100, 700),
+            svg.metrics(),
+        );
         for scale in [1.0, 1.25] {
             let mut backend = NativeSceneBackend::new(scale).unwrap();
             let staged = backend.stage_frame(&prepared.scene).unwrap();

@@ -1,14 +1,8 @@
 //! Check one-frame cell reads and their spreadsheet meaning.
 //! Records last for one preparation only.
 use super::*;
+use crate::test_utils::Metrics;
 use ironcalc_base::expressions::types::Area;
-
-struct Metrics;
-impl TextMetrics for Metrics {
-    fn measure_text_width(&self, text: &str, _: &str) -> f64 {
-        text.len() as f64
-    }
-}
 
 #[test]
 fn cell_reads_distinguish_empty_display_text_from_empty_storage() {
@@ -37,13 +31,14 @@ fn cell_reads_distinguish_empty_display_text_from_empty_storage() {
             .unwrap();
     }
     let theme = CanvasTheme::light();
+    let metrics = Metrics::new(1.0);
     let mut attempt = Attempt::new(
         WorksheetContext {
             workbook: &model,
             sheet: 0,
             theme: &theme,
         },
-        &Metrics,
+        &metrics,
     )
     .unwrap();
     for column in 1..=9 {
@@ -81,6 +76,7 @@ fn cell_reads_distinguish_empty_display_text_from_empty_storage() {
 fn cell_reads_reject_invalid_coordinates_and_absent_sheets() {
     let model = UserModel::new_empty("errors", "en", "UTC", "en").unwrap();
     let theme = CanvasTheme::light();
+    let metrics = Metrics::new(1.0);
     assert!(
         Attempt::new(
             WorksheetContext {
@@ -88,7 +84,7 @@ fn cell_reads_reject_invalid_coordinates_and_absent_sheets() {
                 sheet: u32::MAX,
                 theme: &theme
             },
-            &Metrics
+            &metrics
         )
         .is_err()
     );
@@ -98,7 +94,7 @@ fn cell_reads_reject_invalid_coordinates_and_absent_sheets() {
             sheet: 0,
             theme: &theme,
         },
-        &Metrics,
+        &metrics,
     )
     .unwrap();
     for coordinate in [
@@ -129,13 +125,14 @@ fn cell_reads_keep_neighbour_borders_at_sheet_edges() {
     model.set_selected_cell(1, 1).unwrap();
     model.on_paste_styles(&[vec![style]]).unwrap();
     let theme = CanvasTheme::light();
+    let metrics = Metrics::new(1.0);
     let mut attempt = Attempt::new(
         WorksheetContext {
             workbook: &model,
             sheet: 0,
             theme: &theme,
         },
-        &Metrics,
+        &metrics,
     )
     .unwrap();
     for coordinate in [
