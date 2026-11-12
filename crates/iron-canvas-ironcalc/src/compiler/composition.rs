@@ -701,7 +701,7 @@ impl Dimensions<'_, '_> {
             width: self.sum(Axis::Column, merge.column, merge.column + merge.width)?,
             height: self.sum(Axis::Row, merge.row, merge.row + merge.height)?,
         };
-        if !valid_rect(rect) {
+        if !rect.is_valid() {
             return Err("merge rectangle overflow".into());
         }
         Ok(rect)

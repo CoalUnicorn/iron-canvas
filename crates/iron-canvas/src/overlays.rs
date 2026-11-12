@@ -1,7 +1,7 @@
 //! Spreadsheet overlay composition from owned, already prepared content.
 
 use crate::interaction::{LAST_COLUMN, LAST_ROW, autofill_handle_rect, logical_range};
-use crate::selection::{SelectionKind, SelectionSnapshot, union_ranges};
+use crate::selection::{SelectionKind, SelectionSnapshot};
 use iron_canvas_core::{
     CanvasTheme, PixelRect, Point, Side,
     geometry::{
@@ -83,7 +83,7 @@ pub(crate) fn compose(
     let mut fills = SceneBuilder::default();
     let mut strokes = SceneBuilder::default();
     // Disjoint coverage prevents repeated transparent fills in overlaps.
-    for range in union_ranges(areas.iter().map(|area| area.range())) {
+    for range in GridRange::union_all(areas.iter().map(|area| area.range())) {
         for fragment in geometry.fragments(range) {
             fills.rect_fill(fragment.rect, &theme.selection_fill);
         }

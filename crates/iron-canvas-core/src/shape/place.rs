@@ -76,28 +76,28 @@ impl Placement {
             PathCmd::Close => PathCmd::Close,
         }
     }
-}
 
-/// Emit a closed polygon from unit-space vertices into `out`.
-///
-/// Returns the command count, or `None` when `out` is too small. Emits
-/// `Move` + `Line` per remaining vertex + `Close`, so `vertices.len() + 1`
-/// slots are needed. `None` (never a truncated path) when the buffer is too
-/// small.
-pub fn emit_poly(vertices: &[(f64, f64)], place: &Placement, out: &mut [PathCmd]) -> Option<usize> {
-    if vertices.is_empty() {
-        return None;
+    /// Emit a closed polygon from unit-space vertices into `out`.
+    ///
+    /// Returns the command count, or `None` when `out` is too small. Emits
+    /// `Move` + `Line` per remaining vertex + `Close`, so `vertices.len() + 1`
+    /// slots are needed. `None` (never a truncated path) when the buffer is
+    /// too small.
+    pub fn emit_poly(&self, vertices: &[(f64, f64)], out: &mut [PathCmd]) -> Option<usize> {
+        if vertices.is_empty() {
+            return None;
+        }
+        let needed = vertices.len() + 1;
+        if out.len() < needed {
+            return None;
+        }
+        out[0] = PathCmd::Move(self.point(PointF::new(vertices[0].0, vertices[0].1)));
+        for (slot, (x, y)) in out[1..vertices.len()].iter_mut().zip(&vertices[1..]) {
+            *slot = PathCmd::Line(self.point(PointF::new(*x, *y)));
+        }
+        out[vertices.len()] = PathCmd::Close;
+        Some(needed)
     }
-    let needed = vertices.len() + 1;
-    if out.len() < needed {
-        return None;
-    }
-    out[0] = PathCmd::Move(place.point(PointF::new(vertices[0].0, vertices[0].1)));
-    for (slot, (x, y)) in out[1..vertices.len()].iter_mut().zip(&vertices[1..]) {
-        *slot = PathCmd::Line(place.point(PointF::new(*x, *y)));
-    }
-    out[vertices.len()] = PathCmd::Close;
-    Some(needed)
 }
 
 /// Unit-space vertices of a five-pointed star inscribed in the unit box, with
@@ -172,7 +172,7 @@ mod tests {
         // wide, centred, fully inside the box.
         let place = Placement::fit(5.0, 7.0, 30.0, 10.0, 0.0).unwrap();
         let mut out = [PathCmd::Close; 5];
-        assert_eq!(emit_poly(&square(), &place, &mut out), Some(5));
+        assert_eq!(place.emit_poly(&square(), &mut out), Some(5));
         for cmd in &out {
             let p = match cmd {
                 PathCmd::Move(p) | PathCmd::Line(p) => *p,
@@ -223,9 +223,9 @@ mod tests {
     fn emit_poly_refuses_a_small_buffer_instead_of_truncating() {
         let place = Placement::fit(0.0, 0.0, 10.0, 10.0, 0.0).unwrap();
         let mut small = [PathCmd::Close; 4]; // needs 5
-        assert_eq!(emit_poly(&square(), &place, &mut small), None);
+        assert_eq!(place.emit_poly(&square(), &mut small), None);
         let mut exact = [PathCmd::Close; 5];
-        assert_eq!(emit_poly(&square(), &place, &mut exact), Some(5));
+        assert_eq!(place.emit_poly(&square(), &mut exact), Some(5));
         assert!(matches!(exact[0], PathCmd::Move(_)));
         assert!(matches!(exact[4], PathCmd::Close));
     }

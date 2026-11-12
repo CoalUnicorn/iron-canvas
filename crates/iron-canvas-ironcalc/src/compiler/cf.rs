@@ -14,7 +14,7 @@ use ironcalc_base::{
 };
 
 use super::glyphs::{self as cf, GlyphDef, GlyphPart};
-use iron_canvas_core::shape::place::{Placement, emit_poly, star_vertices};
+use iron_canvas_core::shape::place::{Placement, star_vertices};
 
 /// Resolved icon decoration with the engine-selected glyph and an owned color.
 #[derive(Debug, Clone, PartialEq)]
@@ -502,7 +502,7 @@ fn paint_def(
     for part in def.parts {
         match part {
             GlyphPart::Poly(vertices) => {
-                let Some(n) = emit_poly(vertices, &place, &mut buf) else {
+                let Some(n) = place.emit_poly(vertices, &mut buf) else {
                     debug_assert!(false, "a glyph part exceeds MAX_PART_CMDS");
                     continue;
                 };
@@ -531,7 +531,7 @@ fn paint_def(
             }
             GlyphPart::Star { inner } => {
                 let vertices = star_vertices(*inner);
-                let Some(n) = emit_poly(&vertices, &place, &mut buf) else {
+                let Some(n) = place.emit_poly(&vertices, &mut buf) else {
                     debug_assert!(false, "the star exceeds MAX_PART_CMDS");
                     continue;
                 };

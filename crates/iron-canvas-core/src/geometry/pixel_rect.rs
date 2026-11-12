@@ -26,6 +26,25 @@ impl PixelRect {
         self.top_left.y + self.height
     }
 
+    /// True when `point` is inside this half-open rectangle.
+    ///
+    /// The right and bottom edges are outside. This matches
+    /// [`intersection`](Self::intersection), which rejects edge-only contact.
+    pub fn contains(self, point: Point) -> bool {
+        point.x >= self.left()
+            && point.x < self.right()
+            && point.y >= self.top()
+            && point.y < self.bottom()
+    }
+
+    /// True when both extents are nonnegative and both far edges fit in `i32`.
+    pub fn is_valid(self) -> bool {
+        self.width >= 0
+            && self.height >= 0
+            && self.left().checked_add(self.width).is_some()
+            && self.top().checked_add(self.height).is_some()
+    }
+
     /// Return the positive-area overlap between two pixel rectangles.
     pub fn intersection(self, other: Self) -> Option<Self> {
         let left = self.left().max(other.left());
@@ -131,6 +150,27 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn contains_uses_half_open_edges() {
+        let r = rect(10, 20, 5, 7);
+        assert!(r.contains(Point { x: 10, y: 20 }));
+        assert!(r.contains(Point { x: 14, y: 26 }));
+        assert!(!r.contains(Point { x: 15, y: 26 }));
+        assert!(!r.contains(Point { x: 14, y: 27 }));
+        assert!(!r.contains(Point { x: 9, y: 20 }));
+        assert!(!r.contains(Point { x: 10, y: 19 }));
+    }
+
+    #[test]
+    fn is_valid_rejects_negative_extent_and_overflow() {
+        assert!(rect(0, 0, 5, 5).is_valid());
+        assert!(rect(0, 0, 0, 0).is_valid());
+        assert!(!rect(0, 0, -1, 5).is_valid());
+        assert!(!rect(0, 0, 5, -1).is_valid());
+        assert!(!rect(i32::MAX, 0, 1, 1).is_valid());
+        assert!(!rect(0, i32::MAX, 1, 1).is_valid());
     }
 
     #[test]

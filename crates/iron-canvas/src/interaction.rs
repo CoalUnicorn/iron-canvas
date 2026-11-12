@@ -3,7 +3,7 @@ use crate::{CanvasSession, RenderBackend};
 use iron_canvas_core::{
     CellCoord, PixelRect, Point, Side,
     geometry::constants::REF_HANDLE_HIT_PAD_PX,
-    scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment, contains},
+    scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment},
 };
 use iron_canvas_ironcalc::{
     WorksheetQueryData, WorksheetViewport,
@@ -139,7 +139,7 @@ impl<B: RenderBackend> CanvasSession<B> {
         let fragment = geometry
             .fragments(range)
             .into_iter()
-            .find(|f| contains(f.rect, point))?;
+            .find(|f| f.rect.contains(point))?;
         Some(DisplayCell {
             physical,
             anchor: range.first,

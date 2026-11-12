@@ -177,12 +177,6 @@ impl WorksheetCompiler {
     }
 }
 
-fn valid_rect(rect: PixelRect) -> bool {
-    rect.width >= 0
-        && rect.height >= 0
-        && rect.left().checked_add(rect.width).is_some()
-        && rect.top().checked_add(rect.height).is_some()
-}
 fn new_passes() -> [SceneBuilder; 5] {
     std::array::from_fn(|_| SceneBuilder::default())
 }
@@ -326,7 +320,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
         spill_clip: Option<PixelRect>,
         hide_left_grid: bool,
     ) -> Result<(), WorksheetCompileError> {
-        if !valid_rect(placement.bounds) {
+        if !placement.bounds.is_valid() {
             return Err(self.error(
                 placement.coordinate,
                 CellReadOperation::Request,

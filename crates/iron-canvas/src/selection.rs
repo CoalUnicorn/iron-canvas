@@ -303,7 +303,7 @@ pub fn propose_selection(
         SelectionOperation::Subtract => {
             let mut pieces = Vec::new();
             for area in &areas {
-                let mut ranges = subtract_range(area.range(), target.range);
+                let mut ranges = area.range().subtract(target.range);
                 // Keep the old identity with the piece nearest its moving focus.
                 // Additional pieces receive fresh identities in deterministic order.
                 ranges.sort_by_key(|range| nearest_key(*range, area.target.focus));
@@ -417,59 +417,6 @@ fn nearest_key(range: GridRange, cell: CellCoord) -> (i64, i32, i32) {
     )
 }
 
-/// Split around an intersection into at most four disjoint rectangles.
-pub(crate) fn subtract_range(source: GridRange, remove: GridRange) -> Vec<GridRange> {
-    let source = source.normalized();
-    let remove = remove.normalized();
-    let top = source.first.row.max(remove.first.row);
-    let bottom = source.last.row.min(remove.last.row);
-    let left = source.first.col.max(remove.first.col);
-    let right = source.last.col.min(remove.last.col);
-    if top > bottom || left > right {
-        return vec![source];
-    }
-    let mut parts = Vec::with_capacity(4);
-    let mut push = |r1, c1, r2, c2| {
-        parts.push(GridRange {
-            first: CellCoord { row: r1, col: c1 },
-            last: CellCoord { row: r2, col: c2 },
-        })
-    };
-    if source.first.row < top {
-        push(source.first.row, source.first.col, top - 1, source.last.col);
-    }
-    if bottom < source.last.row {
-        push(
-            bottom + 1,
-            source.first.col,
-            source.last.row,
-            source.last.col,
-        );
-    }
-    if source.first.col < left {
-        push(top, source.first.col, bottom, left - 1);
-    }
-    if right < source.last.col {
-        push(top, right + 1, bottom, source.last.col);
-    }
-    parts
-}
-
-pub(crate) fn union_ranges(ranges: impl IntoIterator<Item = GridRange>) -> Vec<GridRange> {
-    let mut result = Vec::new();
-    for range in ranges {
-        let mut pending = vec![range.normalized()];
-        for covered in &result {
-            pending = pending
-                .into_iter()
-                .flat_map(|part| subtract_range(part, *covered))
-                .collect();
-        }
-        result.extend(pending);
-    }
-    result
-}
-
 pub(crate) fn bounded_union(
     ranges: impl IntoIterator<Item = GridRange>,
 ) -> Result<Vec<GridRange>, SelectionError> {
@@ -486,7 +433,7 @@ fn union_impl(
         for covered in &result {
             let mut next = Vec::new();
             for candidate in pending {
-                next.extend(subtract_range(candidate, *covered));
+                next.extend(candidate.subtract(*covered));
                 if next.len() > limit {
                     return Err(SelectionError::PieceLimit);
                 }

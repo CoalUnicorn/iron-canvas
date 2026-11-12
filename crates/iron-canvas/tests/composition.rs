@@ -64,7 +64,7 @@ fn selection_fill_count(scene: &GridScene, theme: &CanvasTheme, point: Point) ->
                 primitive,
                 Primitive::RectFill { rect, color }
                     if color.as_ref() == theme.selection_fill.as_ref()
-                        && iron_canvas_core::scene_geometry::contains(*rect, point)
+                        && rect.contains(point)
             )
         })
         .count()
@@ -216,7 +216,7 @@ fn snapshots_union_fills_and_headers_without_multi_area_handles() {
         },
     ] {
         let count = scene.passes.iter().flat_map(|pass| pass.iter()).filter(|primitive| {
-            matches!(primitive,Primitive::RectFill { rect,color } if color.as_ref() == request.theme.selection_fill && iron_canvas_core::scene_geometry::contains(*rect,point))
+            matches!(primitive,Primitive::RectFill { rect,color } if color.as_ref() == request.theme.selection_fill && rect.contains(point))
         }).count();
         assert_eq!(count, 1, "overlap at {point:?}");
     }
