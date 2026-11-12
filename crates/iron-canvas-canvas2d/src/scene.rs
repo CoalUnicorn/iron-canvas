@@ -1,9 +1,13 @@
 //! Complete scene drawing and publication to a fixed-size browser canvas.
+//!
+//! The backend keeps the grid layer of the last staged frame. An overlay-only
+//! update redraws the overlay layer and composites it over those retained
+//! grid pixels, so grid commands and grid rasterization do not repeat.
 use crate::CanvasPainter;
 use iron_canvas_core::{
     CanvasMetrics, PixelRect, Point,
     painter::{Painter, TextMetrics},
-    scene::{GridScene, RenderBackend},
+    scene::{FrameChange, FrameScene, GridScene, RenderBackend},
 };
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, js_sys};
@@ -13,7 +17,16 @@ pub struct Canvas2dSceneBackend {
     context: CanvasRenderingContext2d,
     metrics_painter: CanvasPainter,
     metrics: CanvasMetrics,
+    /// Retained grid layer of the last committed frame.
+    grid: Option<HtmlCanvasElement>,
 }
+
+/// Staged pixels for one frame. `grid` carries a replacement grid layer.
+pub struct Canvas2dStagedFrame {
+    composite: HtmlCanvasElement,
+    grid: Option<HtmlCanvasElement>,
+}
+
 impl Canvas2dSceneBackend {
     /// Initialize an empty target. Dimensions stay fixed for this session.
     /// Construct a new backend to change them; construction clears the target.
@@ -37,19 +50,15 @@ impl Canvas2dSceneBackend {
             context,
             metrics_painter: CanvasPainter::new(metrics_context),
             metrics,
+            grid: None,
         })
     }
     pub fn canvas(&self) -> &HtmlCanvasElement {
         &self.canvas
     }
-}
-impl RenderBackend for Canvas2dSceneBackend {
-    type StagedFrame = HtmlCanvasElement;
-    type Error = JsValue;
-    fn metrics(&self) -> &dyn TextMetrics {
-        &self.metrics_painter
-    }
-    fn stage_frame(&mut self, scene: &GridScene) -> Result<HtmlCanvasElement, JsValue> {
+
+    /// Draw a complete scene into a detached canvas of the target size.
+    fn draw_scene(&self, scene: &GridScene) -> Result<HtmlCanvasElement, JsValue> {
         let (width, height) = self.metrics.size().to_logical_extent();
         if scene.clip
             != (PixelRect {
@@ -76,13 +85,89 @@ impl RenderBackend for Canvas2dSceneBackend {
         scene.paint(&painter);
         Ok(canvas)
     }
-    fn commit_frame(&mut self, staged: HtmlCanvasElement) -> Result<(), JsValue> {
+}
+
+impl RenderBackend for Canvas2dSceneBackend {
+    type StagedFrame = Canvas2dStagedFrame;
+    type Error = JsValue;
+
+    fn metrics(&self) -> &dyn TextMetrics {
+        &self.metrics_painter
+    }
+
+    /// Treat a complete scene as a new grid layer with no overlay paint.
+    fn stage_frame(&mut self, scene: &GridScene) -> Result<Canvas2dStagedFrame, JsValue> {
+        let overlay = scene.empty_like();
+        self.stage_layers(
+            &FrameScene {
+                grid: scene,
+                overlay: &overlay,
+            },
+            FrameChange::Full,
+        )
+    }
+
+    fn stage_layers(
+        &mut self,
+        frame: &FrameScene<'_>,
+        change: FrameChange,
+    ) -> Result<Canvas2dStagedFrame, JsValue> {
+        // Draw the grid when its inputs changed, or when no grid image is
+        // retained yet. Only a retained grid makes an overlay-only update valid.
+        let draw_grid = change == FrameChange::Full || self.grid.is_none();
+        let staged_grid = if draw_grid {
+            Some(self.draw_scene(frame.grid)?)
+        } else {
+            None
+        };
+        let grid = staged_grid
+            .as_ref()
+            .or(self.grid.as_ref())
+            .expect("a grid image is staged or retained");
+        let overlay = if frame.overlay.passes.is_empty() {
+            None
+        } else {
+            Some(self.draw_scene(frame.overlay)?)
+        };
+        // A frame without overlay paint needs no copy. Otherwise one composite
+        // keeps the single visible publication below.
+        let composite = match &overlay {
+            Some(overlay) => composite(grid, overlay, self.metrics)?,
+            None => grid.clone(),
+        };
+        Ok(Canvas2dStagedFrame {
+            composite,
+            grid: staged_grid,
+        })
+    }
+
+    fn commit_frame(&mut self, staged: Canvas2dStagedFrame) -> Result<(), JsValue> {
         // No resize occurs here. A failed copy leaves the previous pixels intact.
         self.context.set_global_composite_operation("copy")?;
         self.context
-            .draw_image_with_html_canvas_element(&staged, 0.0, 0.0)?;
+            .draw_image_with_html_canvas_element(&staged.composite, 0.0, 0.0)?;
+        if let Some(grid) = staged.grid {
+            self.grid = Some(grid);
+        }
         Ok(())
     }
+}
+
+/// Draw the overlay layer over the retained grid layer into one image.
+fn composite(
+    grid: &HtmlCanvasElement,
+    overlay: &HtmlCanvasElement,
+    metrics: CanvasMetrics,
+) -> Result<HtmlCanvasElement, JsValue> {
+    let canvas = detached(grid)?;
+    let (width, height) = metrics.backing_size();
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let context = drawing_context(&canvas)?;
+    context.set_global_composite_operation("source-over")?;
+    context.draw_image_with_html_canvas_element(grid, 0.0, 0.0)?;
+    context.draw_image_with_html_canvas_element(overlay, 0.0, 0.0)?;
+    Ok(canvas)
 }
 
 /// Set the canvas size and create its painter.

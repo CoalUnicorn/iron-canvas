@@ -23,7 +23,7 @@ pub use text_layout::{
     TextLayoutOptions, TextLine, TextLineMetrics, TextVerticalAlign, layout_text_into,
     layout_text_lines_into,
 };
-pub use theme::{CanvasTheme, ThemeVariables};
+pub use theme::{CanvasTheme, GridThemeKey, OverlayThemeKey, ThemeVariables};
 
 pub use scene_geometry::CellCoord;
 pub use scroll::{

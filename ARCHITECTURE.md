@@ -147,11 +147,12 @@ reports generation 1. An aligned attach stays at 0.
 - `painter::{Painter, TextMetrics}`, plus `StrokeStyle`, `TextAlign`,
   `TextBaseline`, `LineCap`, `LineJoin`. Backends implement both traits; nothing
   above them draws.
-- `scene::{GridScene, SceneBuilder, Primitive, RenderBackend}`. A `GridScene`
-  is a clip plus ordered passes of `Primitive` values (fills, gradients, paths,
-  circles, lines, text, explicit clips). `SceneBuilder` owns the command buffer
-  and stores shared immutable color and font strings; `GridScene::paint`
-  executes the scene.
+- `scene::{GridScene, SceneBuilder, Primitive, RenderBackend, FrameScene,
+  FrameChange}`. A `GridScene` is a clip plus ordered passes of `Primitive`
+  values (fills, gradients, paths, circles, lines, text, explicit clips).
+  `FrameScene` holds the grid layer and the overlay layer of one frame.
+  `SceneBuilder` owns the command buffer and stores shared immutable color and
+  font strings; `GridScene::paint` executes the scene.
 - `shape::place` — generic placement and polygon emission used by the CF
   compiler (arrows, stars, glyph geometry).
 - `text_layout` — generic wrapping and placement: `layout_text_into`,
@@ -176,12 +177,17 @@ type StagedFrame;
 type Error;
 fn metrics(&self) -> &dyn TextMetrics;
 fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error>;
+fn stage_layers(&mut self, frame: &FrameScene<'_>, change: FrameChange)
+    -> Result<Self::StagedFrame, Self::Error>;
 fn commit_frame(&mut self, staged: Self::StagedFrame) -> Result<(), Self::Error>;
 ```
 
-`stage_frame` draws a complete scene into separate output.
-`commit_frame` publishes that output; a failed stage or commit must leave the
-previous frame intact.
+`stage_frame` draws a complete scene into separate output. The session stages
+each frame as a grid layer plus an overlay layer through `stage_layers`.
+`FrameChange::OverlayOnly` tells a backend to keep its retained grid pixels and
+draw only the overlay layer. The default implementation redraws the combined
+scene. `commit_frame` publishes that output; a failed stage or commit must
+leave the previous frame intact.
 
 ## IronCalc compiler
 
@@ -249,27 +255,31 @@ without allocating a placement list. `cell_count()` counts visible placements.
 
 1. **Request** carries sheet, `RevisionToken { workbook_id, revision }`,
    viewport, `CanvasTheme`, and `OverlayState`. `workbook_id` changes on
-   workbook replacement even if the revision restarts at zero. The token
-   identifies the source context of the published frame. It does not control
-   preparation or drawing. A host can compare it with the live model before an
-   action.
-2. **Prepare** — `WorksheetCompiler::prepare` reads the current model and
-   returns the candidate worksheet. Every accepted request repeats this work,
-   even when the source token stays equal.
-3. **Compose overlays** onto the candidate (`OverlayState`).
-4. **Capture identity** — read the stable sheet ID from the live workbook
+   workbook replacement even if the revision restarts at zero. The token is
+   part of the grid key. A change to either field prepares the worksheet again.
+   Keep the token unchanged for a change that affects only overlay paint.
+2. **Grid key** — sheet, token, viewport, and `CanvasTheme::grid_key()`. A
+   matching key reuses the retained grid layer. Otherwise
+   `WorksheetCompiler::prepare` reads the current model and returns the
+   candidate worksheet.
+3. **Overlay key** — `OverlayState` and `CanvasTheme::overlay_key()`. A matching
+   overlay key with a matching grid key stages nothing.
+4. **Compose overlay** — `OverlayState::compose` builds a transparent scene
+   over the grid clip. It never repeats grid commands.
+5. **Capture identity** — read the stable sheet ID from the live workbook
    before staging. A later sheet reorder cannot redirect queries for this frame.
-5. **Stage** — `stage_frame` draws the complete scene into separate output.
-   Drop the scene commands after this step.
-6. **Commit** — `commit_frame` publishes the staged output. Only then does the
+6. **Stage** — `stage_layers` draws the changed layers. An overlay-only change
+   keeps the backend's retained grid pixels.
+7. **Commit** — `commit_frame` publishes the staged output. Only then does the
    session publish the candidate query data and advance the frame sequence.
-7. `RenderOutcome { sequence, sheet, revision, cell_count,
-   extended_style_reads }` reports the frame.
+8. `RenderOutcome { sequence, sheet, revision, cell_count,
+   extended_style_reads, grid_reused }` reports the frame.
 
 The session keeps the backend, the last successfully published
-`CommittedFrame`, and the next sequence. It keeps no previous scene, prepared
-worksheet, or dimension value. `committed_frame`, `backend`, and `backend_mut`
-expose the published state and backend.
+`CommittedFrame`, the next sequence, and the retained grid scene with its query
+data. `committed_frame`, `backend`, and `backend_mut` expose the published
+state and backend. `invalidate_grid` drops the retained grid layer after a font
+or display-scale change. The committed frame and its queries stay available.
 
 `RenderError` is `#[non_exhaustive]`. It reports preparation, backend, sequence,
 and `InvalidOverlay` failures. A failed preparation, stage, or commit leaves the
@@ -339,11 +349,11 @@ the active cell, and the mode. `propose_selection` applies replace, add, extend,
 subtract, activate, and mode operations. The algebra enforces area, piece, ID,
 and revision limits. The session re-exports it.
 
-Selection fill and outline are edge-aware per fragment. Active-cell
-restoration replays prepared content under fragment clips (no engine reads), so
-CF and merged content reappear under the selection. Header highlights follow the
-selection kind and stay in their strips. An empty `OverlayState` gives a
-content-only export.
+Selection fill and outline are edge-aware per fragment. The fill omits the
+active cell's logical range, including a merged block, so the grid layer
+supplies that content. Header highlights follow the selection kind and stay in
+their strips. Overlay commands use the grid clip and never repeat grid
+commands. An empty `OverlayState` gives a content-only export.
 
 ## Backends
 
@@ -352,18 +362,22 @@ content-only export.
 `Canvas2dSceneBackend` creates a separate staging canvas for each render
 attempt. `CanvasPainter` draws primitives and measures text with the current
 canvas context. `theme_from_element` reads the CSS-var palette into a
-`CanvasTheme`. Size and scale stay fixed per instance.
-`stage_frame` clears the staging canvas and draws the complete scene with
-`source-over`. `commit_frame` restores the target's `copy` composite mode before
-publication. Transparent staged pixels replace the old pixels.
+`CanvasTheme`. Size and scale stay fixed per instance. The backend keeps the
+grid canvas of the last committed frame. An overlay-only update draws the
+overlay canvas and composites it over the grid canvas, so grid commands and
+grid rasterization do not repeat. `commit_frame` restores the target's `copy`
+composite mode and copies the one composite image. Transparent staged pixels
+replace the old pixels.
 
 ### Native (`iron-canvas-native`)
 
 `NativeSceneBackend` rasterizes with Cairo/Pango into staged image surfaces;
 the host owns the window and presentation. Native builds need Cairo and Pango
 headers plus `pkg-config` (for example `libcairo2-dev`, `libpango1.0-dev`).
-The crate is empty on `wasm32`. Each render rasterizes the complete scene into
-a staged image surface. Text measurement uses the current Pango context.
+The crate is empty on `wasm32`. Each render rasterizes the changed layers and
+composites the overlay surface over the retained grid surface into one image.
+An overlay-only update does not rasterize grid commands. Text measurement uses
+the current Pango context.
 
 ### SVG and PDF (`iron-canvas-export`)
 

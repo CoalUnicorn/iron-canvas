@@ -183,7 +183,7 @@ fn frames_keep_offscreen_merge_anchors_and_linked_spill_sources() {
 
 #[test]
 fn failed_metadata_publication_preserves_committed_data() {
-    let (mut model, request) = metadata_fixture();
+    let (mut model, mut request) = metadata_fixture();
     let mut session = CanvasSession::new(RecordingBackend::new(Backend::new(6.0)));
     session.render(&model, &request).unwrap();
     let original = session.committed_frame().unwrap().clone();
@@ -199,6 +199,7 @@ fn failed_metadata_publication_preserves_committed_data() {
             None,
         )
         .unwrap();
+    request.revision.revision += 1;
     session.backend().inner().fail_commit.set(true);
     assert!(session.render(&model, &request).is_err());
     assert_eq!(session.committed_frame(), Some(&original));
@@ -231,8 +232,8 @@ fn metadata_stays_correct_after_scroll_resize_and_theme_changes() {
 }
 
 #[test]
-fn formula_links_and_merges_update_without_a_revision_change() {
-    let (mut model, request) = metadata_fixture();
+fn formula_links_and_merges_update_after_revision_changes() {
+    let (mut model, mut request) = metadata_fixture();
     model
         .set_user_input(0, 100, 2, "https://first.example")
         .unwrap();
@@ -254,6 +255,7 @@ fn formula_links_and_merges_update_without_a_revision_change() {
                 })
                 .unwrap();
         }
+        request.revision.revision += 1;
         session.render(&model, &request).unwrap();
         let current = &session.committed_frame().unwrap().worksheet;
         let link = current
@@ -276,29 +278,29 @@ fn formula_links_and_merges_update_without_a_revision_change() {
 }
 
 #[test]
-fn each_frame_measures_text_again() {
+fn an_unchanged_frame_reuses_its_prepared_grid() {
     let (model, request) = fixture();
     let mut session = CanvasSession::new(RecordingBackend::new(Backend::new(6.0)));
     session.render(&model, &request).unwrap();
     let first_calls = session.backend().inner().measurements.get();
     let scene = session.backend().scene().clone();
     let outcome = session.render(&model, &request).unwrap();
-    assert!(outcome.extended_style_reads > 0);
+    assert!(outcome.grid_reused);
+    assert_eq!(outcome.extended_style_reads, 0);
     assert!(first_calls > 1);
-    assert_eq!(
-        session.backend().inner().measurements.get() - first_calls,
-        first_calls
-    );
+    // Reuse measures no text and stages no drawing.
+    assert_eq!(session.backend().inner().measurements.get(), first_calls);
     assert_eq!(*session.backend().scene(), scene);
 }
 
 #[test]
-fn changed_metrics_rebuild_text_without_invalidation() {
+fn invalidate_grid_rebuilds_text_after_a_metrics_change() {
     let (model, request) = fixture();
     let mut session = CanvasSession::new(RecordingBackend::new(Backend::new(3.0)));
     session.render(&model, &request).unwrap();
     let narrow = session.backend().scene().clone();
     session.backend().inner().width.set(14.0);
+    session.invalidate_grid();
     session.render(&model, &request).unwrap();
     assert_ne!(*session.backend().scene(), narrow);
     assert_new_session(&session, &model, &request);
@@ -312,6 +314,7 @@ fn failed_frame_does_not_publish_changed_metrics() {
     let committed = session.committed_frame().unwrap().clone();
     let previous_scene = session.backend().scene().clone();
     session.backend().inner().width.set(14.0);
+    session.invalidate_grid();
     session.backend().inner().fail_commit.set(true);
     assert!(session.render(&model, &request).is_err());
     assert_eq!(session.committed_frame(), Some(&committed));

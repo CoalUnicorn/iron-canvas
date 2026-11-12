@@ -1,18 +1,27 @@
 //! Cairo/Pango rendering of resolved grid scenes. The host owns presentation.
 #![cfg(not(target_arch = "wasm32"))]
 mod painter;
-use cairo::{Format, ImageSurface};
+use cairo::{Context, Format, ImageSurface, Operator};
 use iron_canvas_core::{
     painter::TextMetrics,
-    scene::{GridScene, RenderBackend},
+    scene::{FrameChange, FrameScene, GridScene, RenderBackend},
 };
 pub use painter::NativePainter;
 
 pub struct NativeSceneBackend {
     metrics: NativePainter,
     scale: f64,
+    /// Retained grid layer of the last committed frame.
+    grid: Option<ImageSurface>,
     committed: Option<ImageSurface>,
 }
+
+/// Staged pixels for one frame. `grid` carries a replacement grid layer.
+pub struct NativeStagedFrame {
+    composite: ImageSurface,
+    grid: Option<ImageSurface>,
+}
+
 impl NativeSceneBackend {
     pub fn new(scale: f64) -> Result<Self, cairo::Error> {
         if !scale.is_finite() || scale <= 0.0 {
@@ -21,6 +30,7 @@ impl NativeSceneBackend {
         Ok(Self {
             metrics: NativePainter::new(&ImageSurface::create(Format::ARgb32, 1, 1)?)?,
             scale,
+            grid: None,
             committed: None,
         })
     }
@@ -29,14 +39,9 @@ impl NativeSceneBackend {
     pub fn surface(&self) -> Option<&ImageSurface> {
         self.committed.as_ref()
     }
-}
-impl RenderBackend for NativeSceneBackend {
-    type StagedFrame = ImageSurface;
-    type Error = cairo::Error;
-    fn metrics(&self) -> &dyn TextMetrics {
-        &self.metrics
-    }
-    fn stage_frame(&mut self, scene: &GridScene) -> Result<ImageSurface, cairo::Error> {
+
+    /// Rasterize one scene into a new surface at the device scale.
+    fn rasterize(&self, scene: &GridScene) -> Result<ImageSurface, cairo::Error> {
         if scene.clip.left() != 0
             || scene.clip.top() != 0
             || scene.clip.width < 0
@@ -65,9 +70,89 @@ impl RenderBackend for NativeSceneBackend {
         surface.status()?;
         Ok(surface)
     }
-    fn commit_frame(&mut self, staged: ImageSurface) -> Result<(), cairo::Error> {
-        staged.status()?;
-        self.committed = Some(staged);
+}
+
+impl RenderBackend for NativeSceneBackend {
+    type StagedFrame = NativeStagedFrame;
+    type Error = cairo::Error;
+
+    fn metrics(&self) -> &dyn TextMetrics {
+        &self.metrics
+    }
+
+    /// Treat a complete scene as a new grid layer with no overlay paint.
+    fn stage_frame(&mut self, scene: &GridScene) -> Result<NativeStagedFrame, cairo::Error> {
+        let overlay = scene.empty_like();
+        self.stage_layers(
+            &FrameScene {
+                grid: scene,
+                overlay: &overlay,
+            },
+            FrameChange::Full,
+        )
+    }
+
+    fn stage_layers(
+        &mut self,
+        frame: &FrameScene<'_>,
+        change: FrameChange,
+    ) -> Result<NativeStagedFrame, cairo::Error> {
+        // Draw the grid when its inputs changed, or when no grid surface is
+        // retained yet. Only a retained grid makes an overlay-only update valid.
+        let draw_grid = change == FrameChange::Full || self.grid.is_none();
+        let staged_grid = if draw_grid {
+            Some(self.rasterize(frame.grid)?)
+        } else {
+            None
+        };
+        let grid = staged_grid
+            .as_ref()
+            .or(self.grid.as_ref())
+            .expect("a grid image is staged or retained");
+        let overlay = if frame.overlay.passes.is_empty() {
+            None
+        } else {
+            let overlay = self.rasterize(frame.overlay)?;
+            if overlay.width() != grid.width() || overlay.height() != grid.height() {
+                return Err(cairo::Error::InvalidSize);
+            }
+            Some(overlay)
+        };
+        let composite = composite(grid, overlay.as_ref())?;
+        Ok(NativeStagedFrame {
+            composite,
+            grid: staged_grid,
+        })
+    }
+
+    fn commit_frame(&mut self, staged: NativeStagedFrame) -> Result<(), cairo::Error> {
+        staged.composite.status()?;
+        self.committed = Some(staged.composite);
+        if let Some(grid) = staged.grid {
+            self.grid = Some(grid);
+        }
         Ok(())
     }
+}
+
+/// Draw the overlay layer over the grid layer into one device-pixel surface.
+fn composite(
+    grid: &ImageSurface,
+    overlay: Option<&ImageSurface>,
+) -> Result<ImageSurface, cairo::Error> {
+    let surface = ImageSurface::create(Format::ARgb32, grid.width(), grid.height())?;
+    let context = Context::new(&surface)?;
+    // `Source` replaces every pixel so no stale pixels remain under the frame.
+    context.set_operator(Operator::Source);
+    context.set_source_surface(grid, 0.0, 0.0)?;
+    context.paint()?;
+    if let Some(overlay) = overlay {
+        context.set_operator(Operator::Over);
+        context.set_source_surface(overlay, 0.0, 0.0)?;
+        context.paint()?;
+    }
+    context.status()?;
+    surface.flush();
+    surface.status()?;
+    Ok(surface)
 }

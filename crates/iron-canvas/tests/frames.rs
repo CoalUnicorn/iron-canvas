@@ -1,8 +1,13 @@
 #![cfg(not(target_arch = "wasm32"))]
 #[path = "support/selection.rs"]
 mod test_selection;
-use iron_canvas::{CanvasSession, RenderRequest, RevisionToken};
-use iron_canvas_core::{CanvasTheme, CellCoord, scene_geometry::GridRange};
+use iron_canvas::{CanvasSession, RenderBackend, RenderRequest, RevisionToken};
+use iron_canvas_core::{
+    CanvasTheme, CellCoord,
+    painter::TextMetrics,
+    scene::{FrameChange, FrameScene, GridScene},
+    scene_geometry::GridRange,
+};
 use iron_canvas_ironcalc::WorksheetViewport;
 use iron_canvas_native::NativeSceneBackend;
 use ironcalc_base::{UserModel, expressions::types::Area};
@@ -137,14 +142,16 @@ fn native_spill_paints_over_fills_and_keeps_borders_after_style_changes() {
     }
 }
 #[test]
-fn native_repaints_repeated_requests_edits_and_scrolls() {
+fn native_reuses_unchanged_requests_and_repaints_edits_and_scrolls() {
     for scale in [1.0, 1.25, 1.5] {
         let (mut model, mut request) = fixture();
         let mut s = CanvasSession::new(NativeSceneBackend::new(scale).unwrap());
         s.render(&model, &request).unwrap();
         let same = s.render(&model, &request).unwrap();
 
-        assert!(same.extended_style_reads > 0);
+        // An unchanged request reuses the retained grid layer.
+        assert!(same.grid_reused);
+        assert_eq!(same.extended_style_reads, 0);
 
         for value in ["changed", "6-3", ""] {
             model.set_user_input(0, 6, 3, value).unwrap();
@@ -176,7 +183,10 @@ fn overlays_metrics_and_merges_repaint_complete_frames() {
         }],
         CellCoord { row: 5, col: 3 },
     ));
-    assert!(s.render(&model, &request).unwrap().extended_style_reads > 0);
+    let outcome = s.render(&model, &request).unwrap();
+    // Overlay paint does not prepare or draw worksheet content.
+    assert!(outcome.grid_reused);
+    assert_eq!(outcome.extended_style_reads, 0);
     compare(&s, &model, &request, 1.25);
     request.overlays = Default::default();
     s.render(&model, &request).unwrap();
@@ -225,4 +235,255 @@ fn native_unicode_wrap_and_autofit_match_a_new_session_after_font_changes() {
         session.render(&model, &request).unwrap();
         compare(&session, &model, &request, scale);
     }
+}
+
+/// Records the layer decision of each staged frame and can fail a commit.
+struct LayerBackend {
+    inner: NativeSceneBackend,
+    changes: Vec<FrameChange>,
+    fail_commit: bool,
+}
+impl LayerBackend {
+    fn new(scale: f64) -> Self {
+        Self {
+            inner: NativeSceneBackend::new(scale).unwrap(),
+            changes: Vec::new(),
+            fail_commit: false,
+        }
+    }
+    fn pixels(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.inner
+            .surface()
+            .unwrap()
+            .with_data(|data| bytes.extend_from_slice(data))
+            .unwrap();
+        bytes
+    }
+    fn stride(&self) -> usize {
+        self.inner.surface().unwrap().stride() as usize
+    }
+}
+impl RenderBackend for LayerBackend {
+    type StagedFrame = <NativeSceneBackend as RenderBackend>::StagedFrame;
+    type Error = &'static str;
+    fn metrics(&self) -> &dyn TextMetrics {
+        self.inner.metrics()
+    }
+    fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error> {
+        self.inner.stage_frame(scene).map_err(|_| "stage")
+    }
+    fn stage_layers(
+        &mut self,
+        frame: &FrameScene<'_>,
+        change: FrameChange,
+    ) -> Result<Self::StagedFrame, Self::Error> {
+        self.changes.push(change);
+        self.inner.stage_layers(frame, change).map_err(|_| "stage")
+    }
+    fn commit_frame(&mut self, staged: Self::StagedFrame) -> Result<(), Self::Error> {
+        if self.fail_commit {
+            return Err("commit");
+        }
+        self.inner.commit_frame(staged).map_err(|_| "commit")
+    }
+}
+
+fn fresh_pixels(model: &UserModel<'_>, request: &RenderRequest, scale: f64) -> Vec<u8> {
+    let mut fresh = CanvasSession::new(LayerBackend::new(scale));
+    fresh.render(model, request).unwrap();
+    fresh.backend().pixels()
+}
+
+fn cells(r1: i32, c1: i32, r2: i32, c2: i32) -> GridRange {
+    GridRange {
+        first: CellCoord { row: r1, col: c1 },
+        last: CellCoord { row: r2, col: c2 },
+    }
+}
+
+#[test]
+fn overlay_changes_reuse_grid_pixels_and_match_a_fresh_frame() {
+    let (model, request) = fixture();
+    let mut session = CanvasSession::new(LayerBackend::new(1.0));
+    let selected_range = cells(4, 2, 8, 5);
+    let mut selected = request.clone();
+    selected.overlays.selection_snapshot = Some(test_selection::snapshot(
+        request.revision.workbook_id,
+        request.sheet,
+        request.revision.revision,
+        vec![selected_range],
+        CellCoord { row: 5, col: 3 },
+    ));
+
+    session.render(&model, &request).unwrap();
+    assert_eq!(session.backend().changes, [FrameChange::Full]);
+    let base = session.backend().pixels();
+
+    // Adding overlay paint stages the overlay layer only.
+    session.backend_mut().changes.clear();
+    let outcome = session.render(&model, &selected).unwrap();
+    assert_eq!(session.backend().changes, [FrameChange::OverlayOnly]);
+    assert_eq!(outcome.extended_style_reads, 0);
+    assert!(outcome.grid_reused);
+    let painted = session.backend().pixels();
+    assert_ne!(painted, base);
+    assert_eq!(painted, fresh_pixels(&model, &selected, 1.0));
+
+    // Moving the selection keeps the grid layer and replaces the overlay.
+    let mut moved = selected.clone();
+    moved.overlays.selection_snapshot = Some(test_selection::snapshot(
+        request.revision.workbook_id,
+        request.sheet,
+        request.revision.revision,
+        vec![cells(10, 2, 12, 4)],
+        CellCoord { row: 11, col: 3 },
+    ));
+    session.backend_mut().changes.clear();
+    session.render(&model, &moved).unwrap();
+    assert_eq!(session.backend().changes, [FrameChange::OverlayOnly]);
+    let moved_pixels = session.backend().pixels();
+    assert_ne!(moved_pixels, painted);
+    assert_eq!(moved_pixels, fresh_pixels(&model, &moved, 1.0));
+
+    // Overlay colours belong to the overlay layer.
+    let mut recoloured = moved.clone();
+    recoloured.theme.selection_color = "#FF8800".into();
+    recoloured.theme.selection_fill = "rgba(255,136,0,0.2)".into();
+    session.backend_mut().changes.clear();
+    session.render(&model, &recoloured).unwrap();
+    assert_eq!(session.backend().changes, [FrameChange::OverlayOnly]);
+    assert_ne!(session.backend().pixels(), moved_pixels);
+    assert_eq!(
+        session.backend().pixels(),
+        fresh_pixels(&model, &recoloured, 1.0)
+    );
+
+    // Removing the overlay returns the grid-only frame.
+    session.backend_mut().changes.clear();
+    session.render(&model, &request).unwrap();
+    assert_eq!(session.backend().changes, [FrameChange::OverlayOnly]);
+    assert_eq!(session.backend().pixels(), base);
+}
+
+#[test]
+fn grid_inputs_stage_a_full_frame() {
+    let (mut model, mut request) = fixture();
+    let mut session = CanvasSession::new(LayerBackend::new(1.0));
+    session.render(&model, &request).unwrap();
+
+    // A content revision prepares and draws the grid again.
+    model.set_user_input(0, 1, 1, "changed").unwrap();
+    request.revision.revision += 1;
+    session.backend_mut().changes.clear();
+    let outcome = session.render(&model, &request).unwrap();
+    assert_eq!(session.backend().changes, [FrameChange::Full]);
+    assert!(!outcome.grid_reused);
+    assert!(outcome.extended_style_reads > 0);
+
+    // Viewport and grid colour changes also rebuild the grid.
+    for change in 0..2 {
+        match change {
+            0 => request.viewport.width += 40,
+            _ => request.theme.cell_bg = "#F4F4F4".into(),
+        }
+        session.backend_mut().changes.clear();
+        session.render(&model, &request).unwrap();
+        assert_eq!(session.backend().changes, [FrameChange::Full]);
+    }
+
+    // An overlay colour change alone keeps the grid layer.
+    request.theme.selection_color = "#FF8800".into();
+    request.overlays.selection_snapshot = Some(test_selection::snapshot(
+        request.revision.workbook_id,
+        request.sheet,
+        request.revision.revision,
+        vec![cells(3, 3, 5, 5)],
+        CellCoord { row: 4, col: 4 },
+    ));
+    session.backend_mut().changes.clear();
+    let outcome = session.render(&model, &request).unwrap();
+    assert_eq!(session.backend().changes, [FrameChange::OverlayOnly]);
+    assert_eq!(outcome.extended_style_reads, 0);
+}
+
+#[test]
+fn merged_active_cell_keeps_grid_pixels_at_fractional_scales() {
+    for scale in [1.0, 1.25, 1.5] {
+        let (mut model, mut request) = fixture();
+        for row in 3..=4 {
+            for col in 3..=4 {
+                model.set_user_input(0, row, col, "").unwrap();
+            }
+        }
+        model
+            .merge_cells(&Area {
+                sheet: 0,
+                row: 3,
+                column: 3,
+                width: 2,
+                height: 2,
+            })
+            .unwrap();
+        request.revision.revision += 1;
+        let mut session = CanvasSession::new(LayerBackend::new(scale));
+        session.render(&model, &request).unwrap();
+        let base = session.backend().pixels();
+        let stride = session.backend().stride();
+
+        request.overlays.selection_snapshot = Some(test_selection::snapshot(
+            request.revision.workbook_id,
+            request.sheet,
+            request.revision.revision,
+            vec![cells(2, 2, 5, 5)],
+            CellCoord { row: 3, col: 3 },
+        ));
+        session.backend_mut().changes.clear();
+        session.render(&model, &request).unwrap();
+        assert_eq!(session.backend().changes, [FrameChange::OverlayOnly]);
+        assert_eq!(
+            session.backend().pixels(),
+            fresh_pixels(&model, &request, scale)
+        );
+
+        // The selected merged block keeps the grid pixels of the base frame.
+        let merged = session.visible_fragments(cells(3, 3, 4, 4))[0].rect;
+        assert_eq!(
+            text_spill::interior_pixels(&base, stride, merged, scale),
+            text_spill::interior_pixels(&session.backend().pixels(), stride, merged, scale),
+            "the active merged cell keeps its grid pixels at scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn failed_overlay_update_keeps_pixels_queries_and_reuse() {
+    let (model, mut request) = fixture();
+    let mut session = CanvasSession::new(LayerBackend::new(1.0));
+    session.render(&model, &request).unwrap();
+    let base = session.backend().pixels();
+    let frame = session.committed_frame().cloned();
+
+    request.overlays.selection_snapshot = Some(test_selection::snapshot(
+        request.revision.workbook_id,
+        request.sheet,
+        request.revision.revision,
+        vec![cells(4, 2, 8, 5)],
+        CellCoord { row: 5, col: 3 },
+    ));
+    session.backend_mut().changes.clear();
+    session.backend_mut().fail_commit = true;
+    assert!(session.render(&model, &request).is_err());
+    assert_eq!(session.backend().changes, [FrameChange::OverlayOnly]);
+    assert_eq!(session.backend().pixels(), base);
+    assert_eq!(session.committed_frame(), frame.as_ref());
+
+    // The retained grid layer still serves the next overlay update.
+    session.backend_mut().fail_commit = false;
+    session.backend_mut().changes.clear();
+    let outcome = session.render(&model, &request).unwrap();
+    assert_eq!(outcome.sequence, frame.unwrap().sequence + 1);
+    assert_eq!(session.backend().changes, [FrameChange::OverlayOnly]);
+    assert_eq!(outcome.extended_style_reads, 0);
+    assert_ne!(session.backend().pixels(), base);
 }

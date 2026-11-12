@@ -314,3 +314,18 @@ fn full_override_replaces_every_field() {
     assert!(matches!(theme.selection_fill, Cow::Owned(_)));
     assert!(matches!(theme.pointing_tint, Cow::Owned(_)));
 }
+
+#[test]
+fn overlay_colours_do_not_change_the_grid_key() {
+    let mut theme = CanvasTheme::light();
+    let grid = theme.grid_key();
+    let overlay = theme.overlay_key();
+    theme.selection_color = "#FF8800".into();
+    theme.selection_fill = "rgba(255,136,0,0.2)".into();
+    assert_eq!(theme.grid_key(), grid);
+    assert_ne!(theme.overlay_key(), overlay);
+    let overlay = theme.overlay_key();
+    theme.cell_bg = "#F0F0F0".into();
+    assert_ne!(theme.grid_key(), grid);
+    assert_eq!(theme.overlay_key(), overlay);
+}

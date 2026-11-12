@@ -68,13 +68,19 @@ fn cell_fills_keep_explicit_boundaries_at_fractional_scales() {
     assert_eq!(actual, expected);
     for scale in [1.0, 1.25, 2.0] {
         let mut backend = NativeSceneBackend::new(scale).unwrap();
-        let actual = backend.stage_frame(&actual).unwrap();
-        let expected = backend.stage_frame(&expected).unwrap();
+        let staged = backend.stage_frame(&expected).unwrap();
+        backend.commit_frame(staged).unwrap();
         let mut pixels = Vec::new();
-        expected
+        backend
+            .surface()
+            .unwrap()
             .with_data(|data| pixels.extend_from_slice(data))
             .unwrap();
-        actual
+        let staged = backend.stage_frame(&actual).unwrap();
+        backend.commit_frame(staged).unwrap();
+        backend
+            .surface()
+            .unwrap()
             .with_data(|data| assert_eq!(data, pixels, "scale {scale}"))
             .unwrap();
     }

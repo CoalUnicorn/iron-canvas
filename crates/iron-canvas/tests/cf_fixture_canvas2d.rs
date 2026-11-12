@@ -95,7 +95,13 @@ fn commit_replaces_old_pixels_after_target_composite_state_changes() {
             .unwrap();
         context.set_fill_style_str("red");
         context.fill_rect(0.0, 0.0, 8.0, 8.0);
-        assert!(pixels(&canvas).chunks_exact(4).all(|pixel| pixel[3] == 255));
+        assert!(
+            pixels(&canvas)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255)
+        );
 
         let empty = GridScene {
             clip,
@@ -1133,7 +1139,7 @@ fn failed_frames_keep_pixels_and_queries_until_retry() {
         fail: Rc<Cell<u8>>,
     }
     impl RenderBackend for Failing {
-        type StagedFrame = HtmlCanvasElement;
+        type StagedFrame = <Canvas2dSceneBackend as RenderBackend>::StagedFrame;
         type Error = wasm_bindgen::JsValue;
         fn metrics(&self) -> &dyn TextMetrics {
             self.inner.metrics()
@@ -1343,6 +1349,69 @@ fn unicode_wrap_and_autofit_match_a_new_session_after_font_changes() {
         }
 
         session.render(&model, &request).unwrap();
+        assert_new_session_pixels(&session, &model, &request, dpr);
+    }
+}
+
+#[wasm_bindgen_test]
+fn overlay_changes_keep_grid_pixels_and_match_a_new_session() {
+    let coord = |row, col| CellCoord { row, col };
+    for dpr in [1.0, 1.25] {
+        let mut model = UserModel::new_empty("overlay boundary", "en", "UTC", "en").unwrap();
+        for row in 1..24 {
+            for col in 1..8 {
+                model
+                    .set_user_input(0, row, col, &format!("{row}-{col}"))
+                    .unwrap();
+            }
+        }
+        let request = RenderRequest {
+            sheet: 0,
+            revision: RevisionToken {
+                workbook_id: 1,
+                revision: 0,
+            },
+            viewport: WorksheetViewport::aligned(coord(1, 1), 400, 200),
+            theme: CanvasTheme::light(),
+            overlays: iron_canvas::OverlayState::default(),
+        };
+        let canvas = make_canvas();
+        let metrics = CanvasMetrics::new(CanvasSize { w: 400.0, h: 200.0 }, dpr).unwrap();
+        let mut session =
+            CanvasSession::new(Canvas2dSceneBackend::new(canvas.clone(), metrics).unwrap());
+        session.render(&model, &request).unwrap();
+        let base = pixels(&canvas);
+
+        let mut selected = request.clone();
+        selected.overlays.selection_snapshot = Some(test_selection::snapshot(
+            request.revision.workbook_id,
+            request.sheet,
+            request.revision.revision,
+            vec![GridRange {
+                first: coord(2, 2),
+                last: coord(8, 5),
+            }],
+            coord(3, 3),
+        ));
+        let outcome = session.render(&model, &selected).unwrap();
+        assert!(outcome.grid_reused);
+        assert_eq!(outcome.extended_style_reads, 0);
+        assert_ne!(pixels(&canvas), base);
+        assert_new_session_pixels(&session, &model, &selected, dpr);
+
+        // Overlay colours rebuild only the overlay layer.
+        selected.theme.selection_color = "#FF8800".into();
+        selected.theme.selection_fill = "rgba(255,136,0,0.2)".into();
+        let outcome = session.render(&model, &selected).unwrap();
+        assert!(outcome.grid_reused);
+        assert_eq!(outcome.extended_style_reads, 0);
+        assert_new_session_pixels(&session, &model, &selected, dpr);
+
+        // Removing the overlay restores the grid-only pixels.
+        let outcome = session.render(&model, &request).unwrap();
+        assert!(outcome.grid_reused);
+        assert_eq!(outcome.extended_style_reads, 0);
+        assert_eq!(pixels(&canvas), base);
         assert_new_session_pixels(&session, &model, &request, dpr);
     }
 }

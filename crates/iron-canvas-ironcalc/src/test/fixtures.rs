@@ -116,15 +116,17 @@ fn complete_scenes_reach_native_svg_and_pdf_output() {
             let frame = compile(&model, viewport, backend.metrics());
             assert!(frame.data.cell_count() > 0, "{case}");
             let staged = backend.stage_frame(&frame.scene).unwrap();
+            backend.commit_frame(staged).unwrap();
+            let surface = backend.surface().unwrap();
             assert_eq!(
-                staged.width(),
+                surface.width(),
                 (f64::from(viewport.width) * scale).ceil() as i32
             );
             assert_eq!(
-                staged.height(),
+                surface.height(),
                 (f64::from(viewport.height) * scale).ceil() as i32
             );
-            staged
+            surface
                 .with_data(|bytes| assert!(bytes.iter().any(|byte| *byte != 0), "{case}, {scale}"))
                 .unwrap();
         }

@@ -9,12 +9,11 @@ use iron_canvas_core::{
         path::{Path, PathCmd, PointF},
     },
     painter::{LineCap, LineJoin, StrokeStyle},
-    scene::{Primitive, SceneBuilder},
+    scene::{GridScene, SceneBuilder},
     scene_geometry::GridRange,
     theme::{FORMULA_REF_COLORS, FORMULA_REF_TINTS},
 };
-use iron_canvas_ironcalc::PreparedWorksheet;
-use std::rc::Rc;
+use iron_canvas_ironcalc::WorksheetQueryData;
 
 const HEADER_SELECTION_STROKE_WIDTH: f64 = 2.0;
 
@@ -57,23 +56,24 @@ impl OverlayState {
         Ok(())
     }
 
-    /// Append the overlay passes to a prepared worksheet's scene. Call it on a
-    /// freshly prepared worksheet: an already composed scene would replay its
-    /// own overlay passes inside the restore clip.
+    /// Build the overlay layer for prepared content. The result is a
+    /// transparent scene over the grid scene with the same clip. Overlay
+    /// paint never repeats grid commands: the grid layer stays below it.
     pub(crate) fn compose(
         &self,
-        worksheet: &mut PreparedWorksheet,
+        data: &WorksheetQueryData,
         sheet: u32,
         theme: &CanvasTheme,
-    ) {
-        let geometry = &worksheet.data.geometry;
+    ) -> GridScene {
+        let geometry = &data.geometry;
         let selection = self.selection_snapshot.as_ref();
         // Active-only input has no selected area to fill or tint. The active cell
-        // still uses the same restoration, outline, and handle as other views.
+        // still uses the same outline and handle as other views.
         let areas = selection
             .filter(|snapshot| snapshot.areas()[0].target().kind() != SelectionKind::ActiveCell)
             .map_or(&[][..], SelectionSnapshot::areas);
         let active = selection.map(SelectionSnapshot::active_cell);
+        let active_range = active.map(|cell| data.logical_range(cell));
         let active_index = selection.and_then(|snapshot| {
             areas
                 .iter()
@@ -82,7 +82,16 @@ impl OverlayState {
         let mut fills = SceneBuilder::default();
         let mut strokes = SceneBuilder::default();
         // Disjoint coverage prevents repeated transparent fills in overlaps.
-        for range in GridRange::union_all(areas.iter().map(|area| area.range())) {
+        // The active cell keeps its grid pixels, so remove its area from the
+        // fill instead of repainting model content above it.
+        let mut covered = GridRange::union_all(areas.iter().map(|area| area.range()));
+        if let Some(active) = active_range {
+            covered = covered
+                .into_iter()
+                .flat_map(|range| range.subtract(active))
+                .collect();
+        }
+        for range in covered {
             for fragment in geometry.fragments(range) {
                 fills.rect_fill(fragment.rect, &theme.selection_fill);
             }
@@ -100,18 +109,8 @@ impl OverlayState {
                 );
             }
         }
-        // Re-paint the active cell's model content above the selection fill. The
-        // passes are re-referenced, so the restore copies nothing; merged cells
-        // paint in their own passes, so every model pass must replay.
-        let mut restore: Vec<Rc<[Primitive]>> = Vec::new();
-        if let Some(active) = active {
-            let model_passes = worksheet.scene.passes.len();
-            for fragment in geometry.fragments(worksheet.data.logical_range(active)) {
-                restore.push(Rc::from([Primitive::Clip {
-                    rect: fragment.rect,
-                }]));
-                restore.extend(worksheet.scene.passes[..model_passes].iter().map(Rc::clone));
-                restore.push(Rc::from([Primitive::EndClip]));
+        if let Some(range) = active_range {
+            for fragment in geometry.fragments(range) {
                 outline(
                     &mut strokes,
                     fragment.rect,
@@ -203,9 +202,7 @@ impl OverlayState {
         }
         let autofill_range = selection.and_then(|snapshot| match snapshot.areas() {
             [area] => match area.target().kind() {
-                SelectionKind::ActiveCell => {
-                    Some(worksheet.data.logical_range(snapshot.active_cell()))
-                }
+                SelectionKind::ActiveCell => Some(data.logical_range(snapshot.active_cell())),
                 SelectionKind::Cells => Some(area.range()),
                 SelectionKind::Rows | SelectionKind::Columns | SelectionKind::Sheet => None,
             },
@@ -221,12 +218,22 @@ impl OverlayState {
                 autofill.rect_fill(rect, &theme.selection_color);
             }
         }
-        worksheet.scene.passes.push(fills.finish());
-        worksheet.scene.passes.extend(restore);
-        worksheet.scene.passes.push(strokes.finish());
-        worksheet.scene.passes.push(formula.finish());
-        worksheet.scene.passes.push(header.finish());
-        worksheet.scene.passes.push(autofill.finish());
+        let mut passes = Vec::with_capacity(5);
+        for pass in [
+            fills.finish(),
+            strokes.finish(),
+            formula.finish(),
+            header.finish(),
+            autofill.finish(),
+        ] {
+            if !pass.is_empty() {
+                passes.push(pass);
+            }
+        }
+        GridScene {
+            clip: geometry.bounds,
+            passes,
+        }
     }
 }
 

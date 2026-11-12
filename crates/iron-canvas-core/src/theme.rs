@@ -79,6 +79,50 @@ impl CanvasTheme {
     pub fn dark() -> Self {
         DARK
     }
+
+    /// Colours that affect worksheet grid commands.
+    ///
+    /// A change to any other field leaves prepared grid content valid.
+    pub fn grid_key(&self) -> GridThemeKey {
+        GridThemeKey {
+            grid_color: self.grid_color.clone(),
+            grid_separator_color: self.grid_separator_color.clone(),
+            header_bg: self.header_bg.clone(),
+            header_border_color: self.header_border_color.clone(),
+            header_text_color: self.header_text_color.clone(),
+            default_text_color: self.default_text_color.clone(),
+            error_text_color: self.error_text_color.clone(),
+            cell_bg: self.cell_bg.clone(),
+        }
+    }
+
+    /// Colours that affect overlay commands.
+    pub fn overlay_key(&self) -> OverlayThemeKey {
+        OverlayThemeKey {
+            selection_color: self.selection_color.clone(),
+            selection_fill: self.selection_fill.clone(),
+        }
+    }
+}
+
+/// Grid-relevant colours of a [`CanvasTheme`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GridThemeKey {
+    pub grid_color: Cow<'static, str>,
+    pub grid_separator_color: Cow<'static, str>,
+    pub header_bg: Cow<'static, str>,
+    pub header_border_color: Cow<'static, str>,
+    pub header_text_color: Cow<'static, str>,
+    pub default_text_color: Cow<'static, str>,
+    pub error_text_color: Cow<'static, str>,
+    pub cell_bg: Cow<'static, str>,
+}
+
+/// Overlay-relevant colours of a [`CanvasTheme`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayThemeKey {
+    pub selection_color: Cow<'static, str>,
+    pub selection_fill: Cow<'static, str>,
 }
 
 pub const LIGHT: CanvasTheme = CanvasTheme {

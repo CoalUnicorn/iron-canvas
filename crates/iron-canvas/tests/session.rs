@@ -1,5 +1,6 @@
 use iron_canvas::{
-    CanvasSession, HostIntent, RenderBackend, RenderError, RenderRequest, RevisionToken,
+    CanvasSession, FrameChange, FrameScene, HostIntent, RenderBackend, RenderError, RenderRequest,
+    RevisionToken,
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord, PixelRect, Point,
@@ -17,7 +18,8 @@ struct FailingBackend {
     fail_stage: bool,
     fail_commit: bool,
     stages: usize,
-    pass_handles: Vec<Weak<[Primitive]>>,
+    grid_passes: Vec<Weak<[Primitive]>>,
+    overlay_passes: Vec<Weak<[Primitive]>>,
 }
 impl RenderBackend for FailingBackend {
     type StagedFrame = String;
@@ -26,12 +28,23 @@ impl RenderBackend for FailingBackend {
         self.svg.metrics()
     }
     fn stage_frame(&mut self, scene: &GridScene) -> Result<String, Self::Error> {
+        Ok(self.svg.stage_frame(scene).unwrap())
+    }
+    fn stage_layers(
+        &mut self,
+        frame: &FrameScene<'_>,
+        _: FrameChange,
+    ) -> Result<String, Self::Error> {
         self.stages += 1;
-        self.pass_handles = scene.passes.iter().map(Rc::downgrade).collect();
+        // Weak references detect command ownership without keeping the
+        // commands alive. Grid commands stay with the retained grid layer;
+        // overlay commands end with the attempt.
+        self.grid_passes = frame.grid.passes.iter().map(Rc::downgrade).collect();
+        self.overlay_passes = frame.overlay.passes.iter().map(Rc::downgrade).collect();
         if self.fail_stage {
             return Err("stage");
         }
-        Ok(self.svg.stage_frame(scene).unwrap())
+        Ok(self.svg.stage_frame(&frame.combined()).unwrap())
     }
     fn commit_frame(&mut self, staged: String) -> Result<(), Self::Error> {
         if self.fail_commit {
@@ -54,7 +67,7 @@ fn request() -> RenderRequest {
     }
 }
 #[test]
-fn errors_preserve_visible_svg_and_queries_while_releasing_commands() {
+fn errors_preserve_visible_svg_and_queries_and_release_overlay_commands() {
     let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "before").unwrap();
     let mut session = CanvasSession::new(FailingBackend {
@@ -62,7 +75,8 @@ fn errors_preserve_visible_svg_and_queries_while_releasing_commands() {
         fail_stage: false,
         fail_commit: false,
         stages: 0,
-        pass_handles: Vec::new(),
+        grid_passes: Vec::new(),
+        overlay_passes: Vec::new(),
     });
     let mut request = request();
     request.overlays.selection_snapshot = Some(
@@ -70,13 +84,21 @@ fn errors_preserve_visible_svg_and_queries_while_releasing_commands() {
             .unwrap(),
     );
     session.render(&workbook, &request).unwrap();
-    // Weak references detect command ownership without keeping the commands alive.
+    // Overlay commands end with the attempt. The retained grid layer keeps its
+    // commands so an overlay change can reuse its pixels.
     assert!(
         session
             .backend()
-            .pass_handles
+            .overlay_passes
             .iter()
             .all(|pass| pass.upgrade().is_none())
+    );
+    assert!(
+        session
+            .backend()
+            .grid_passes
+            .iter()
+            .any(|pass| pass.upgrade().is_some())
     );
     let committed = session.committed_frame().cloned();
     let visible = session.backend().svg.document().unwrap().to_owned();
@@ -92,7 +114,7 @@ fn errors_preserve_visible_svg_and_queries_while_releasing_commands() {
         assert!(
             session
                 .backend()
-                .pass_handles
+                .overlay_passes
                 .iter()
                 .all(|pass| pass.upgrade().is_none())
         );
@@ -155,7 +177,7 @@ fn revision_theme_and_workbook_replacement_recompile_visible_content() {
 }
 
 #[test]
-fn repeated_requests_prepare_and_stage_complete_frames() {
+fn unchanged_requests_reuse_the_retained_grid_layer() {
     let mut workbook = UserModel::new_empty("fresh", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "first").unwrap();
     workbook.set_user_input(0, 2, 2, "second").unwrap();
@@ -164,34 +186,57 @@ fn repeated_requests_prepare_and_stage_complete_frames() {
         fail_stage: false,
         fail_commit: false,
         stages: 0,
-        pass_handles: Vec::new(),
+        grid_passes: Vec::new(),
+        overlay_passes: Vec::new(),
     });
     let request = request();
     let warm = session.render(&workbook, &request).unwrap();
     assert!(warm.extended_style_reads > 0, "{warm:?}");
     let warmed = session.backend().svg.document().unwrap().to_owned();
     let fresh = session.render(&workbook, &request).unwrap();
-    assert_eq!(fresh.extended_style_reads, warm.extended_style_reads);
+    assert!(fresh.grid_reused);
+    assert_eq!(fresh.extended_style_reads, 0);
     assert_eq!(fresh.sequence, warm.sequence + 1);
-    assert_eq!(session.backend().stages, 2);
+    // An identical request stages nothing.
+    assert_eq!(session.backend().stages, 1);
     assert_eq!(session.backend().svg.document().unwrap(), warmed);
 }
 
 #[test]
-fn edits_without_revision_changes_reach_the_next_frame() {
+fn revision_changes_and_invalidation_prepare_new_content() {
     let mut workbook = UserModel::new_empty("invalidate", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "old").unwrap();
-    let request = request();
+    let mut request = request();
     let mut session = CanvasSession::new(SvgSceneBackend::new());
     let warm = session.render(&workbook, &request).unwrap();
     assert!(warm.extended_style_reads > 0);
     assert!(session.backend().document().unwrap().contains("old"));
 
-    // A request reads the current model even when its revision stays equal.
+    // An edit without a revision change keeps the retained grid layer.
     workbook.set_user_input(0, 1, 1, "new").unwrap();
+    let reused = session.render(&workbook, &request).unwrap();
+    assert!(reused.grid_reused);
+    assert_eq!(reused.extended_style_reads, 0);
+    assert!(
+        session
+            .backend()
+            .document()
+            .unwrap()
+            .contains(">old</text>")
+    );
+
+    // A revision change prepares the current content.
+    request.revision.revision += 1;
     let refreshed = session.render(&workbook, &request).unwrap();
+    assert!(!refreshed.grid_reused);
     assert!(refreshed.extended_style_reads > 0);
-    assert!(session.backend().document().unwrap().contains("new"));
+    assert!(
+        session
+            .backend()
+            .document()
+            .unwrap()
+            .contains(">new</text>")
+    );
     assert!(
         !session
             .backend()
@@ -199,25 +244,47 @@ fn edits_without_revision_changes_reach_the_next_frame() {
             .unwrap()
             .contains(">old</text>")
     );
+
+    // Invalidation prepares again without a revision change.
+    workbook.set_user_input(0, 1, 1, "forced").unwrap();
+    session.invalidate_grid();
+    let forced = session.render(&workbook, &request).unwrap();
+    assert!(!forced.grid_reused);
+    assert!(forced.extended_style_reads > 0);
+    assert!(
+        session
+            .backend()
+            .document()
+            .unwrap()
+            .contains(">forced</text>")
+    );
 }
 
 #[test]
-fn dimension_changes_without_revision_changes_reach_the_next_frame() {
+fn dimension_changes_require_a_revision_change_or_invalidation() {
     let mut workbook = UserModel::new_empty("axes", "en", "UTC", "en").unwrap();
     workbook.set_rows_height(0, 1, 40, 30.0).unwrap();
     workbook.set_columns_width(0, 1, 10, 50.0).unwrap();
-    let request = request();
+    let mut request = request();
     let mut session = CanvasSession::new(SvgSceneBackend::new());
     session.render(&workbook, &request).unwrap();
     let first = session.cell_rect(1, 1).unwrap();
     assert_eq!((first.width, first.height), (50, 30));
     assert!(session.cell_rect(2, 2).is_some());
 
-    // Each render reads current dimensions, including hidden rows and columns.
+    // An unchanged request keeps the committed geometry.
     workbook.set_rows_height(0, 1, 1, 42.0).unwrap();
     workbook.set_columns_width(0, 1, 1, 70.0).unwrap();
     workbook.set_rows_hidden(0, 2, 2, true).unwrap();
     workbook.set_columns_hidden(0, 2, 2, true).unwrap();
+    let reused = session.render(&workbook, &request).unwrap();
+    assert!(reused.grid_reused);
+    let unchanged = session.cell_rect(1, 1).unwrap();
+    assert_eq!((unchanged.width, unchanged.height), (50, 30));
+    assert!(session.cell_rect(2, 2).is_some());
+
+    // A revision change reads current dimensions, including hidden rows and columns.
+    request.revision.revision += 1;
     session.render(&workbook, &request).unwrap();
     let changed = session.cell_rect(1, 1).unwrap();
     assert_eq!((changed.width, changed.height), (70, 42));
@@ -232,6 +299,12 @@ fn dimension_changes_without_revision_changes_reach_the_next_frame() {
             y: changed.bottom(),
         }
     );
+
+    // Invalidation also reads them without a revision change.
+    workbook.set_rows_height(0, 1, 1, 44.0).unwrap();
+    session.invalidate_grid();
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.cell_rect(1, 1).unwrap().height, 44);
 }
 
 #[test]

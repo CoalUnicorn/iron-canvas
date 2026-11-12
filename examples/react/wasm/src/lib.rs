@@ -72,8 +72,12 @@ impl Workbook {
     }
 
     /// Draw the worksheet again after browser fonts change.
+    ///
+    /// Font measurements change text layout for the same revision, so the
+    /// retained grid layer is stale.
     #[wasm_bindgen(js_name = fontsChanged)]
     pub fn fonts_changed(&mut self) -> Result<(), JsValue> {
+        self.session.invalidate_grid();
         self.render().map(|_| ())
     }
 

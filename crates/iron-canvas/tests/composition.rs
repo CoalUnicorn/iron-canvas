@@ -201,7 +201,19 @@ fn snapshots_union_fills_and_headers_without_multi_area_handles() {
     request.overlays.selection_snapshot = Some(snapshot.clone());
     session.render(&w, &request).unwrap();
     let scene = session.backend().scene().clone();
-    assert!(scene.passes.last().unwrap().is_empty());
+    // A multi-area selection draws no autofill handle. The handle is the only
+    // overlay fill that uses the selection stroke colour.
+    assert!(
+        !scene
+            .passes
+            .iter()
+            .flat_map(|pass| pass.iter())
+            .any(|primitive| matches!(
+                primitive,
+                Primitive::RectFill { color, .. }
+                    if color.as_ref() == request.theme.selection_color.as_ref()
+            ))
+    );
     let rect = session.cell_rect(5, 5).unwrap();
     let geometry = &session.committed_frame().unwrap().worksheet.geometry;
     for point in [
@@ -221,7 +233,10 @@ fn snapshots_union_fills_and_headers_without_multi_area_handles() {
         assert_eq!(count, 1, "overlap at {point:?}");
     }
     assert_eq!(geometry.panes.len(), 4);
-    assert!(session.render(&w, &request).unwrap().extended_style_reads > 0);
+    // An unchanged request reuses the whole frame, so no draw repeats.
+    let again = session.render(&w, &request).unwrap();
+    assert!(again.grid_reused);
+    assert_eq!(again.extended_style_reads, 0);
     assert_eq!(*session.backend().scene(), scene);
     let before = session.committed_frame().cloned();
     request.revision.workbook_id = 2;
@@ -640,7 +655,6 @@ fn formula_ref_hit_test_treats_frozen_pane_edges_as_body() {
 fn dragged_range_overlay_covers_both_corners_and_draws_its_handle() {
     let w = workbook();
     let mut request = request();
-    let forward = range(5, 5, 6, 6);
     let backward = range(6, 6, 5, 5);
     request.overlays.selection_snapshot = Some(test_selection::snapshot(
         request.revision.workbook_id,
@@ -652,7 +666,6 @@ fn dragged_range_overlay_covers_both_corners_and_draws_its_handle() {
     let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     session.render(&w, &request).unwrap();
 
-    let selection_rect = session.visible_fragments(forward)[0].rect;
     let handle_rect = session
         .autofill_handle_rect(backward)
         .expect("selected range handle");
@@ -663,10 +676,20 @@ fn dragged_range_overlay_covers_both_corners_and_draws_its_handle() {
         .iter()
         .flat_map(|pass| pass.iter());
 
+    // The selection fill covers the range but leaves the active cell to the
+    // grid layer, which holds its content.
+    let active_rect = session.cell_rect(5, 5).expect("active cell rect");
+    let last_rect = session.cell_rect(6, 6).expect("last cell rect");
     assert!(primitives.clone().any(|primitive| matches!(
         primitive,
         Primitive::RectFill { rect, color }
-            if *rect == selection_rect
+            if rect.contains(last_rect.center())
+                && color.as_ref() == request.theme.selection_fill.as_ref()
+    )));
+    assert!(!primitives.clone().any(|primitive| matches!(
+        primitive,
+        Primitive::RectFill { rect, color }
+            if rect.contains(active_rect.center())
                 && color.as_ref() == request.theme.selection_fill.as_ref()
     )));
     assert!(primitives.clone().any(|primitive| matches!(
@@ -703,7 +726,7 @@ fn offset_viewport_clips_merge_text_border_and_overlay_queries() {
         request.revision.workbook_id,
         request.sheet,
         request.revision.revision,
-        vec![range(5, 5, 6, 6)],
+        vec![range(5, 5, 7, 7)],
         coord(5, 5),
     ));
     let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
@@ -743,10 +766,18 @@ fn offset_viewport_clips_merge_text_border_and_overlay_queries() {
         primitive,
         Primitive::Line { color, .. } if color.as_ref() == "#123456"
     )));
+    let filled = session.visible_fragments(range(7, 7, 7, 7))[0].rect;
     assert!(primitives.clone().any(|primitive| matches!(
         primitive,
         Primitive::RectFill { rect, color }
-            if *rect == fragment.rect
+            if rect.contains(filled.center())
+                && color.as_ref() == request.theme.selection_fill.as_ref()
+    )));
+    // The active merged block keeps its grid pixels, so the fill skips it.
+    assert!(!primitives.clone().any(|primitive| matches!(
+        primitive,
+        Primitive::RectFill { rect, color }
+            if rect.contains(fragment.rect.center())
                 && color.as_ref() == request.theme.selection_fill.as_ref()
     )));
 }
