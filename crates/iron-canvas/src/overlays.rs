@@ -1,6 +1,6 @@
 //! Spreadsheet overlay composition from owned, already prepared content.
 
-use crate::interaction::{LAST_COLUMN, LAST_ROW, autofill_handle_rect};
+use crate::interaction::{AUTOFILL_HANDLE_PX, LAST_COLUMN, LAST_ROW};
 use crate::selection::{SelectionKind, SelectionSnapshot};
 use iron_canvas_core::{
     CanvasTheme, PixelRect, Point, Side,
@@ -216,7 +216,7 @@ impl OverlayState {
             let last = range.normalized().last;
             if last.row < LAST_ROW
                 && last.col < LAST_COLUMN
-                && let Some(rect) = autofill_handle_rect(geometry, range)
+                && let Some(rect) = geometry.autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
             {
                 autofill.rect_fill(rect, &theme.selection_color);
             }

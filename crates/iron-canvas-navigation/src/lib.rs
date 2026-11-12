@@ -158,25 +158,26 @@ impl NavigationController {
     pub fn activate(&mut self, identity: ViewIdentity) {
         self.primary = Some(identity);
     }
-}
 
-/// Apply one classified command to the host model.
-///
-/// The caller validates workbook and sheet identity before this call. An
-/// engine error can follow a partial view change, so the caller reads and
-/// presents the actual view even when this function returns an error.
-pub fn apply_navigation(
-    model: &mut UserModel<'_>,
-    intent: NavigationIntent,
-    pane_height: i32,
-) -> Result<NavigationResult, NavigationError> {
-    let before = model.get_selected_view();
-    let before_selection = (before.row, before.column, before.range);
-    apply_intent(model, intent, pane_height)?;
-    let after = model.get_selected_view();
-    Ok(NavigationResult {
-        target: navigation_target(before_selection, (after.row, after.column, after.range)),
-    })
+    /// Apply one classified command to the host model.
+    ///
+    /// The caller validates workbook and sheet identity before this call. An
+    /// engine error can follow a partial view change, so the caller reads and
+    /// presents the actual view even when this method returns an error.
+    pub fn apply(
+        &mut self,
+        model: &mut UserModel<'_>,
+        intent: NavigationIntent,
+        pane_height: i32,
+    ) -> Result<NavigationResult, NavigationError> {
+        let before = model.get_selected_view();
+        let before_selection = (before.row, before.column, before.range);
+        apply_intent(model, intent, pane_height)?;
+        let after = model.get_selected_view();
+        Ok(NavigationResult {
+            target: navigation_target(before_selection, (after.row, after.column, after.range)),
+        })
+    }
 }
 
 fn apply_intent(
@@ -382,6 +383,7 @@ mod tests {
         use ironcalc_base::expressions::types::Area;
 
         let mut model = UserModel::new_empty("focus", "en", "UTC", "en").unwrap();
+        let mut controller = NavigationController::default();
         model
             .merge_cells(&Area {
                 sheet: 0,
@@ -398,25 +400,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(model.get_selected_view().range, [1, 1, 1, 4]);
-        apply_navigation(
-            &mut model,
-            NavigationIntent::ExtendStep(Direction::Left),
-            200,
-        )
-        .unwrap();
+        controller
+            .apply(
+                &mut model,
+                NavigationIntent::ExtendStep(Direction::Left),
+                200,
+            )
+            .unwrap();
         assert_eq!(model.get_selected_view().range, [1, 1, 1, 3]);
-        apply_navigation(
-            &mut model,
-            NavigationIntent::ExtendStep(Direction::Left),
-            200,
-        )
-        .unwrap();
+        controller
+            .apply(
+                &mut model,
+                NavigationIntent::ExtendStep(Direction::Left),
+                200,
+            )
+            .unwrap();
         assert_eq!(model.get_selected_view().range, [1, 1, 1, 1]);
     }
 
     #[test]
     fn explicit_focus_skips_hidden_rows_on_next_step() {
         let mut model = UserModel::new_empty("focus", "en", "UTC", "en").unwrap();
+        let mut controller = NavigationController::default();
         model.set_rows_hidden(0, 2, 2, true).unwrap();
         select_anchor_and_focus(
             &mut model,
@@ -424,15 +429,19 @@ mod tests {
             CellCoord { row: 3, col: 1 },
         )
         .unwrap();
-        apply_navigation(&mut model, NavigationIntent::ExtendStep(Direction::Up), 200).unwrap();
+        controller
+            .apply(&mut model, NavigationIntent::ExtendStep(Direction::Up), 200)
+            .unwrap();
         assert_eq!(model.get_selected_view().range, [1, 1, 1, 1]);
     }
 
     #[test]
     fn navigation_result_targets_the_active_cell_and_extension_corner() {
         let mut model = UserModel::new_empty("target", "en", "UTC", "en").unwrap();
-        let stepped =
-            apply_navigation(&mut model, NavigationIntent::Step(Direction::Right), 200).unwrap();
+        let mut controller = NavigationController::default();
+        let stepped = controller
+            .apply(&mut model, NavigationIntent::Step(Direction::Right), 200)
+            .unwrap();
         assert_eq!(
             stepped.target,
             RevealTarget {
@@ -441,12 +450,13 @@ mod tests {
                 focus: None,
             }
         );
-        let extended = apply_navigation(
-            &mut model,
-            NavigationIntent::ExtendStep(Direction::Down),
-            200,
-        )
-        .unwrap();
+        let extended = controller
+            .apply(
+                &mut model,
+                NavigationIntent::ExtendStep(Direction::Down),
+                200,
+            )
+            .unwrap();
         assert_eq!(extended.target.focus, Some(CellCoord { row: 2, col: 2 }));
     }
 

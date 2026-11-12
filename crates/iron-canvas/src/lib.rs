@@ -9,9 +9,8 @@ mod selection;
 pub use iron_canvas_core::navigation::*;
 pub use selection::*;
 mod overlays;
-pub use interaction::{
-    AUTOFILL_HANDLE_PX, DisplayCell, FormulaRefHit, HostIntent, PointerAction, RefCorner, RefZone,
-};
+pub use interaction::{AUTOFILL_HANDLE_PX, DisplayCell, FormulaRefHit, HostIntent, PointerAction};
+pub use iron_canvas_core::scene_geometry::{RefCorner, RefZone};
 pub use overlays::{FormulaOverlay, OverlayError, OverlayState};
 
 use std::fmt;

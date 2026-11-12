@@ -1,9 +1,9 @@
 //! Host intents derived only from the committed worksheet snapshot.
 use crate::{CanvasSession, RenderBackend};
 use iron_canvas_core::{
-    CellCoord, PixelRect, Point, Side,
+    CellCoord, PixelRect, Point,
     geometry::constants::REF_HANDLE_HIT_PAD_PX,
-    scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment},
+    scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment, RefZone},
 };
 use iron_canvas_ironcalc::{
     WorksheetViewport,
@@ -24,23 +24,6 @@ pub struct DisplayCell<'a> {
     pub merged: Option<MergedCell>,
     pub fragment: RangeFragment,
     pub link: Option<&'a CellLinkView>,
-}
-
-/// Which part of a formula-reference rectangle the pointer hits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefZone {
-    Body,
-    Edge(Side),
-    Corner(RefCorner),
-}
-
-/// One of the four corners of a formula-reference rectangle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefCorner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
 }
 
 /// A draggable formula reference under the pointer in the committed frame.
@@ -106,7 +89,7 @@ impl<B: RenderBackend> CanvasSession<B> {
                 continue;
             }
             for fragment in geometry.fragments(reference.range).iter().rev() {
-                if let Some(zone) = classify_ref_zone(*fragment, point) {
+                if let Some(zone) = fragment.ref_zone(point, REF_HANDLE_HIT_PAD_PX) {
                     return Some(FormulaRefHit {
                         ref_idx,
                         zone,
@@ -182,7 +165,8 @@ impl<B: RenderBackend> CanvasSession<B> {
     /// Handle square around [`autofill_handle`](Self::autofill_handle)'s corner,
     /// sized [`AUTOFILL_HANDLE_PX`] per side.
     pub fn autofill_handle_rect(&self, range: GridRange) -> Option<PixelRect> {
-        autofill_handle_rect(self.committed_geometry()?, range)
+        self.committed_geometry()?
+            .autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
     }
     /// Header edge within `tolerance` of `point` from the committed frame.
     pub fn resize_target(&self, point: Point, tolerance: i32) -> Option<GridResize> {
@@ -367,63 +351,6 @@ impl<B: RenderBackend> CanvasSession<B> {
             }),
         }
     }
-}
-fn classify_ref_zone(fragment: RangeFragment, point: Point) -> Option<RefZone> {
-    let rect = fragment.rect;
-    let x = i64::from(point.x);
-    let y = i64::from(point.y);
-    let left = i64::from(rect.left());
-    let top = i64::from(rect.top());
-    let right = i64::from(rect.right());
-    let bottom = i64::from(rect.bottom());
-    let pad = i64::from(REF_HANDLE_HIT_PAD_PX);
-
-    if x < left - pad || x > right + pad || y < top - pad || y > bottom + pad {
-        return None;
-    }
-
-    let near_left = fragment.edges[Side::Left.index()] && (x - left).abs() <= pad;
-    let near_right = fragment.edges[Side::Right.index()] && (x - right).abs() <= pad;
-    let near_top = fragment.edges[Side::Top.index()] && (y - top).abs() <= pad;
-    let near_bottom = fragment.edges[Side::Bottom.index()] && (y - bottom).abs() <= pad;
-
-    let corner = match (near_top, near_right, near_bottom, near_left) {
-        (true, _, _, true) => Some(RefCorner::TopLeft),
-        (true, true, _, _) => Some(RefCorner::TopRight),
-        (_, _, true, true) => Some(RefCorner::BottomLeft),
-        (_, true, true, _) => Some(RefCorner::BottomRight),
-        _ => None,
-    };
-    if let Some(corner) = corner {
-        return Some(RefZone::Corner(corner));
-    }
-
-    if near_top {
-        return Some(RefZone::Edge(Side::Top));
-    }
-    if near_bottom {
-        return Some(RefZone::Edge(Side::Bottom));
-    }
-    if near_left {
-        return Some(RefZone::Edge(Side::Left));
-    }
-    if near_right {
-        return Some(RefZone::Edge(Side::Right));
-    }
-
-    Some(RefZone::Body)
-}
-
-pub(crate) fn autofill_handle_rect(geometry: &GridGeometry, range: GridRange) -> Option<PixelRect> {
-    let corner = geometry.autofill_handle(range)?;
-    Some(PixelRect {
-        top_left: Point {
-            x: corner.x - AUTOFILL_HANDLE_PX,
-            y: corner.y - AUTOFILL_HANDLE_PX,
-        },
-        width: AUTOFILL_HANDLE_PX,
-        height: AUTOFILL_HANDLE_PX,
-    })
 }
 pub(crate) fn merge_range(m: MergedCell) -> GridRange {
     GridRange {

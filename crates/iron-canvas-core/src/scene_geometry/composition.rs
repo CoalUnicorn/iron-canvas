@@ -260,6 +260,75 @@ pub struct RangeFragment {
     pub edges: [bool; 4],
 }
 
+/// Which part of a formula-reference rectangle the pointer hits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefZone {
+    Body,
+    Edge(Side),
+    Corner(RefCorner),
+}
+
+/// One of the four corners of a formula-reference rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl RangeFragment {
+    /// Classify a point within `pad` pixels of this fragment's edges.
+    ///
+    /// A point outside the padded rectangle returns `None`. A clipped edge
+    /// cannot be a target, so its side is ignored.
+    pub fn ref_zone(self, point: Point, pad: i32) -> Option<RefZone> {
+        let rect = self.rect;
+        let x = i64::from(point.x);
+        let y = i64::from(point.y);
+        let left = i64::from(rect.left());
+        let top = i64::from(rect.top());
+        let right = i64::from(rect.right());
+        let bottom = i64::from(rect.bottom());
+        let pad = i64::from(pad);
+
+        if x < left - pad || x > right + pad || y < top - pad || y > bottom + pad {
+            return None;
+        }
+
+        let near_left = self.edges[Side::Left.index()] && (x - left).abs() <= pad;
+        let near_right = self.edges[Side::Right.index()] && (x - right).abs() <= pad;
+        let near_top = self.edges[Side::Top.index()] && (y - top).abs() <= pad;
+        let near_bottom = self.edges[Side::Bottom.index()] && (y - bottom).abs() <= pad;
+
+        let corner = match (near_top, near_right, near_bottom, near_left) {
+            (true, _, _, true) => Some(RefCorner::TopLeft),
+            (true, true, _, _) => Some(RefCorner::TopRight),
+            (_, _, true, true) => Some(RefCorner::BottomLeft),
+            (_, true, true, _) => Some(RefCorner::BottomRight),
+            _ => None,
+        };
+        if let Some(corner) = corner {
+            return Some(RefZone::Corner(corner));
+        }
+
+        if near_top {
+            return Some(RefZone::Edge(Side::Top));
+        }
+        if near_bottom {
+            return Some(RefZone::Edge(Side::Bottom));
+        }
+        if near_left {
+            return Some(RefZone::Edge(Side::Left));
+        }
+        if near_right {
+            return Some(RefZone::Edge(Side::Right));
+        }
+
+        Some(RefZone::Body)
+    }
+}
+
 /// Build a [`Side`]-keyed edge array from a per-side predicate.
 fn side_flags(mut edge: impl FnMut(Side) -> bool) -> [bool; 4] {
     let mut edges = [false; 4];
@@ -440,6 +509,21 @@ impl GridGeometry {
         })
     }
 
+    /// Handle square around [`autofill_handle`](Self::autofill_handle)'s
+    /// bottom-right corner. `handle_px` is the size on each side of the
+    /// corner. The result is not clipped to the viewport.
+    pub fn autofill_handle_rect(&self, range: GridRange, handle_px: i32) -> Option<PixelRect> {
+        let corner = self.autofill_handle(range)?;
+        Some(PixelRect {
+            top_left: Point {
+                x: corner.x - handle_px,
+                y: corner.y - handle_px,
+            },
+            width: handle_px,
+            height: handle_px,
+        })
+    }
+
     /// Header edge within `tolerance` of `point`, named by the slot it trails.
     /// Only the column header strip (`point.y < origin.y`) and row header strip
     /// (`point.x < origin.x`) are considered, mirroring hit-test priority.
@@ -551,6 +635,30 @@ mod tests {
                 .map(|part| cell_count(*part))
                 .sum::<i64>(),
             14
+        );
+    }
+
+    #[test]
+    fn autofill_handle_rect_wraps_the_range_corner() {
+        let axis = || sample_bands(1, 5, 0, 0, 100, 0, |_| Ok::<_, ()>(20.0)).unwrap();
+        let geometry = GridGeometry::new(
+            PixelRect {
+                top_left: Point::default(),
+                width: 100,
+                height: 100,
+            },
+            Point::default(),
+            axis(),
+            axis(),
+        );
+        let range = range(1, 1, 2, 2);
+        assert_eq!(
+            geometry.autofill_handle_rect(range, 6),
+            Some(PixelRect {
+                top_left: Point { x: 34, y: 34 },
+                width: 6,
+                height: 6,
+            })
         );
     }
 

@@ -6,7 +6,7 @@
 
 use crate::{
     GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, Outcome, Pane,
-    RevealOutcome, RevealTarget, SkipReason, ViewIdentity, apply_navigation,
+    RevealOutcome, RevealTarget, SkipReason, ViewIdentity,
 };
 use iron_canvas_core::{
     AxisExtents, AxisScroll, CellCoord, RunAxis, ScrollAxisWindow, ScrollExtents, ScrollPosition,
@@ -275,7 +275,7 @@ impl NavigationController {
                 self.scroll_pixels(model, identity, dx, dy, axes, pane)
             }
             GridCommand::Navigate(intent) => {
-                let result = match apply_navigation(model, intent, pane.height) {
+                let result = match self.apply(model, intent, pane.height) {
                     Ok(result) => result,
                     Err(error) => {
                         // The engine can move before it reports an error. Follow
