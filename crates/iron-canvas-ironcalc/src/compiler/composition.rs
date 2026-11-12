@@ -49,19 +49,9 @@ pub(super) fn prepare(
     viewport: WorksheetViewport,
     metrics: &dyn TextMetrics,
 ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-    let WorksheetContext {
-        workbook,
-        sheet,
-        theme,
-    } = context;
     let mut attempt = Attempt::new(context, metrics)?;
     let (frozen, merges) = read_structure(&attempt, viewport)?;
-    let mut dimensions = Dimensions {
-        workbook,
-        sheet,
-        rows: HashMap::new(),
-        cols: HashMap::new(),
-    };
+    let mut dimensions = Dimensions::default();
     let geometry = prepare_geometry(&mut attempt, viewport, frozen, &mut dimensions)?;
 
     // Draw ordinary cells first. Merges cover their contents and reuse their records.
@@ -75,7 +65,10 @@ pub(super) fn prepare(
     )?;
     scene
         .passes
-        .push(paint_headers_and_separators(&geometry, theme));
+        .push(paint_headers_and_separators(
+            &geometry,
+            attempt.context.theme,
+        ));
 
     // Keep query data in engine types. All reads stop before staging starts.
     Ok(PreparedWorksheet {
@@ -156,7 +149,7 @@ fn read_structure(
 /// for exports; a nonzero offset there is rejected.
 fn validate_scroll_axis(
     attempt: &Attempt<'_, '_>,
-    dimensions: &mut Dimensions<'_, '_>,
+    dimensions: &mut Dimensions,
     axis: Axis,
     first: i32,
     offset: i32,
@@ -173,7 +166,12 @@ fn validate_scroll_axis(
         return Ok(());
     }
     let extent = dimensions
-        .extent(axis, first)
+        .extent(
+            attempt.context.workbook,
+            attempt.context.sheet,
+            axis,
+            first,
+        )
         .map_err(|error| attempt.error(cell, CellReadOperation::Request, error))?;
     let extent = extent.round() as i32;
     if first <= frozen {
@@ -207,9 +205,11 @@ fn prepare_geometry(
     attempt: &mut Attempt<'_, '_>,
     viewport: WorksheetViewport,
     frozen: FrozenAxes,
-    dimensions: &mut Dimensions<'_, '_>,
+    dimensions: &mut Dimensions,
 ) -> Result<GridGeometry, WorksheetCompileError> {
     let first = viewport.scroll.first_cell;
+    let workbook = attempt.context.workbook;
+    let sheet = attempt.context.sheet;
     validate_scroll_axis(
         attempt,
         dimensions,
@@ -242,7 +242,7 @@ fn prepare_geometry(
         header_height,
         viewport.height - header_height,
         viewport.scroll.offset_y,
-        |i| dimensions.extent(Axis::Row, i),
+        |i| dimensions.extent(workbook, sheet, Axis::Row, i),
     )
     .map_err(|e| axis_error(attempt.context.sheet, first, Axis::Row, e))?;
     let columns = sample_bands(
@@ -252,7 +252,7 @@ fn prepare_geometry(
         header_width,
         viewport.width - header_width,
         viewport.scroll.offset_x,
-        |i| dimensions.extent(Axis::Column, i),
+        |i| dimensions.extent(workbook, sheet, Axis::Column, i),
     )
     .map_err(|e| axis_error(attempt.context.sheet, first, Axis::Column, e))?;
     let clip = PixelRect {
@@ -272,8 +272,10 @@ fn paint_cells(
     geometry: &GridGeometry,
     frozen: FrozenAxes,
     merges: &[MergedCell],
-    dimensions: &mut Dimensions<'_, '_>,
+    dimensions: &mut Dimensions,
 ) -> Result<GridScene, WorksheetCompileError> {
+    let workbook = attempt.context.workbook;
+    let sheet = attempt.context.sheet;
     let cell_count: usize = geometry
         .panes
         .iter()
@@ -305,7 +307,7 @@ fn paint_cells(
             let spill =
                 attempt.plan_spill(row, &pane.columns, pane.clip, limits, merges, |index| {
                     dimensions
-                        .extent(Axis::Column, index)
+                        .extent(workbook, sheet, Axis::Column, index)
                         .map(|value| value as i32)
                 })?;
             for col in pane.columns.iter() {
@@ -354,7 +356,7 @@ fn paint_merges(
     attempt: &mut Attempt<'_, '_>,
     geometry: &GridGeometry,
     merges: &[MergedCell],
-    dimensions: &mut Dimensions<'_, '_>,
+    dimensions: &mut Dimensions,
     scene: &mut GridScene,
 ) -> Result<(), WorksheetCompileError> {
     // Merges cover the completed ordinary-cell passes. Each pane uses the
@@ -374,7 +376,13 @@ fn paint_merges(
                 .find(|c| c.index == fragment.range.first.col)
                 .expect("fragment column belongs to pane");
             let logical = dimensions
-                .logical_rect(*merge, row, col)
+                .logical_rect(
+                    attempt.context.workbook,
+                    attempt.context.sheet,
+                    *merge,
+                    row,
+                    col,
+                )
                 .map_err(|e| attempt.error(range.first, CellReadOperation::Merges, e))?;
             let mut merged_passes = new_passes();
             for pass in &mut merged_passes {
@@ -637,14 +645,23 @@ fn headers(out: &mut SceneBuilder, geometry: &GridGeometry, theme: &CanvasTheme)
     out.stroke_line(Side::Bottom.line(top), &theme.header_border_color, 1.0);
     out.stroke_line(Side::Right.line(left), &theme.header_border_color, 1.0);
 }
-struct Dimensions<'w, 'm> {
-    workbook: &'w UserModel<'m>,
-    sheet: u32,
+/// Cached rounded axis extents for one compilation.
+///
+/// The cache is source agnostic. Each read names the workbook and sheet that
+/// supply missing extents, so the cache borrows nothing.
+#[derive(Default)]
+struct Dimensions {
     rows: HashMap<i32, i32>,
     cols: HashMap<i32, i32>,
 }
-impl Dimensions<'_, '_> {
-    fn extent(&mut self, axis: Axis, index: i32) -> Result<f64, String> {
+impl Dimensions {
+    fn extent(
+        &mut self,
+        workbook: &UserModel<'_>,
+        sheet: u32,
+        axis: Axis,
+        index: i32,
+    ) -> Result<f64, String> {
         let dimensions = match axis {
             Axis::Row => &mut self.rows,
             Axis::Column => &mut self.cols,
@@ -653,8 +670,8 @@ impl Dimensions<'_, '_> {
             return Ok(f64::from(*v));
         }
         let value = match axis {
-            Axis::Row => self.workbook.get_row_height(self.sheet, index)?,
-            Axis::Column => self.workbook.get_column_width(self.sheet, index)?,
+            Axis::Row => workbook.get_row_height(sheet, index)?,
+            Axis::Column => workbook.get_column_width(sheet, index)?,
         };
         if !value.is_finite() || value < 0.0 || value.round() > f64::from(i32::MAX) {
             return Err("invalid axis extent".into());
@@ -663,33 +680,54 @@ impl Dimensions<'_, '_> {
         dimensions.insert(index, value);
         Ok(f64::from(value))
     }
-    fn sum(&mut self, axis: Axis, first: i32, end: i32) -> Result<i32, String> {
+    fn sum(
+        &mut self,
+        workbook: &UserModel<'_>,
+        sheet: u32,
+        axis: Axis,
+        first: i32,
+        end: i32,
+    ) -> Result<i32, String> {
         let mut total = 0_i32;
         for i in first..end {
             total = total
-                .checked_add(self.extent(axis, i)? as i32)
+                .checked_add(self.extent(workbook, sheet, axis, i)? as i32)
                 .ok_or("merge extent overflow")?;
         }
         Ok(total)
     }
     fn logical_rect(
         &mut self,
+        workbook: &UserModel<'_>,
+        sheet: u32,
         merge: MergedCell,
         row: &AxisCell,
         col: &AxisCell,
     ) -> Result<PixelRect, String> {
         let x = col
             .start
-            .checked_sub(self.sum(Axis::Column, merge.column, col.index)?)
+            .checked_sub(self.sum(workbook, sheet, Axis::Column, merge.column, col.index)?)
             .ok_or("merge position overflow")?;
         let y = row
             .start
-            .checked_sub(self.sum(Axis::Row, merge.row, row.index)?)
+            .checked_sub(self.sum(workbook, sheet, Axis::Row, merge.row, row.index)?)
             .ok_or("merge position overflow")?;
         let rect = PixelRect {
             top_left: Point { x, y },
-            width: self.sum(Axis::Column, merge.column, merge.column + merge.width)?,
-            height: self.sum(Axis::Row, merge.row, merge.row + merge.height)?,
+            width: self.sum(
+                workbook,
+                sheet,
+                Axis::Column,
+                merge.column,
+                merge.column + merge.width,
+            )?,
+            height: self.sum(
+                workbook,
+                sheet,
+                Axis::Row,
+                merge.row,
+                merge.row + merge.height,
+            )?,
         };
         if !rect.is_valid() {
             return Err("merge rectangle overflow".into());
