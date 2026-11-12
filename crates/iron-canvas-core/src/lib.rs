@@ -28,5 +28,5 @@ pub use theme::{CanvasTheme, ThemeVariables};
 pub use scene_geometry::CellCoord;
 pub use scroll::{
     AxisExtents, AxisRun, AxisScroll, ExtentRun, RunAxis, RunAxisError, ScrollAxisWindow,
-    ScrollPosition, move_position, normalize_position,
+    ScrollExtents, ScrollPosition,
 };

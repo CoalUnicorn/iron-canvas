@@ -25,6 +25,61 @@ impl ScrollPosition {
             offset_y: 0,
         }
     }
+
+    /// Clamp both axes to a legal cell and offset.
+    pub fn normalized<R: AxisExtents, C: AxisExtents>(
+        self,
+        extents: ScrollExtents<'_, R, C>,
+    ) -> Self {
+        let row = extents
+            .row_window
+            .normalize(self.first_cell.row, self.offset_y, extents.rows);
+        let column =
+            extents
+                .column_window
+                .normalize(self.first_cell.col, self.offset_x, extents.columns);
+        Self {
+            first_cell: CellCoord {
+                row: row.first,
+                col: column.first,
+            },
+            offset_x: column.offset,
+            offset_y: row.offset,
+        }
+    }
+
+    /// Move both axes. Positive deltas move content left and up.
+    pub fn moved<R: AxisExtents, C: AxisExtents>(
+        self,
+        delta_x: i32,
+        delta_y: i32,
+        extents: ScrollExtents<'_, R, C>,
+        pane_width: i32,
+        pane_height: i32,
+    ) -> Self {
+        let row = extents.row_window.moved(
+            self.first_cell.row,
+            self.offset_y,
+            delta_y,
+            extents.rows,
+            pane_height,
+        );
+        let column = extents.column_window.moved(
+            self.first_cell.col,
+            self.offset_x,
+            delta_x,
+            extents.columns,
+            pane_width,
+        );
+        Self {
+            first_cell: CellCoord {
+                row: row.first,
+                col: column.first,
+            },
+            offset_x: column.offset,
+            offset_y: row.offset,
+        }
+    }
 }
 
 /// Legal scrolling indices on one axis. `first` follows the frozen band.
@@ -51,6 +106,79 @@ impl ScrollAxisWindow {
     pub const fn is_empty(self) -> bool {
         self.first > self.last
     }
+
+    /// Pixels of scrolling content inside this window.
+    pub fn scrolling_extent(self, extents: &impl AxisExtents) -> i64 {
+        if self.is_empty() {
+            return 0;
+        }
+        (extents.total_extent() - extents.extent_before(self.first)).max(0)
+    }
+
+    /// Clamp a requested axis position to a legal cell and offset.
+    ///
+    /// A negative offset moves backward across cell boundaries. An offset at
+    /// or past the end clamps to the last visible cell. Zero-sized cells are
+    /// skipped.
+    pub fn normalize(self, first: i32, offset: i32, extents: &impl AxisExtents) -> AxisScroll {
+        if self.is_empty() {
+            return AxisScroll {
+                first: self.last,
+                offset: 0,
+            };
+        }
+        let total = self.scrolling_extent(extents);
+        if total <= 0 {
+            return AxisScroll {
+                first: self.first,
+                offset: 0,
+            };
+        }
+        let first = first.clamp(self.first, self.last);
+        let distance =
+            extents.extent_before(first) - extents.extent_before(self.first) + i64::from(offset);
+        locate(distance.clamp(0, total - 1), extents, self)
+    }
+
+    /// Move an axis position by a signed pixel delta.
+    ///
+    /// The escape distance is limited to `[0, max(0, E - P)]`, where `E` is
+    /// the scrolling extent and `P` is the pane extent. A zero pane keeps the
+    /// position unchanged because a frozen band covers the axis.
+    pub fn moved(
+        self,
+        first: i32,
+        offset: i32,
+        delta: i32,
+        extents: &impl AxisExtents,
+        pane: i32,
+    ) -> AxisScroll {
+        let current = self.normalize(first, offset, extents);
+        if self.is_empty() || pane <= 0 {
+            return current;
+        }
+        let total = self.scrolling_extent(extents);
+        if total <= 0 {
+            return current;
+        }
+        let max_distance = (total - i64::from(pane)).max(0);
+        let distance = (extents.extent_before(current.first) - extents.extent_before(self.first)
+            + i64::from(current.offset))
+        .saturating_add(i64::from(delta))
+        .clamp(0, max_distance);
+        locate(distance, extents, self)
+    }
+
+    /// Apply the pane end limit without new input.
+    pub fn clamp_end(
+        self,
+        first: i32,
+        offset: i32,
+        extents: &impl AxisExtents,
+        pane: i32,
+    ) -> AxisScroll {
+        self.moved(first, offset, 0, extents, pane)
+    }
 }
 
 /// A normalized position on one axis.
@@ -74,13 +202,40 @@ pub trait AxisExtents {
     fn locate(&self, distance: i64, window: ScrollAxisWindow) -> Option<(i32, i32)>;
 }
 
-/// Pixels of scrolling content inside `window`.
-pub fn scrolling_extent(extents: &impl AxisExtents, window: ScrollAxisWindow) -> i64 {
-    if window.is_empty() {
-        return 0;
-    }
-    (extents.total_extent() - extents.extent_before(window.first)).max(0)
+/// Borrowed extents and legal windows for both scroll axes.
+///
+/// The four inputs always travel together. This value prevents a row extent
+/// from reaching a column call and keeps two-axis calls short.
+pub struct ScrollExtents<'a, R: AxisExtents, C: AxisExtents> {
+    pub rows: &'a R,
+    pub row_window: ScrollAxisWindow,
+    pub columns: &'a C,
+    pub column_window: ScrollAxisWindow,
 }
+
+impl<'a, R: AxisExtents, C: AxisExtents> ScrollExtents<'a, R, C> {
+    pub fn new(
+        rows: &'a R,
+        row_window: ScrollAxisWindow,
+        columns: &'a C,
+        column_window: ScrollAxisWindow,
+    ) -> Self {
+        Self {
+            rows,
+            row_window,
+            columns,
+            column_window,
+        }
+    }
+}
+
+impl<'a, R: AxisExtents, C: AxisExtents> Clone for ScrollExtents<'a, R, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R: AxisExtents, C: AxisExtents> Copy for ScrollExtents<'_, R, C> {}
 
 fn locate(distance: i64, extents: &impl AxisExtents, window: ScrollAxisWindow) -> AxisScroll {
     match extents.locate(distance, window) {
@@ -89,139 +244,6 @@ fn locate(distance: i64, extents: &impl AxisExtents, window: ScrollAxisWindow) -
             first: window.first,
             offset: 0,
         },
-    }
-}
-
-/// Clamp a requested position to a legal cell and offset.
-///
-/// A negative offset moves backward across cell boundaries. An offset at or
-/// past the end clamps to the last visible cell. Zero-sized cells are skipped.
-pub fn normalize_axis(
-    first: i32,
-    offset: i32,
-    extents: &impl AxisExtents,
-    window: ScrollAxisWindow,
-) -> AxisScroll {
-    if window.is_empty() {
-        return AxisScroll {
-            first: window.last,
-            offset: 0,
-        };
-    }
-    let total = scrolling_extent(extents, window);
-    if total <= 0 {
-        return AxisScroll {
-            first: window.first,
-            offset: 0,
-        };
-    }
-    let first = first.clamp(window.first, window.last);
-    let distance =
-        extents.extent_before(first) - extents.extent_before(window.first) + i64::from(offset);
-    locate(distance.clamp(0, total - 1), extents, window)
-}
-
-/// Move an axis position by a signed pixel delta.
-///
-/// The escape distance is limited to `[0, max(0, E - P)]`, where `E` is the
-/// scrolling extent and `P` is the pane extent. A zero pane keeps the position
-/// unchanged because a frozen band covers the axis.
-pub fn move_axis(
-    first: i32,
-    offset: i32,
-    delta: i32,
-    extents: &impl AxisExtents,
-    window: ScrollAxisWindow,
-    pane: i32,
-) -> AxisScroll {
-    let current = normalize_axis(first, offset, extents, window);
-    if window.is_empty() || pane <= 0 {
-        return current;
-    }
-    let total = scrolling_extent(extents, window);
-    if total <= 0 {
-        return current;
-    }
-    let max_distance = (total - i64::from(pane)).max(0);
-    let distance = (extents.extent_before(current.first) - extents.extent_before(window.first)
-        + i64::from(current.offset))
-    .saturating_add(i64::from(delta))
-    .clamp(0, max_distance);
-    locate(distance, extents, window)
-}
-
-/// Apply the pane end limit without new input.
-pub fn clamp_axis_end(
-    first: i32,
-    offset: i32,
-    extents: &impl AxisExtents,
-    window: ScrollAxisWindow,
-    pane: i32,
-) -> AxisScroll {
-    move_axis(first, offset, 0, extents, window, pane)
-}
-
-/// Normalize both axes of a scroll position.
-pub fn normalize_position(
-    position: ScrollPosition,
-    rows: &impl AxisExtents,
-    row_window: ScrollAxisWindow,
-    columns: &impl AxisExtents,
-    column_window: ScrollAxisWindow,
-) -> ScrollPosition {
-    let row = normalize_axis(position.first_cell.row, position.offset_y, rows, row_window);
-    let column = normalize_axis(
-        position.first_cell.col,
-        position.offset_x,
-        columns,
-        column_window,
-    );
-    ScrollPosition {
-        first_cell: CellCoord {
-            row: row.first,
-            col: column.first,
-        },
-        offset_x: column.offset,
-        offset_y: row.offset,
-    }
-}
-
-/// Move both axes. Positive deltas move content left and up.
-#[allow(clippy::too_many_arguments)]
-pub fn move_position(
-    position: ScrollPosition,
-    delta_x: i32,
-    delta_y: i32,
-    rows: &impl AxisExtents,
-    row_window: ScrollAxisWindow,
-    columns: &impl AxisExtents,
-    column_window: ScrollAxisWindow,
-    pane_width: i32,
-    pane_height: i32,
-) -> ScrollPosition {
-    let row = move_axis(
-        position.first_cell.row,
-        position.offset_y,
-        delta_y,
-        rows,
-        row_window,
-        pane_height,
-    );
-    let column = move_axis(
-        position.first_cell.col,
-        position.offset_x,
-        delta_x,
-        columns,
-        column_window,
-        pane_width,
-    );
-    ScrollPosition {
-        first_cell: CellCoord {
-            row: row.first,
-            col: column.first,
-        },
-        offset_x: column.offset,
-        offset_y: row.offset,
     }
 }
 
@@ -513,14 +535,14 @@ mod tests {
     fn crossing_a_boundary_forward_and_back_keeps_the_example_position() {
         let axis = TestAxis(vec![20, 30]);
         assert_eq!(
-            move_axis(1, 7, 15, &axis, window(1, 2), 10),
+            window(1, 2).moved(1, 7, 15, &axis, 10),
             AxisScroll {
                 first: 2,
                 offset: 2
             }
         );
         assert_eq!(
-            move_axis(2, 2, -3, &axis, window(1, 2), 10),
+            window(1, 2).moved(2, 2, -3, &axis, 10),
             AxisScroll {
                 first: 1,
                 offset: 19
@@ -532,28 +554,28 @@ mod tests {
     fn zero_sized_cells_are_skipped_in_both_directions() {
         let axis = TestAxis(vec![0, 0, 20, 0, 30]);
         assert_eq!(
-            normalize_axis(1, 0, &axis, window(1, 5)),
+            window(1, 5).normalize(1, 0, &axis),
             AxisScroll {
                 first: 3,
                 offset: 0
             }
         );
         assert_eq!(
-            normalize_axis(5, 0, &axis, window(1, 5)),
+            window(1, 5).normalize(5, 0, &axis),
             AxisScroll {
                 first: 5,
                 offset: 0
             }
         );
         assert_eq!(
-            move_axis(3, 0, -5, &axis, window(1, 5), 10),
+            window(1, 5).moved(3, 0, -5, &axis, 10),
             AxisScroll {
                 first: 3,
                 offset: 0
             }
         );
         assert_eq!(
-            move_axis(3, 0, 25, &axis, window(1, 5), 10),
+            window(1, 5).moved(3, 0, 25, &axis, 10),
             AxisScroll {
                 first: 5,
                 offset: 5
@@ -565,14 +587,14 @@ mod tests {
     fn empty_axes_keep_a_legal_first_index_and_zero_offset() {
         let axis = TestAxis(vec![0, 0, 0]);
         assert_eq!(
-            normalize_axis(2, 9, &axis, window(1, 3)),
+            window(1, 3).normalize(2, 9, &axis),
             AxisScroll {
                 first: 1,
                 offset: 0
             }
         );
         assert_eq!(
-            move_axis(2, 9, 100, &axis, window(1, 3), 50),
+            window(1, 3).moved(2, 9, 100, &axis, 50),
             AxisScroll {
                 first: 1,
                 offset: 0
@@ -580,14 +602,14 @@ mod tests {
         );
         // Every index is frozen: the window is empty and uses the last legal index.
         assert_eq!(
-            normalize_axis(9, 9, &axis, ScrollAxisWindow::after_frozen(3, 3)),
+            ScrollAxisWindow::after_frozen(3, 3).normalize(9, 9, &axis),
             AxisScroll {
                 first: 3,
                 offset: 0
             }
         );
         assert_eq!(
-            move_axis(1, 0, 100, &axis, ScrollAxisWindow::after_frozen(3, 3), 50),
+            ScrollAxisWindow::after_frozen(3, 3).moved(1, 0, 100, &axis, 50),
             AxisScroll {
                 first: 3,
                 offset: 0
@@ -599,14 +621,14 @@ mod tests {
     fn end_limit_keeps_the_last_cell_at_the_pane_edge() {
         let axis = TestAxis(vec![10; 10]);
         assert_eq!(
-            move_axis(1, 0, 1_000, &axis, window(1, 10), 25),
+            window(1, 10).moved(1, 0, 1_000, &axis, 25),
             AxisScroll {
                 first: 8,
                 offset: 5
             }
         );
         assert_eq!(
-            clamp_axis_end(10, 0, &axis, window(1, 10), 25),
+            window(1, 10).clamp_end(10, 0, &axis, 25),
             AxisScroll {
                 first: 8,
                 offset: 5
@@ -614,7 +636,7 @@ mod tests {
         );
         // A pane larger than the content keeps the first scrolling cell.
         assert_eq!(
-            move_axis(1, 0, 1_000, &axis, window(1, 10), 200),
+            window(1, 10).moved(1, 0, 1_000, &axis, 200),
             AxisScroll {
                 first: 1,
                 offset: 0
@@ -622,7 +644,7 @@ mod tests {
         );
         // A covering frozen band preserves the position.
         assert_eq!(
-            move_axis(4, 3, 1_000, &axis, window(1, 10), 0),
+            window(1, 10).moved(4, 3, 1_000, &axis, 0),
             AxisScroll {
                 first: 4,
                 offset: 3
@@ -634,21 +656,21 @@ mod tests {
     fn frozen_window_starts_after_the_frozen_band() {
         let axis = TestAxis(vec![10; 10]);
         assert_eq!(
-            move_axis(3, 0, -100, &axis, ScrollAxisWindow::after_frozen(2, 10), 25),
+            ScrollAxisWindow::after_frozen(2, 10).moved(3, 0, -100, &axis, 25),
             AxisScroll {
                 first: 3,
                 offset: 0
             }
         );
         assert_eq!(
-            clamp_axis_end(10, 0, &axis, ScrollAxisWindow::after_frozen(2, 10), 25),
+            ScrollAxisWindow::after_frozen(2, 10).clamp_end(10, 0, &axis, 25),
             AxisScroll {
                 first: 8,
                 offset: 5
             }
         );
         assert_eq!(
-            scrolling_extent(&axis, ScrollAxisWindow::after_frozen(2, 10)),
+            ScrollAxisWindow::after_frozen(2, 10).scrolling_extent(&axis),
             80
         );
     }
@@ -656,11 +678,11 @@ mod tests {
     #[test]
     fn large_offsets_clamp_without_overflow() {
         let axis = TestAxis(vec![i32::MAX, 10]);
-        let result = move_axis(1, i32::MAX - 1, i32::MAX, &axis, window(1, 2), 10);
+        let result = window(1, 2).moved(1, i32::MAX - 1, i32::MAX, &axis, 10);
         assert!(result.first >= 1 && result.first <= 2);
         assert!(result.offset >= 0);
         assert_eq!(
-            move_axis(2, 0, i32::MIN, &axis, window(1, 2), 10),
+            window(1, 2).moved(2, 0, i32::MIN, &axis, 10),
             AxisScroll {
                 first: 1,
                 offset: 0
@@ -673,21 +695,12 @@ mod tests {
         let rows = TestAxis(vec![20, 30, 40]);
         let columns = TestAxis(vec![50, 60, 70]);
         let start = ScrollPosition::aligned(CellCoord { row: 1, col: 1 });
-        let moved = move_position(
-            start,
-            60,
-            35,
-            &rows,
-            window(1, 3),
-            &columns,
-            window(1, 3),
-            120,
-            50,
-        );
+        let extents = ScrollExtents::new(&rows, window(1, 3), &columns, window(1, 3));
+        let moved = start.moved(60, 35, extents, 120, 50);
         assert_eq!(moved.first_cell, CellCoord { row: 2, col: 2 });
         assert_eq!(moved.offset_y, 15);
         assert_eq!(moved.offset_x, 10);
-        let normalized = normalize_position(moved, &rows, window(1, 3), &columns, window(1, 3));
+        let normalized = moved.normalized(extents);
         assert_eq!(normalized, moved);
     }
 
@@ -775,20 +788,20 @@ mod tests {
             for first in 1..=6 {
                 for offset in [0, 1, 24, 100] {
                     assert_eq!(
-                        normalize_axis(first, offset, &explicit, window),
-                        normalize_axis(first, offset, &axis, window),
+                        window.normalize(first, offset, &explicit),
+                        window.normalize(first, offset, &axis),
                         "{first} {offset} {window:?}"
                     );
                     assert_eq!(
-                        move_axis(first, offset, 37, &explicit, window, 64),
-                        move_axis(first, offset, 37, &axis, window, 64),
+                        window.moved(first, offset, 37, &explicit, 64),
+                        window.moved(first, offset, 37, &axis, 64),
                         "{first} {offset} {window:?}"
                     );
                 }
             }
             assert_eq!(
-                scrolling_extent(&explicit, window),
-                scrolling_extent(&axis, window)
+                window.scrolling_extent(&explicit),
+                window.scrolling_extent(&axis)
             );
         }
     }

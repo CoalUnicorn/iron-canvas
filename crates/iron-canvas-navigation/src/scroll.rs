@@ -8,10 +8,8 @@ use crate::{
     GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, Outcome, Pane,
     RevealOutcome, RevealTarget, SkipReason, ViewIdentity, apply_navigation,
 };
-use iron_canvas_core::scroll::scrolling_extent;
 use iron_canvas_core::{
-    AxisExtents, AxisScroll, CellCoord, RunAxis, ScrollAxisWindow, ScrollPosition, move_position,
-    normalize_position,
+    AxisExtents, AxisScroll, CellCoord, RunAxis, ScrollAxisWindow, ScrollExtents, ScrollPosition,
 };
 use iron_canvas_ironcalc::WorksheetAxes;
 use ironcalc_base::UserModel;
@@ -127,13 +125,12 @@ impl NavigationController {
             }
         });
         let aligned = ScrollPosition::aligned(engine_position);
-        let position = normalize_position(
-            aligned,
+        let position = aligned.normalized(ScrollExtents::new(
             &axes.rows,
             row_window(axes, pane.frozen_rows),
             &axes.cols,
             column_window(axes, pane.frozen_columns),
-        );
+        ));
         let mut state = ViewState::new(position);
         let changed = position != aligned;
         if changed {
@@ -190,23 +187,19 @@ impl NavigationController {
         let mut position = state.position;
         let row_window = row_window(axes, pane.frozen_rows);
         let column_window = column_window(axes, pane.frozen_columns);
-        let row_limit = scrolling_extent(&axes.rows, row_window) + i64::from(pane.height.max(0));
+        let row_limit = row_window.scrolling_extent(&axes.rows) + i64::from(pane.height.max(0));
         let column_limit =
-            scrolling_extent(&axes.cols, column_window) + i64::from(pane.width.max(0));
+            column_window.scrolling_extent(&axes.cols) + i64::from(pane.width.max(0));
         let total_y = state.fractional_y + dy;
         let total_x = state.fractional_x + dx;
         let (whole_y, remainder_y) = split_delta(total_y, row_limit);
         let (whole_x, remainder_x) = split_delta(total_x, column_limit);
         state.fractional_y = remainder_y;
         state.fractional_x = remainder_x;
-        let next = move_position(
-            position,
+        let next = position.moved(
             whole_x,
             whole_y,
-            &axes.rows,
-            row_window,
-            &axes.cols,
-            column_window,
+            ScrollExtents::new(&axes.rows, row_window, &axes.cols, column_window),
             pane.width,
             pane.height,
         );
@@ -545,8 +538,12 @@ impl NavigationController {
     ) -> ScrollPosition {
         let row_window = row_window(axes, pane.frozen_rows);
         let column_window = column_window(axes, pane.frozen_columns);
-        let normalized =
-            normalize_position(position, &axes.rows, row_window, &axes.cols, column_window);
+        let normalized = position.normalized(ScrollExtents::new(
+            &axes.rows,
+            row_window,
+            &axes.cols,
+            column_window,
+        ));
         if clamp_end {
             clamp_end_position(
                 normalized,
@@ -661,7 +658,7 @@ fn clears_fraction(
     if pane <= 0 || window.is_empty() {
         return true;
     }
-    let total = scrolling_extent(axis, window);
+    let total = window.scrolling_extent(axis);
     let max = (total - i64::from(pane)).max(0);
     let current = distance(axis, window, first, offset);
     (current <= 0 && delta < 0.0) || (current >= max && delta > 0.0)
@@ -709,7 +706,7 @@ fn clamp_axis(
     if pane <= 0 || window.is_empty() {
         return AxisScroll { first, offset };
     }
-    let total = scrolling_extent(axis, window);
+    let total = window.scrolling_extent(axis);
     if total <= 0 {
         return AxisScroll {
             first: window.first,
@@ -768,7 +765,7 @@ fn reveal_axis(
         return Err(GridError::NotVisible);
     }
     let pane = i64::from(pane);
-    let total = scrolling_extent(axis, window);
+    let total = window.scrolling_extent(axis);
     let max = (total - pane).max(0);
     let fully_visible = target_start >= start && target_end <= start + pane;
     if fully_visible {

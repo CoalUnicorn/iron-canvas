@@ -14,7 +14,7 @@ pub use iron_canvas_core::Axis;
 pub use iron_canvas_core::scroll::AxisRun;
 use iron_canvas_core::{
     ScrollAxisWindow,
-    scroll::{ExtentRun, RunAxis, RunAxisError, scrolling_extent},
+    scroll::{ExtentRun, RunAxis, RunAxisError},
 };
 use ironcalc_base::{UserModel, types::Worksheet};
 
@@ -307,18 +307,12 @@ impl WorksheetAxes {
 
     /// Scrolling extent for the row axis.
     pub fn scrolling_rows(&self, frozen_rows: i32) -> i64 {
-        scrolling_extent(
-            &self.rows,
-            ScrollAxisWindow::after_frozen(frozen_rows, LAST_ROW),
-        )
+        ScrollAxisWindow::after_frozen(frozen_rows, LAST_ROW).scrolling_extent(&self.rows)
     }
 
     /// Scrolling extent for the column axis.
     pub fn scrolling_columns(&self, frozen_columns: i32) -> i64 {
-        scrolling_extent(
-            &self.cols,
-            ScrollAxisWindow::after_frozen(frozen_columns, LAST_COLUMN),
-        )
+        ScrollAxisWindow::after_frozen(frozen_columns, LAST_COLUMN).scrolling_extent(&self.cols)
     }
 }
 
@@ -326,7 +320,7 @@ impl WorksheetAxes {
 mod tests {
     use super::*;
     use iron_canvas_core::AxisExtents;
-    use iron_canvas_core::scroll::{ScrollPosition, move_axis, normalize_axis, normalize_position};
+    use iron_canvas_core::scroll::{ScrollExtents, ScrollPosition};
 
     fn row_run(first: i32, last: i32, size: f64) -> SizeRun {
         SizeRun { first, last, size }
@@ -654,14 +648,14 @@ mod tests {
         .unwrap();
         let window = ScrollAxisWindow::new(1, 8);
         assert_eq!(
-            normalize_axis(1, 0, &axis, window),
+            window.normalize(1, 0, &axis),
             iron_canvas_core::AxisScroll {
                 first: 1,
                 offset: 0
             }
         );
         assert_eq!(
-            move_axis(1, 0, 25 + 10 + 1, &axis, window, 32),
+            window.moved(1, 0, 25 + 10 + 1, &axis, 32),
             iron_canvas_core::AxisScroll {
                 first: 6,
                 offset: 1
@@ -669,23 +663,18 @@ mod tests {
         );
         // E = 25 + 10*2 + 25, pane 32 -> max distance 38.
         assert_eq!(
-            move_axis(1, 0, 1_000, &axis, window, 32),
+            window.moved(1, 0, 1_000, &axis, 32),
             iron_canvas_core::AxisScroll {
                 first: 6,
                 offset: 3
             }
         );
-        let position = normalize_position(
-            ScrollPosition {
-                first_cell: iron_canvas_core::CellCoord { row: 3, col: 1 },
-                offset_x: 0,
-                offset_y: 7,
-            },
-            &axis,
-            window,
-            &axis,
-            window,
-        );
+        let position = ScrollPosition {
+            first_cell: iron_canvas_core::CellCoord { row: 3, col: 1 },
+            offset_x: 0,
+            offset_y: 7,
+        }
+        .normalized(ScrollExtents::new(&axis, window, &axis, window));
         assert_eq!(position.first_cell.row, 5);
         assert_eq!(position.offset_y, 7);
     }
