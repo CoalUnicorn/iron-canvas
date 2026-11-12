@@ -26,7 +26,7 @@ use ironcalc_base::UserModel;
 
 /// Host-provided identity and source revision of the published frame.
 /// Rendering always reads current worksheet data. The token records the source
-/// context for callers; it does not control reuse.
+/// context for callers; it does not control preparation or drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RevisionToken {
     pub workbook_id: u64,

@@ -3,7 +3,7 @@ name = "iron-canvas-ironcalc"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
-# The compiler evidence files use private state. compiler.rs loads them as
+# The compiler fixture files use private state. compiler.rs loads them as
 # unit-test modules. List integration tests to avoid a second build of those
 # files as standalone test crates.
 autotests = false

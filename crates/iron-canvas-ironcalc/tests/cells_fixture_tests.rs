@@ -1,4 +1,4 @@
-//! Check complete output for the former block-read fixture cases.
+//! Check complete output for worksheet fixture cases.
 //! compiler.rs registers this test module.
 use super::*;
 use iron_canvas_core::painter::TextMetrics;

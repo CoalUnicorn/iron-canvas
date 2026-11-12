@@ -1,4 +1,5 @@
 //! Check one-frame cell reads and their spreadsheet meaning.
+//! Records last for one preparation only.
 use super::*;
 use ironcalc_base::expressions::types::Area;
 

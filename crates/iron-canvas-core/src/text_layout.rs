@@ -103,7 +103,7 @@ pub struct TextLayoutOptions {
 /// clusters. Spaces remain in the output. Protected punctuation and nonbreaking
 /// glue can form a group wider than the available width; the caller clips it.
 ///
-/// Existing line strings reuse their storage across cells and frames.
+/// Existing line strings in `out` reuse their storage on later calls.
 pub fn layout_text_into(
     metrics: &dyn TextMetrics,
     font_css: &str,

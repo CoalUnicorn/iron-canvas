@@ -44,10 +44,9 @@ const _: () = assert!(FORMULA_REF_COLORS.len() == FORMULA_REF_TINTS.len());
 
 /// Resolved color palette consumed by the renderer.
 ///
-/// Fields are `Cow<'static, str>` so a built-in theme (`LIGHT` / `DARK`) costs
-/// nothing — `Cow::Borrowed` carries a `&'static str` that the painter cache
-/// ptr-eqs in O(1) — while a host-page theme can ship owned `String`s through
-/// `Cow::Owned` without dropping back to a `&'static` lifetime.
+/// Fields are `Cow<'static, str>` so a built-in theme (`LIGHT` / `DARK`) uses
+/// borrowed strings without allocation, while a host-page theme can ship owned
+/// `String`s through `Cow::Owned`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasTheme {
     pub grid_color: Cow<'static, str>,
@@ -254,9 +253,8 @@ impl From<ThemeVariables> for CanvasTheme {
     fn from(v: ThemeVariables) -> Self {
         let light = CanvasTheme::light();
         // Each `Some(s)` becomes `Cow::Owned`; missing fields keep the
-        // `Cow::Borrowed` from `light` so the painter cache fast path stays
-        // alive for the unspecified portion of the palette. Comments below
-        // pin each canvas field to its upstream CSS-var key.
+        // `Cow::Borrowed` from `light` so built-in colors stay allocation-free.
+        // Comments below pin each canvas field to its upstream CSS-var key.
         CanvasTheme {
             // `--palette-sheet-grid-color`
             grid_color: v.grid_color.map(Cow::Owned).unwrap_or(light.grid_color),
