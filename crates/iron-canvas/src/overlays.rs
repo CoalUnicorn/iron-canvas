@@ -1,6 +1,6 @@
 //! Spreadsheet overlay composition from owned, already prepared content.
 
-use crate::interaction::{LAST_COLUMN, LAST_ROW, autofill_handle_rect, logical_range};
+use crate::interaction::{LAST_COLUMN, LAST_ROW, autofill_handle_rect};
 use crate::selection::{SelectionKind, SelectionSnapshot};
 use iron_canvas_core::{
     CanvasTheme, PixelRect, Point, Side,
@@ -107,7 +107,7 @@ pub(crate) fn compose(
     let mut restore: Vec<Rc<[Primitive]>> = Vec::new();
     if let Some(active) = active {
         let model_passes = worksheet.scene.passes.len();
-        for fragment in geometry.fragments(logical_range(&worksheet.data, active)) {
+        for fragment in geometry.fragments(worksheet.data.logical_range(active)) {
             restore.push(Rc::from([Primitive::Clip {
                 rect: fragment.rect,
             }]));
@@ -204,9 +204,7 @@ pub(crate) fn compose(
     }
     let autofill_range = selection.and_then(|snapshot| match snapshot.areas() {
         [area] => match area.target().kind() {
-            SelectionKind::ActiveCell => {
-                Some(logical_range(&worksheet.data, snapshot.active_cell()))
-            }
+            SelectionKind::ActiveCell => Some(worksheet.data.logical_range(snapshot.active_cell())),
             SelectionKind::Cells => Some(area.range()),
             SelectionKind::Rows | SelectionKind::Columns | SelectionKind::Sheet => None,
         },

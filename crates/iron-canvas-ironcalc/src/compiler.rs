@@ -19,7 +19,7 @@ use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
     painter::TextMetrics,
     scene::{GridScene, SceneBuilder},
-    scene_geometry::GridGeometry,
+    scene_geometry::{GridGeometry, GridRange},
 };
 use ironcalc_base::{
     UserModel,
@@ -125,6 +125,21 @@ impl WorksheetQueryData {
                 })
             })
         })
+    }
+
+    /// Range of the merged cell that contains `cell`, or the cell itself.
+    pub fn logical_range(&self, cell: CellCoord) -> GridRange {
+        self.merges
+            .iter()
+            .find(|merge| merge.contains(cell.row, cell.col))
+            .copied()
+            .map_or(
+                GridRange {
+                    first: cell,
+                    last: cell,
+                },
+                composition::merge_range,
+            )
     }
 }
 

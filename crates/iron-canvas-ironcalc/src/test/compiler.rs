@@ -2,7 +2,9 @@ use crate::test_utils::{
     Metrics, external_link, prepare, prepare_with, try_prepare, try_prepare_with, viewport,
 };
 use crate::{CellPlacement, PreparedWorksheet};
-use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect, Point, scene::Primitive};
+use iron_canvas_core::{
+    CanvasTheme, CellCoord, PixelRect, Point, scene::Primitive, scene_geometry::GridRange,
+};
 use ironcalc_base::expressions::types::Area;
 use ironcalc_base::{UserModel, types::Link};
 
@@ -564,4 +566,39 @@ fn invalid_scroll_origins_are_rejected_against_live_dimensions() {
     frozen.scroll.first_cell = CellCoord { row: 1, col: 1 };
     frozen.scroll.offset_x = 1;
     assert!(compile(frozen).is_err());
+}
+
+#[test]
+fn query_data_resolves_merged_and_plain_logical_ranges() {
+    let mut workbook = UserModel::new_empty("logical", "en", "UTC", "en").unwrap();
+    workbook.set_user_input(0, 1, 1, "merged").unwrap();
+    workbook
+        .merge_cells(&Area {
+            sheet: 0,
+            row: 1,
+            column: 1,
+            width: 2,
+            height: 2,
+        })
+        .unwrap();
+    let prepared = prepared(&workbook);
+    let merged = GridRange {
+        first: CellCoord { row: 1, col: 1 },
+        last: CellCoord { row: 2, col: 2 },
+    };
+    assert_eq!(
+        prepared.data.logical_range(CellCoord { row: 1, col: 1 }),
+        merged
+    );
+    assert_eq!(
+        prepared.data.logical_range(CellCoord { row: 2, col: 2 }),
+        merged
+    );
+    assert_eq!(
+        prepared.data.logical_range(CellCoord { row: 4, col: 4 }),
+        GridRange {
+            first: CellCoord { row: 4, col: 4 },
+            last: CellCoord { row: 4, col: 4 },
+        }
+    );
 }

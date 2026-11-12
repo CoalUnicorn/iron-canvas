@@ -6,7 +6,7 @@ use iron_canvas_core::{
     scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment},
 };
 use iron_canvas_ironcalc::{
-    WorksheetQueryData, WorksheetViewport,
+    WorksheetViewport,
     autofit::{self, AutoFitError},
 };
 use ironcalc_base::{UserModel, links::CellLinkView, types::MergedCell};
@@ -464,19 +464,4 @@ fn origin_showing(
         run += previous;
     }
     Some(current.max(smallest))
-}
-
-pub(crate) fn logical_range(worksheet: &WorksheetQueryData, cell: CellCoord) -> GridRange {
-    worksheet
-        .merges
-        .iter()
-        .find(|m| m.contains(cell.row, cell.col))
-        .copied()
-        .map_or(
-            GridRange {
-                first: cell,
-                last: cell,
-            },
-            merge_range,
-        )
 }
