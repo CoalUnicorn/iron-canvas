@@ -38,6 +38,64 @@ impl NavigationKey {
             _ => return None,
         })
     }
+
+    /// Classify this grid key only after the host handles editor and IME input.
+    /// Extended bindings remain unavailable until their engine gate passes.
+    pub fn classify(
+        self,
+        modifiers: NavigationModifiers,
+        profile: BindingProfile,
+    ) -> Option<NavigationIntent> {
+        use NavigationIntent as I;
+        use NavigationKey as K;
+        // Extended bindings need an engine support gate. Do not report Basic
+        // behavior under the Extended name before that gate passes.
+        if profile == BindingProfile::Extended {
+            return None;
+        }
+        if modifiers.alt || modifiers.alt_graph {
+            return None;
+        }
+        let NavigationModifiers { primary, shift, .. } = modifiers;
+        let arrow = match self {
+            K::Up => Some(Direction::Up),
+            K::Down => Some(Direction::Down),
+            K::Left => Some(Direction::Left),
+            K::Right => Some(Direction::Right),
+            _ => None,
+        };
+        if let Some(direction) = arrow {
+            return match (primary, shift) {
+                (false, false) => Some(I::Step(direction)),
+                (false, true) => Some(I::ExtendStep(direction)),
+                (true, false) => Some(I::DataEdge(direction)),
+                (true, true) => None,
+            };
+        }
+        match (self, primary, shift) {
+            (K::Tab | K::Enter, false, _) => Some(I::Traverse {
+                axis: if self == K::Tab {
+                    TraversalAxis::Rows
+                } else {
+                    TraversalAxis::Columns
+                },
+                direction: if shift {
+                    TraversalDirection::Backward
+                } else {
+                    TraversalDirection::Forward
+                },
+            }),
+            (K::PageUp, false, false) => Some(I::Page(PageDirection::Up)),
+            (K::PageDown, false, false) => Some(I::Page(PageDirection::Down)),
+            (K::Home, false, false) => Some(I::RowStart),
+            (K::End, false, false) => Some(I::RowEnd),
+            (K::Home, true, false) => Some(I::SheetStart),
+            (K::End, true, false) => Some(I::UsedEnd),
+            (K::A, true, false) => Some(I::SelectUsedRange),
+            (K::Escape, false, false) => Some(I::Cancel),
+            _ => None,
+        }
+    }
 }
 
 /// Primary means Control or Command under the host's platform policy.
@@ -99,64 +157,6 @@ pub enum NavigationIntent {
     Cancel,
 }
 
-/// Classify grid keys only after the host handles editor and IME input.
-/// Extended bindings remain unavailable until their engine gate passes.
-pub fn classify_navigation(
-    key: NavigationKey,
-    modifiers: NavigationModifiers,
-    profile: BindingProfile,
-) -> Option<NavigationIntent> {
-    use NavigationIntent as I;
-    use NavigationKey as K;
-    // Extended bindings need an engine support gate. Do not report Basic
-    // behavior under the Extended name before that gate passes.
-    if profile == BindingProfile::Extended {
-        return None;
-    }
-    if modifiers.alt || modifiers.alt_graph {
-        return None;
-    }
-    let NavigationModifiers { primary, shift, .. } = modifiers;
-    let arrow = match key {
-        K::Up => Some(Direction::Up),
-        K::Down => Some(Direction::Down),
-        K::Left => Some(Direction::Left),
-        K::Right => Some(Direction::Right),
-        _ => None,
-    };
-    if let Some(direction) = arrow {
-        return match (primary, shift) {
-            (false, false) => Some(I::Step(direction)),
-            (false, true) => Some(I::ExtendStep(direction)),
-            (true, false) => Some(I::DataEdge(direction)),
-            (true, true) => None,
-        };
-    }
-    match (key, primary, shift) {
-        (K::Tab | K::Enter, false, _) => Some(I::Traverse {
-            axis: if key == K::Tab {
-                TraversalAxis::Rows
-            } else {
-                TraversalAxis::Columns
-            },
-            direction: if shift {
-                TraversalDirection::Backward
-            } else {
-                TraversalDirection::Forward
-            },
-        }),
-        (K::PageUp, false, false) => Some(I::Page(PageDirection::Up)),
-        (K::PageDown, false, false) => Some(I::Page(PageDirection::Down)),
-        (K::Home, false, false) => Some(I::RowStart),
-        (K::End, false, false) => Some(I::RowEnd),
-        (K::Home, true, false) => Some(I::SheetStart),
-        (K::End, true, false) => Some(I::UsedEnd),
-        (K::A, true, false) => Some(I::SelectUsedRange),
-        (K::Escape, false, false) => Some(I::Cancel),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,7 +204,7 @@ mod tests {
                             NavigationKey::Space | NavigationKey::F8 => false,
                         };
                     assert_eq!(
-                        classify_navigation(key, m, profile).is_some(),
+                        key.classify(m, profile).is_some(),
                         supported,
                         "{key:?} {m:?}"
                     );
@@ -268,8 +268,7 @@ mod tests {
         ];
         for (key, primary, shift, expected) in cases {
             assert_eq!(
-                classify_navigation(
-                    NavigationKey::from_key(key).unwrap(),
+                NavigationKey::from_key(key).unwrap().classify(
                     NavigationModifiers {
                         primary,
                         shift,
