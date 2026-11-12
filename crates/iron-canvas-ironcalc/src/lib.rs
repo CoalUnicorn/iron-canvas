@@ -17,7 +17,7 @@ pub use axis_sizes::{
 pub use compiler::{
     CellPlacement, CellReadOperation, CfDataBarPaint, CfDecorationPaint, CfIconPaint,
     CfRatingPaint, FrozenAxes, PreparedWorksheet, ScrollPosition, WorksheetCompileError,
-    WorksheetCompiler, WorksheetContext, WorksheetQueryData, WorksheetViewport, row_header_width,
+    WorksheetCompiler, WorksheetContext, WorksheetQueryData, WorksheetViewport,
 };
 
 #[cfg(test)]

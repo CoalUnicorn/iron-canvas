@@ -12,7 +12,6 @@ mod text;
 pub(crate) use text::font_css;
 
 pub use cf::{CfDataBarPaint, CfDecorationPaint, CfIconPaint, CfRatingPaint};
-pub use composition::row_header_width;
 
 pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
@@ -179,6 +178,14 @@ pub struct WorksheetCompiler;
 impl WorksheetCompiler {
     pub const fn new() -> Self {
         Self
+    }
+
+    /// Measure the row-header strip width for a text backend.
+    ///
+    /// Compilation and file export use the same width. A shared width keeps
+    /// the last exported column inside the page.
+    pub fn row_header_width(metrics: &dyn TextMetrics) -> Option<i32> {
+        composition::row_header_width(metrics)
     }
 
     /// Compose a complete worksheet viewport from current model data.

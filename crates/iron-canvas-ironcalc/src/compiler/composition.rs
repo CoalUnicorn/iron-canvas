@@ -31,7 +31,7 @@ const HEADER_RESERVED_LABEL: &str = "8888888";
 /// Compilation and file export call this function so both reserve the same
 /// width. A shared width keeps the last exported column inside the page.
 /// Return `None` when the metrics produce an invalid width.
-pub fn row_header_width(metrics: &dyn TextMetrics) -> Option<i32> {
+pub(super) fn row_header_width(metrics: &dyn TextMetrics) -> Option<i32> {
     let measured = metrics.measure_text_width(HEADER_RESERVED_LABEL, HEADER_FONT_CSS);
     if !measured.is_finite() || measured < 0.0 {
         return None;

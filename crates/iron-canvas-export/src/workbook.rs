@@ -14,9 +14,7 @@ use iron_canvas_core::{CanvasTheme, CellCoord};
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_core::{painter::TextMetrics, scene::RenderBackend};
 #[cfg(any(feature = "svg", feature = "pdf"))]
-use iron_canvas_ironcalc::{
-    PreparedWorksheet, WorksheetCompiler, WorksheetViewport, row_header_width,
-};
+use iron_canvas_ironcalc::{PreparedWorksheet, WorksheetCompiler, WorksheetViewport};
 use iron_canvas_ironcalc::{WorksheetCompileError, WorksheetContext};
 use ironcalc::import::load_from_xlsx;
 use ironcalc_base::UserModel;
@@ -342,7 +340,7 @@ fn viewport_for_range(
     )?;
     // The compiler reserves the same header width. A shared width keeps the
     // complete last column inside the page bounds.
-    let header_width = row_header_width(metrics)
+    let header_width = WorksheetCompiler::row_header_width(metrics)
         .ok_or_else(|| "text metrics returned an invalid row-header width".to_owned())?;
     let width = header_width
         .checked_add(columns)
