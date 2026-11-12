@@ -139,12 +139,9 @@ impl<B: RenderBackend> CanvasSession<B> {
             .compiler
             .prepare(context, request.viewport, self.backend.metrics())
             .map_err(RenderError::Preparation)?;
-        overlays::compose(
-            &mut worksheet,
-            request.sheet,
-            &request.overlays,
-            &request.theme,
-        );
+        request
+            .overlays
+            .compose(&mut worksheet, request.sheet, &request.theme);
 
         // Capture the stable identity before staging. A later sheet reorder
         // cannot make queries for this image identify another worksheet.

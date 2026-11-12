@@ -18,6 +18,33 @@ pub enum SelectionKind {
     Sheet,
 }
 
+impl SelectionKind {
+    /// Classify a range from the worksheet limits.
+    pub(crate) fn of_range(range: GridRange) -> Self {
+        if range.first.col == 1 && range.last.col == LAST_COLUMN {
+            if range.first.row == 1 && range.last.row == LAST_ROW {
+                Self::Sheet
+            } else {
+                Self::Rows
+            }
+        } else if range.first.row == 1 && range.last.row == LAST_ROW {
+            Self::Columns
+        } else {
+            Self::Cells
+        }
+    }
+
+    /// Which header strips this kind covers: `(rows, columns)`.
+    pub(crate) fn header_strips(self) -> (bool, bool) {
+        match self {
+            Self::ActiveCell => (false, false),
+            Self::Rows => (true, false),
+            Self::Columns => (false, true),
+            Self::Cells | Self::Sheet => (true, true),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionMode {
     Normal,
@@ -249,6 +276,128 @@ impl SelectionSnapshot {
             .ok_or(SelectionError::RevisionExhausted)?;
         Ok(self)
     }
+
+    /// Return a candidate with the existing revision. The input stays unchanged.
+    /// The host checks merge closure and assigns a revision before publication.
+    pub fn propose(
+        &self,
+        operation: SelectionOperation,
+        target: SelectionTarget,
+    ) -> Result<Self, SelectionError> {
+        let mut areas = self.areas.clone();
+        let mut active_area = self.active_area;
+        let mut active_cell = self.active_cell;
+        let mut mode = self.mode;
+        let mut next_id = self.last_area_id;
+        let mut allocate = || {
+            next_id = next_id
+                .checked_add(1)
+                .ok_or(SelectionError::IdentityExhausted)?;
+            Ok(AreaId(next_id))
+        };
+        match operation {
+            SelectionOperation::Replace | SelectionOperation::Add => {
+                if operation == SelectionOperation::Replace {
+                    areas.clear();
+                }
+                let id = allocate()?;
+                areas.push(SelectionArea::new(id, target));
+                active_area = id;
+                active_cell = target.focus;
+            }
+            SelectionOperation::ExtendActive => {
+                let area = areas
+                    .iter_mut()
+                    .find(|area| area.id == active_area)
+                    .ok_or(SelectionError::InvalidActiveArea)?;
+                if area.target.anchor != target.anchor {
+                    return Err(SelectionError::InvalidArea);
+                }
+                area.target = target;
+                active_cell = target.focus;
+            }
+            SelectionOperation::Subtract => {
+                let mut pieces = Vec::new();
+                for area in &areas {
+                    let mut ranges = area.range().subtract(target.range);
+                    // Keep the old identity with the piece nearest its moving focus.
+                    // Additional pieces receive fresh identities in deterministic order.
+                    ranges.sort_by_key(|range| nearest_key(*range, area.target.focus));
+                    for (index, range) in ranges.into_iter().enumerate() {
+                        let id = if index == 0 { area.id } else { allocate()? };
+                        let anchor = clamp_cell(area.target.anchor, range);
+                        let focus = clamp_cell(area.target.focus, range);
+                        let kind = SelectionKind::of_range(range);
+                        pieces.push(SelectionArea::new(
+                            id,
+                            SelectionTarget::new(kind, anchor, focus, range)?,
+                        ));
+                        if pieces.len() > SELECTION_LIMIT {
+                            return Err(SelectionError::AreaLimit);
+                        }
+                    }
+                }
+                pieces.sort_by_key(|piece| {
+                    areas
+                        .iter()
+                        .position(|area| area.id == piece.id)
+                        .unwrap_or(areas.len())
+                });
+                if pieces.is_empty() {
+                    let id = allocate()?;
+                    pieces.push(SelectionArea::new(id, target));
+                    active_area = id;
+                    active_cell = target.focus;
+                } else {
+                    let old_focus = areas
+                        .iter()
+                        .find(|area| area.id == active_area)
+                        .ok_or(SelectionError::InvalidActiveArea)?
+                        .target
+                        .focus;
+                    let chosen = pieces
+                        .iter()
+                        .filter(|area| area.range().contains(old_focus))
+                        .min_by_key(|area| {
+                            (
+                                area.id != active_area,
+                                area.range().first.row,
+                                area.range().first.col,
+                            )
+                        })
+                        .or_else(|| {
+                            pieces
+                                .iter()
+                                .min_by_key(|area| nearest_key(area.range(), old_focus))
+                        })
+                        .ok_or(SelectionError::Empty)?;
+                    active_area = chosen.id;
+                    active_cell = clamp_cell(old_focus, chosen.range());
+                }
+                areas = pieces;
+            }
+            SelectionOperation::Activate(id) => {
+                let area = areas
+                    .iter()
+                    .find(|area| area.id == id)
+                    .ok_or(SelectionError::InvalidActiveArea)?;
+                active_area = id;
+                active_cell = area.target.focus;
+            }
+            SelectionOperation::SetMode(value) => mode = value,
+        }
+        let mut candidate = Self::new(
+            self.workbook_id,
+            self.sheet,
+            self.revision,
+            areas,
+            active_area,
+            active_cell,
+            mode,
+        )?;
+        candidate.last_area_id = next_id;
+        Ok(candidate)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,142 +408,6 @@ pub enum SelectionOperation {
     Subtract,
     Activate(AreaId),
     SetMode(SelectionMode),
-}
-
-/// Return a candidate with the existing revision. The input stays unchanged.
-/// The host checks merge closure and assigns a revision before publication.
-pub fn propose_selection(
-    snapshot: &SelectionSnapshot,
-    operation: SelectionOperation,
-    target: SelectionTarget,
-) -> Result<SelectionSnapshot, SelectionError> {
-    let mut areas = snapshot.areas.clone();
-    let mut active_area = snapshot.active_area;
-    let mut active_cell = snapshot.active_cell;
-    let mut mode = snapshot.mode;
-    let mut next_id = snapshot.last_area_id;
-    let mut allocate = || {
-        next_id = next_id
-            .checked_add(1)
-            .ok_or(SelectionError::IdentityExhausted)?;
-        Ok(AreaId(next_id))
-    };
-    match operation {
-        SelectionOperation::Replace | SelectionOperation::Add => {
-            if operation == SelectionOperation::Replace {
-                areas.clear();
-            }
-            let id = allocate()?;
-            areas.push(SelectionArea::new(id, target));
-            active_area = id;
-            active_cell = target.focus;
-        }
-        SelectionOperation::ExtendActive => {
-            let area = areas
-                .iter_mut()
-                .find(|area| area.id == active_area)
-                .ok_or(SelectionError::InvalidActiveArea)?;
-            if area.target.anchor != target.anchor {
-                return Err(SelectionError::InvalidArea);
-            }
-            area.target = target;
-            active_cell = target.focus;
-        }
-        SelectionOperation::Subtract => {
-            let mut pieces = Vec::new();
-            for area in &areas {
-                let mut ranges = area.range().subtract(target.range);
-                // Keep the old identity with the piece nearest its moving focus.
-                // Additional pieces receive fresh identities in deterministic order.
-                ranges.sort_by_key(|range| nearest_key(*range, area.target.focus));
-                for (index, range) in ranges.into_iter().enumerate() {
-                    let id = if index == 0 { area.id } else { allocate()? };
-                    let anchor = clamp_cell(area.target.anchor, range);
-                    let focus = clamp_cell(area.target.focus, range);
-                    let kind = kind_for_range(range);
-                    pieces.push(SelectionArea::new(
-                        id,
-                        SelectionTarget::new(kind, anchor, focus, range)?,
-                    ));
-                    if pieces.len() > SELECTION_LIMIT {
-                        return Err(SelectionError::AreaLimit);
-                    }
-                }
-            }
-            pieces.sort_by_key(|piece| {
-                areas
-                    .iter()
-                    .position(|area| area.id == piece.id)
-                    .unwrap_or(areas.len())
-            });
-            if pieces.is_empty() {
-                let id = allocate()?;
-                pieces.push(SelectionArea::new(id, target));
-                active_area = id;
-                active_cell = target.focus;
-            } else {
-                let old_focus = areas
-                    .iter()
-                    .find(|area| area.id == active_area)
-                    .ok_or(SelectionError::InvalidActiveArea)?
-                    .target
-                    .focus;
-                let chosen = pieces
-                    .iter()
-                    .filter(|area| area.range().contains(old_focus))
-                    .min_by_key(|area| {
-                        (
-                            area.id != active_area,
-                            area.range().first.row,
-                            area.range().first.col,
-                        )
-                    })
-                    .or_else(|| {
-                        pieces
-                            .iter()
-                            .min_by_key(|area| nearest_key(area.range(), old_focus))
-                    })
-                    .ok_or(SelectionError::Empty)?;
-                active_area = chosen.id;
-                active_cell = clamp_cell(old_focus, chosen.range());
-            }
-            areas = pieces;
-        }
-        SelectionOperation::Activate(id) => {
-            let area = areas
-                .iter()
-                .find(|area| area.id == id)
-                .ok_or(SelectionError::InvalidActiveArea)?;
-            active_area = id;
-            active_cell = area.target.focus;
-        }
-        SelectionOperation::SetMode(value) => mode = value,
-    }
-    let mut candidate = SelectionSnapshot::new(
-        snapshot.workbook_id,
-        snapshot.sheet,
-        snapshot.revision,
-        areas,
-        active_area,
-        active_cell,
-        mode,
-    )?;
-    candidate.last_area_id = next_id;
-    Ok(candidate)
-}
-
-fn kind_for_range(range: GridRange) -> SelectionKind {
-    if range.first.col == 1 && range.last.col == LAST_COLUMN {
-        if range.first.row == 1 && range.last.row == LAST_ROW {
-            SelectionKind::Sheet
-        } else {
-            SelectionKind::Rows
-        }
-    } else if range.first.row == 1 && range.last.row == LAST_ROW {
-        SelectionKind::Columns
-    } else {
-        SelectionKind::Cells
-    }
 }
 
 pub(crate) fn valid_cell(cell: CellCoord) -> bool {
