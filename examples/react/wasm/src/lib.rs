@@ -8,14 +8,11 @@ use iron_canvas::{
 };
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{CanvasMetrics, CanvasSize, CanvasTheme, CellCoord};
-use iron_canvas_ironcalc::WorksheetViewport;
+use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, WorksheetViewport};
 use ironcalc::import::load_from_xlsx_bytes;
 use ironcalc_base::{Model, UserModel};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
-
-const LAST_ROW: i32 = 1_048_576;
-const LAST_COLUMN: i32 = 16_384;
 
 #[wasm_bindgen]
 pub struct SheetTab {

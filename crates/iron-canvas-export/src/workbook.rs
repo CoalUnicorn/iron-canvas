@@ -13,16 +13,14 @@ use std::{
 use iron_canvas_core::{CanvasTheme, CellCoord};
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_core::{painter::TextMetrics, scene::RenderBackend};
+use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, WorksheetCompileError, WorksheetContext};
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_ironcalc::{PreparedWorksheet, WorksheetCompiler, WorksheetViewport};
-use iron_canvas_ironcalc::{WorksheetCompileError, WorksheetContext};
 use ironcalc::import::load_from_xlsx;
 use ironcalc_base::UserModel;
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use std::fs;
 
-const LAST_ROW: i32 = 1_048_576;
-const LAST_COLUMN: i32 = 16_384;
 #[cfg(any(feature = "svg", feature = "pdf"))]
 const HEADER_HEIGHT: i32 = 24;
 const MAX_VISIBLE_CELLS: i64 = 50_000;

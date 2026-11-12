@@ -1,4 +1,5 @@
 use super::*;
+use crate::merge_range;
 use iron_canvas_core::{
     Axis, Point, Side,
     geometry::path::PointF,
@@ -533,18 +534,7 @@ pub(super) fn cell_rect(row: &AxisCell, col: &AxisCell) -> PixelRect {
         height: row.extent,
     }
 }
-pub(super) fn merge_range(merge: MergedCell) -> GridRange {
-    GridRange {
-        first: CellCoord {
-            row: merge.row,
-            col: merge.column,
-        },
-        last: CellCoord {
-            row: merge.last_row(),
-            col: merge.last_column(),
-        },
-    }
-}
+
 fn headers(out: &mut SceneBuilder, geometry: &GridGeometry, theme: &CanvasTheme) {
     let origin = geometry.origin;
     let font = HEADER_FONT_CSS;

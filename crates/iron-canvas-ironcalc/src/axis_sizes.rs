@@ -18,10 +18,10 @@ use iron_canvas_core::{
 };
 use ironcalc_base::{UserModel, types::Worksheet};
 
-// The pinned engine keeps its dimension limits and constants private.
-// Compare these values with the public getters after each engine upgrade.
-const LAST_ROW: i32 = 1_048_576;
-const LAST_COLUMN: i32 = 16_384;
+use crate::{LAST_COLUMN, LAST_ROW};
+
+// Compare the engine defaults with the public getters after each engine
+// upgrade.
 const DEFAULT_ROW_HEIGHT: f64 = 25.0;
 const DEFAULT_COLUMN_WIDTH: f64 = 90.0;
 const ROW_HEIGHT_FACTOR: f64 = 1.5625;

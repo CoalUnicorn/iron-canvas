@@ -14,7 +14,7 @@ use iron_canvas::{CanvasSession, RenderRequest, RevisionToken};
 use iron_canvas_core::{CanvasTheme, CellCoord};
 
 #[cfg(target_os = "linux")]
-use iron_canvas_ironcalc::WorksheetViewport;
+use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, WorksheetViewport};
 
 #[cfg(target_os = "linux")]
 use iron_canvas_native::NativeSceneBackend;
@@ -113,10 +113,6 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 fn build_window(application: &Application, state: Rc<RefCell<ViewerState>>, workbook_name: &str) {
-    // Worksheet limits; the crate keeps these private.
-    const LAST_ROW: i32 = 1_048_576;
-    const LAST_COLUMN: i32 = 16_384;
-
     let window = ApplicationWindow::builder()
         .application(application)
         .title(format!("Iron Canvas — {workbook_name}"))

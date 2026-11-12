@@ -5,17 +5,17 @@ use iron_canvas_core::{
     geometry::constants::REF_HANDLE_HIT_PAD_PX,
     scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment, RefZone},
 };
+pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
 use iron_canvas_ironcalc::{
     WorksheetViewport,
     autofit::{self, AutoFitError},
+    merge_range,
 };
 use ironcalc_base::{UserModel, links::CellLinkView, types::MergedCell};
 
 /// Autofill-handle size in canvas pixels, applied on each side of the
 /// selection's bottom-right corner.
 pub const AUTOFILL_HANDLE_PX: i32 = 6;
-pub(crate) const LAST_ROW: i32 = 1_048_576;
-pub(crate) const LAST_COLUMN: i32 = 16_384;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayCell<'a> {
@@ -350,18 +350,6 @@ impl<B: RenderBackend> CanvasSession<B> {
                 pixels,
             }),
         }
-    }
-}
-pub(crate) fn merge_range(m: MergedCell) -> GridRange {
-    GridRange {
-        first: CellCoord {
-            row: m.row,
-            col: m.column,
-        },
-        last: CellCoord {
-            row: m.last_row(),
-            col: m.last_column(),
-        },
     }
 }
 /// Minimal origin that shows `target` in full within `extent`, never above

@@ -10,11 +10,9 @@ use iron_canvas_core::ScrollPosition;
 use iron_canvas_core::navigation::{
     Direction, NavigationIntent, PageDirection, TraversalAxis, TraversalDirection,
 };
+pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
 use ironcalc_base::{UserModel, worksheet::NavigationDirection};
 use scroll::ViewMap;
-
-pub(crate) const LAST_ROW: i32 = 1_048_576;
-pub(crate) const LAST_COLUMN: i32 = 16_384;
 
 /// Stable identity of one host view. The sheet ID survives sheet reordering.
 /// A host view identity separates two windows that show the same sheet.

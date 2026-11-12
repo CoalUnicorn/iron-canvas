@@ -13,6 +13,7 @@ pub(crate) use text::font_css;
 
 pub use cf::{CfDataBarPaint, CfDecorationPaint, CfIconPaint, CfRatingPaint};
 
+use crate::{LAST_COLUMN, LAST_ROW, merge_range};
 pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
@@ -27,11 +28,6 @@ use ironcalc_base::{
     types::{CellType, MergedCell, Worksheet},
 };
 use std::{collections::HashMap, fmt};
-
-// The pinned engine keeps these limits private. Keep the worksheet limits
-// here, outside the generic core geometry.
-const LAST_ROW: i32 = 1_048_576;
-const LAST_COLUMN: i32 = 16_384;
 
 /// Borrowed inputs for one worksheet compilation.
 /// The host retains ownership of the workbook and theme.
@@ -137,7 +133,7 @@ impl WorksheetQueryData {
                     first: cell,
                     last: cell,
                 },
-                composition::merge_range,
+                merge_range,
             )
     }
 }
