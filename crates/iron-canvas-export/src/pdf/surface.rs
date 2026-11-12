@@ -4,7 +4,7 @@
 //! into PDF Y-up user space. It is emitted here, once per document, rather
 //! than once per paint call.
 
-use super::doc::{ContentStream, PdfDocument, font, object, page};
+use super::doc::{ContentStream, PdfDocument};
 
 /// PDF document assembly. A unit type: [`Self::build_document`] is the
 /// only entry point, and it works from a stream the caller already owns.
@@ -29,11 +29,11 @@ impl PdfSurface {
         // Object numbering matches the smoke-test layout:
         // 1=Catalog, 2=Pages, 3=Page, 4=Contents, 5=Resources.
         let mut doc = PdfDocument::new();
-        doc.add_object(1, 0, object::catalog_object(2));
-        doc.add_object(2, 0, object::pages_object(3));
-        doc.add_object(3, 0, page::page_object(2, 4, 5, width, height));
+        doc.add_catalog(1, 2);
+        doc.add_pages(2, 3);
+        doc.add_page(3, 2, 4, 5, width, height);
         doc.add_object(4, 0, page_stream.into_object());
-        doc.add_object(5, 0, font::resources_object_with_helvetica(shadings));
+        doc.add_helvetica_resources(5, shadings);
         doc.finish()
     }
 }

@@ -13,8 +13,8 @@ use crate::common::color::parse_css_color;
 /// Body of the `/Resources` object — wires `/F1` to Helvetica and one
 /// `/Sh{n}` axial shading per `(from, to)` color pair in `shadings` (first-use
 /// order, matching the `/Sh{index}` names the painter emitted). Returned as a
-/// complete dict ready for `PdfDocument::add_object`.
-pub fn resources_object_with_helvetica(shadings: &[(String, String)]) -> Vec<u8> {
+/// complete dict ready for `PdfDocument::add_helvetica_resources`.
+pub(super) fn resources_object_with_helvetica(shadings: &[(String, String)]) -> Vec<u8> {
     let mut out = Vec::from(&b"<< /Font << \
         /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> \
         /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >> \

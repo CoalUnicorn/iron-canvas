@@ -12,7 +12,6 @@ pub mod object;
 pub mod page;
 pub mod stream;
 
-pub use object::indirect_ref;
 pub use stream::ContentStream;
 
 /// PDF 1.7 magic + a 4-byte binary marker so naive `file`/transport
@@ -41,6 +40,38 @@ impl PdfDocument {
 
     pub fn add_object(&mut self, num: u32, r#gen: u16, bytes: Vec<u8>) {
         self.objects.push((num, r#gen, bytes));
+    }
+
+    /// Add the root `/Catalog` object.
+    pub fn add_catalog(&mut self, num: u32, pages_num: u32) {
+        self.add_object(num, 0, object::catalog_object(pages_num));
+    }
+
+    /// Add the root `/Pages` object with one kid.
+    pub fn add_pages(&mut self, num: u32, kid_num: u32) {
+        self.add_object(num, 0, object::pages_object(kid_num));
+    }
+
+    /// Add a `/Page` object.
+    pub fn add_page(
+        &mut self,
+        num: u32,
+        parent_num: u32,
+        contents_num: u32,
+        resources_num: u32,
+        width: u32,
+        height: u32,
+    ) {
+        self.add_object(
+            num,
+            0,
+            page::page_object(parent_num, contents_num, resources_num, width, height),
+        );
+    }
+
+    /// Add a `/Resources` object with Helvetica faces and shadings.
+    pub fn add_helvetica_resources(&mut self, num: u32, shadings: &[(String, String)]) {
+        self.add_object(num, 0, font::resources_object_with_helvetica(shadings));
     }
 
     pub fn finish(self) -> Vec<u8> {
