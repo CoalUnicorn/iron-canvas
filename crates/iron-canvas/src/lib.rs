@@ -95,8 +95,9 @@ pub struct RenderOutcome {
     pub sheet: u32,
     pub revision: RevisionToken,
     pub cell_count: usize,
-    /// Calls to `get_extended_cell_style` during this attempt. Zero when the
-    /// retained grid layer was reused.
+    /// Cells whose style and text were read during this attempt. Zero when the
+    /// retained grid layer was reused. A cells block resolves each shared
+    /// style once.
     pub extended_style_reads: usize,
     /// True when the attempt published the retained grid layer unchanged.
     pub grid_reused: bool,

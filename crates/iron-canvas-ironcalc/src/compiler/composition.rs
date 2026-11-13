@@ -53,6 +53,8 @@ pub(super) fn prepare(
     let (frozen, merges) = read_structure(&attempt, viewport)?;
     let mut dimensions = Dimensions::default();
     let geometry = prepare_geometry(&mut attempt, viewport, frozen, &mut dimensions)?;
+    // Fetch the visible cell source before the spill planner reads any cell.
+    attempt.prefetch_blocks(&geometry)?;
 
     // Draw ordinary cells first. Merges cover their contents and reuse their records.
     let mut scene = paint_cells(&mut attempt, &geometry, frozen, &merges, &mut dimensions)?;

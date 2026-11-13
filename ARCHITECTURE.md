@@ -220,6 +220,10 @@ without allocating a placement list. `cell_count()` counts visible placements.
 - `prepare` is the only preparation method. It reads current dimensions and
   cells for every call. One cell record table and one text line buffer serve
   the operation. No record or dimension survives preparation.
+- One `get_cells_block` request covers each consecutive run of visible rows and
+  columns in a pane. The block supplies the resolved style and the non-empty
+  display text. A block plan over the budget keeps direct reads. A fetch or
+  validation failure fails the preparation.
 - Reads cover the visible panes. Additional reads cover merges and text
   overflow. A stored cell determines occupancy even when its displayed text is
   empty. An empty-result formula can still block neighboring text.

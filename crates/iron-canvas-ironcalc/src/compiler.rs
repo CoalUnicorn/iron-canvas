@@ -1,4 +1,7 @@
 //! Read only IronCalc worksheet compilation. No legacy model adapter is used.
+mod blocks;
+#[cfg(test)]
+mod blocks_tests;
 mod borders;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod cells_fill_tests;
@@ -81,7 +84,8 @@ pub struct FrozenAxes {
 pub struct PreparedWorksheet {
     pub scene: GridScene,
     pub data: WorksheetQueryData,
-    /// Calls to `get_extended_cell_style` during this preparation.
+    /// Cells whose style and text were read during this preparation.
+    /// A cells block resolves each shared style once for its covered cells.
     pub extended_style_reads: usize,
 }
 
@@ -149,6 +153,7 @@ pub enum CellReadOperation {
     ColumnWidth,
     ExtendedStyle,
     FormattedValue,
+    CellsBlock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +237,7 @@ struct Attempt<'w, 'm> {
     context: WorksheetContext<'w, 'm>,
     metrics: &'w dyn TextMetrics,
     show_grid: bool,
+    blocks: blocks::Blocks,
     records: HashMap<CellCoord, CellRecord>,
     reads: usize,
     links: Vec<CellLinkView>,
@@ -261,6 +267,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             context,
             metrics,
             show_grid,
+            blocks: blocks::Blocks::default(),
             records: HashMap::new(),
             reads: 0,
             links,
@@ -290,6 +297,23 @@ impl<'w, 'm> Attempt<'w, 'm> {
             .worksheet(self.context.sheet)
             .map_err(|e| self.error(cell, CellReadOperation::Sheet, e))
     }
+    /// Fetch one bounded block for each visible pane rectangle.
+    ///
+    /// A budget overflow keeps the direct-read path. A fetch or validation
+    /// failure fails the attempt.
+    fn prefetch_blocks(&mut self, geometry: &GridGeometry) -> Result<(), WorksheetCompileError> {
+        let Some(rects) = blocks::plan(geometry) else {
+            return Ok(());
+        };
+        match blocks::fetch(self.context.workbook, self.context.sheet, rects) {
+            Ok(blocks) => {
+                self.blocks = blocks;
+                Ok(())
+            }
+            Err(error) => Err(self.error(error.cell, CellReadOperation::CellsBlock, error.message)),
+        }
+    }
+
     fn read(&mut self, cell: CellCoord) -> Result<(), WorksheetCompileError> {
         if !(1..=LAST_ROW).contains(&cell.row) || !(1..=LAST_COLUMN).contains(&cell.col) {
             return Err(self.error(
@@ -302,32 +326,70 @@ impl<'w, 'm> Attempt<'w, 'm> {
             return Ok(());
         }
         self.reads += 1;
-        let style = self
-            .context
-            .workbook
-            .get_extended_cell_style(self.context.sheet, cell.row, cell.col)
-            .map_err(|e| self.error(cell, CellReadOperation::ExtendedStyle, format!("{e:?}")))?;
-        let text = self
-            .context
-            .workbook
-            .get_formatted_cell_value(self.context.sheet, cell.row, cell.col)
-            .map_err(|e| self.error(cell, CellReadOperation::FormattedValue, e))?;
-        // Display text cannot identify empty cells: formulas and number formats
-        // can hide occupied values. One stored-cell read gives kind and occupancy.
-        // The individual getter defaults an empty cell to `Number`.
-        let sheet = self.worksheet(cell)?;
-        let stored = spill::occupied_kind_in(sheet, cell);
-        let occupied = stored.is_some();
-        let kind = stored.unwrap_or(CellType::Number);
-        self.records.insert(
-            cell,
-            CellRecord {
-                extended: style,
-                kind,
-                value: text,
-                occupied,
-            },
-        );
+
+        // A block already holds the resolved style and, when the cell has
+        // display text, its formatted value and type. Clone into the record so
+        // no block borrow survives the update.
+        let from_block = self.blocks.cell(cell).map(|entry| {
+            (
+                entry.style.clone(),
+                entry.text.map(|text| (text.text.clone(), text.cell_type)),
+            )
+        });
+        let record = match from_block {
+            Some((extended, Some((value, cell_type)))) => {
+                let kind = blocks::cell_type(cell_type).ok_or_else(|| {
+                    self.error(
+                        cell,
+                        CellReadOperation::CellsBlock,
+                        format!("unknown cell type {cell_type}"),
+                    )
+                })?;
+                CellRecord {
+                    extended,
+                    kind,
+                    value,
+                    occupied: true,
+                }
+            }
+            Some((extended, None)) => {
+                // The block omits empty display text. A stored formula or a
+                // hidden number still occupies the cell.
+                let sheet = self.worksheet(cell)?;
+                let stored = spill::occupied_kind_in(sheet, cell);
+                let occupied = stored.is_some();
+                CellRecord {
+                    extended,
+                    kind: stored.unwrap_or(CellType::Number),
+                    value: String::new(),
+                    occupied,
+                }
+            }
+            None => {
+                let style = self
+                    .context
+                    .workbook
+                    .get_extended_cell_style(self.context.sheet, cell.row, cell.col)
+                    .map_err(|e| {
+                        self.error(cell, CellReadOperation::ExtendedStyle, format!("{e:?}"))
+                    })?;
+                let text = self
+                    .context
+                    .workbook
+                    .get_formatted_cell_value(self.context.sheet, cell.row, cell.col)
+                    .map_err(|e| self.error(cell, CellReadOperation::FormattedValue, e))?;
+                let sheet = self.worksheet(cell)?;
+                let stored = spill::occupied_kind_in(sheet, cell);
+                let occupied = stored.is_some();
+                CellRecord {
+                    extended: style,
+                    kind: stored.unwrap_or(CellType::Number),
+                    value: text,
+                    occupied,
+                }
+            }
+        };
+        self.records.insert(cell, record);
         Ok(())
     }
     fn paint(
