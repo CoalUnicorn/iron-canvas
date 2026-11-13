@@ -60,28 +60,21 @@ RenderRequest { sheet, revision, viewport, theme, overlays }
 Do not collapse the stages. Preparation is pure and fallible. Staging may
 fail. Commit publishes.
 
-## Retained rendering
+## Frame layers
 
-Core hashes every resolved primitive and its effective clip into 32-pixel
-bands in one traversal (`SceneFingerprint`). A backend that reports
-`supports_partial_updates` receives a `SceneUpdate`:
+A frame has two scenes: the grid layer and the overlay layer. The session keys
+the grid on sheet, revision, viewport, and grid colours. A matching key reuses
+the retained grid scene and query data. It keys the overlay on `OverlayState`
+and overlay colours. A matching overlay key with a matching grid key stages
+nothing.
 
-- `Reuse` — no paint change.
-- `Damage(bands)` — changed bands; the backend clears their union and repaints
-  intersecting commands.
-- `Blit { .. }` — a verified translated overlap plus exposed strips.
-- `Fresh` — full repaint.
+An overlay-only change calls `stage_layers` with `FrameChange::OverlayOnly`.
+A backend that keeps grid pixels draws only the transparent overlay layer and
+composes it over the retained grid image. `FrameChange::Full` replaces both
+layers. The default `stage_layers` draws `FrameScene::combined`.
 
-`RenderStrategy` (`Fresh`/`Reuse`/`Damage`/`Blit`) is the recorded verdict from
-`SceneUpdate::strategy`.
-
-Blit needs an unfrozen, unmerged, single-axis vertical scroll with integral
-device-pixel movement. `retained::scroll_plan` also requires
-`translated_overlap_matches` on the interior overlap, minus a 4-pixel inset
-that repaints boundary pixels. Merges force `Fresh`.
-
-A backend without partial updates receives `Fresh` only. Do not stage a
-`Damage` or `Blit` update on such a backend.
+No damage bands, fingerprints, blits, or partial scene updates exist.
+`invalidate_grid` drops the retained grid after a font or display-scale change.
 
 ## Scene and painter contract
 

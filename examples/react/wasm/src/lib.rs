@@ -293,19 +293,34 @@ mod tests {
             host.session.committed_frame().unwrap().sequence,
             sequence + 2
         );
-        assert!(host.render().unwrap().unwrap().extended_style_reads > 0);
+        // An identical request keeps the retained grid layer.
+        let reused = host.render().unwrap().unwrap();
+        assert!(reused.grid_reused);
+        assert_eq!(reused.extended_style_reads, 0);
+
         host.scroll_by(2, 1).unwrap();
         assert_eq!(host.revision, revision);
-        assert!(host.render().unwrap().unwrap().extended_style_reads > 0);
+        let view = host.workbook.get_selected_view();
+        assert_eq!((view.top_row, view.left_column), (3, 2));
+        assert!(host.render().unwrap().unwrap().grid_reused);
 
+        // A view change without a revision change prepares current content.
+        host.workbook.set_user_input(0, 3, 2, "edited without revision").unwrap();
+        let before = host.session.backend().canvas().to_data_url().unwrap();
         host.select_sheet(1).unwrap();
         host.select_sheet(0).unwrap();
-        assert!(host.render().unwrap().unwrap().extended_style_reads > 0);
+        assert_ne!(
+            host.session.backend().canvas().to_data_url().unwrap(),
+            before
+        );
+        assert_eq!(host.revision, revision);
+        assert!(host.render().unwrap().unwrap().grid_reused);
+
         host.add_sheet().unwrap();
         assert_eq!(host.revision, revision + 1);
 
         host.select_sheet(0).unwrap();
-        assert!(host.render().unwrap().unwrap().extended_style_reads > 0);
+        assert!(host.render().unwrap().unwrap().grid_reused);
     }
 
     #[wasm_bindgen_test]
@@ -322,9 +337,13 @@ mod tests {
             sequence + 1
         );
 
-        assert!(host.render().unwrap().unwrap().extended_style_reads > 0);
+        // A font redraw replaces the retained grid layer. An identical request
+        // then reuses the replacement.
+        let reused = host.render().unwrap().unwrap();
+        assert!(reused.grid_reused);
+        assert_eq!(reused.extended_style_reads, 0);
         host.select_sheet(0).unwrap();
-        assert!(host.render().unwrap().unwrap().extended_style_reads > 0);
+        assert!(host.render().unwrap().unwrap().grid_reused);
     }
 
     #[wasm_bindgen_test]
@@ -393,7 +412,9 @@ mod tests {
         assert_eq!(host.workbook_id, 2);
         assert_eq!(host.revision, 0);
 
-        assert!(host.render().unwrap().unwrap().extended_style_reads > 0);
+        let reused = host.render().unwrap().unwrap();
+        assert!(reused.grid_reused);
+        assert_eq!(reused.extended_style_reads, 0);
 
         host.workbook_id = u64::MAX;
         let before = host.workbook.to_bytes();

@@ -677,13 +677,9 @@ fn selection_union_headers_freeze_and_removal_match_a_new_session_at_four_scales
             },
         ];
         request.overlays.selection_snapshot = Some(snapshot(vec![first, second]));
-        assert!(
-            session
-                .render(&model, &request)
-                .unwrap()
-                .extended_style_reads
-                > 0
-        );
+        let outcome = session.render(&model, &request).unwrap();
+        assert!(outcome.grid_reused);
+        assert_eq!(outcome.extended_style_reads, 0);
         let union = pixels(&canvas);
         for point in points {
             let x = (f64::from(point.x) * dpr).floor() as usize;
@@ -807,7 +803,8 @@ fn edits_scroll_overlays_and_reverts_match_a_new_session() {
         s.render(&model, &request).unwrap();
         let same = s.render(&model, &request).unwrap();
 
-        assert!(same.extended_style_reads > 0);
+        assert!(same.grid_reused);
+        assert_eq!(same.extended_style_reads, 0);
         for text in ["changed", "6-3", ""] {
             model.set_user_input(0, 6, 3, text).unwrap();
             request.revision.revision += 1;
@@ -829,7 +826,9 @@ fn edits_scroll_overlays_and_reverts_match_a_new_session() {
             }],
             CellCoord { row: 4, col: 3 },
         ));
-        assert!(s.render(&model, &request).unwrap().extended_style_reads > 0);
+        let outcome = s.render(&model, &request).unwrap();
+        assert!(outcome.grid_reused);
+        assert_eq!(outcome.extended_style_reads, 0);
         assert_new_session_pixels(&s, &model, &request, dpr);
         request.overlays = Default::default();
         s.render(&model, &request).unwrap();
