@@ -1,7 +1,7 @@
 //! Bounded worksheet text spill. Geometry and paint remain separate.
 
 use super::*;
-use iron_canvas_core::scene_geometry::AxisCell;
+use iron_canvas_core::{Axis, scene_geometry::AxisCell};
 use ironcalc_base::types::{Cell, HorizontalAlignment, Worksheet};
 
 /// Stored cell kind and occupancy from an already resolved worksheet.
@@ -16,7 +16,7 @@ pub(super) fn occupied_kind_in(sheet: &Worksheet, cell: CellCoord) -> Option<Cel
 }
 
 /// Maximum logical column distance for a source or a neighbor search.
-const COLUMN_LIMIT: usize = 64;
+pub(super) const COLUMN_LIMIT: usize = 64;
 
 pub(super) struct SpillSource {
     pub placement: CellPlacement,
@@ -97,7 +97,6 @@ impl Attempt<'_, '_> {
         direction: i32,
         limits: (i32, i32),
         merges: &[MergedCell],
-        extent: &mut impl FnMut(i32) -> Result<i32, String>,
     ) -> Result<Vec<AxisCell>, WorksheetCompileError> {
         if blocker(
             &self.sources,
@@ -127,8 +126,16 @@ impl Attempt<'_, '_> {
             if merged(coordinate, merges) {
                 break;
             }
-            let width = extent(index)
+            let width = self
+                .dimensions
+                .extent(
+                    self.context.workbook,
+                    self.context.sheet.get(),
+                    Axis::Column,
+                    index,
+                )
                 .map_err(|e| self.error(coordinate, CellReadOperation::ColumnWidth, e))?;
+            let width = width as i32;
             if width <= 0 {
                 break;
             }
@@ -173,7 +180,6 @@ impl Attempt<'_, '_> {
         pane_clip: PixelRect,
         limits: (i32, i32),
         merges: &[MergedCell],
-        mut extent: impl FnMut(i32) -> Result<i32, String>,
     ) -> Result<SpillPlan, WorksheetCompileError> {
         let (Some(first), Some(last)) = (visible.first(), visible.last()) else {
             return Ok(SpillPlan::default());
@@ -194,8 +200,8 @@ impl Attempt<'_, '_> {
                 .value
                 .is_empty();
         }
-        let left = self.outside_source(row, first, -1, limits, merges, &mut extent)?;
-        let right = self.outside_source(row, last, 1, limits, merges, &mut extent)?;
+        let left = self.outside_source(row, first, -1, limits, merges)?;
+        let right = self.outside_source(row, last, 1, limits, merges)?;
         if left.is_empty() && right.is_empty() && !has_text {
             return Ok(SpillPlan::default());
         }

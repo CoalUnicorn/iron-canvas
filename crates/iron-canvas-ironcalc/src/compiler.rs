@@ -92,11 +92,16 @@ pub struct PreparedWorksheet {
 
 /// Owned query data for one prepared viewport.
 /// Derive cell placements from the geometry of the displayed frame.
+/// Metadata covers the viewport: `merges` holds each merge that reaches it,
+/// and `links` holds each link that can paint in it. Offscreen records are
+/// not kept.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorksheetQueryData {
     pub geometry: GridGeometry,
     pub frozen: FrozenAxes,
+    /// Merges that intersect the viewport. An anchor can be offscreen.
     pub merges: Vec<MergedCell>,
+    /// Links on visible cells, reachable spill sources, and merge anchors.
     pub links: Vec<CellLinkView>,
 }
 
@@ -300,11 +305,15 @@ impl CellSources {
     }
 }
 
-// Keep records only for this operation. Text spill and merge paint need cells
-// that ordinary paint also reads. No record survives a completed preparation.
+// Keep reads, metadata, and layout state only for this operation. Text spill
+// and merge paint need cells that ordinary paint also reads. No state outlives
+// a completed preparation.
 struct Attempt<'w, 'm> {
     context: WorksheetContext<'w, 'm>,
+    viewport: WorksheetViewport,
     metrics: &'w dyn TextMetrics,
+    measured_header_width: Option<i32>,
+    dimensions: composition::Dimensions,
     show_grid: bool,
     sources: CellSources,
     reads: usize,
@@ -314,7 +323,9 @@ struct Attempt<'w, 'm> {
 impl<'w, 'm> Attempt<'w, 'm> {
     fn new(
         context: WorksheetContext<'w, 'm>,
+        viewport: WorksheetViewport,
         metrics: &'w dyn TextMetrics,
+        measured_header_width: Option<i32>,
     ) -> Result<Self, WorksheetCompileError> {
         let WorksheetContext {
             workbook, sheet, ..
@@ -328,16 +339,16 @@ impl<'w, 'm> Attempt<'w, 'm> {
         let show_grid = workbook
             .get_show_grid_lines(sheet.get())
             .map_err(|e| err(CellReadOperation::Sheet, e))?;
-        let links = workbook
-            .get_links_list(sheet.get())
-            .map_err(|e| err(CellReadOperation::Links, e))?;
         Ok(Self {
             context,
+            viewport,
             metrics,
+            measured_header_width,
+            dimensions: composition::Dimensions::default(),
             show_grid,
             sources: CellSources::default(),
             reads: 0,
-            links,
+            links: Vec::new(),
             lines: Vec::new(),
         })
     }

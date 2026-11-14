@@ -50,7 +50,9 @@ fn attempt<'w, 'm>(
             sheet: SheetIndex::new(0),
             theme,
         },
+        WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
         metrics,
+        None,
     )
     .unwrap()
 }

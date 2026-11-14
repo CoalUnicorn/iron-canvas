@@ -8,17 +8,34 @@ use iron_canvas_core::{
 use ironcalc_base::expressions::types::Area;
 use ironcalc_base::{UserModel, types::Link};
 
-/// Compile the small viewport used by most cases in this module.
+/// Compile a viewport tall enough for the metadata cases.
 fn prepared(workbook: &UserModel<'_>) -> PreparedWorksheet {
-    prepare(workbook, viewport(1, 1, 100, 30), &Metrics::new(8.0))
+    prepare(workbook, viewport(1, 1, 400, 200), &Metrics::new(8.0))
 }
 
 #[test]
-fn preparation_includes_offscreen_links_and_merges() {
+fn preparation_keeps_metadata_that_reaches_the_viewport() {
     let mut workbook = UserModel::new_empty("workbook", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "visible").unwrap();
     workbook
-        .set_cell_link(0, 100, 1, external_link("https://example.com"), None)
+        .set_cell_link(0, 2, 2, external_link("https://visible.example"), None)
+        .unwrap();
+    workbook
+        .merge_cells(&Area {
+            sheet: 0,
+            row: 4,
+            column: 2,
+            width: 2,
+            height: 2,
+        })
+        .unwrap();
+    // Metadata outside the viewport is not kept.
+    workbook
+        .set_cell_link(0, 100, 1, external_link("https://offscreen.example"), None)
+        .unwrap();
+    // A visible row cannot paint a link beyond the spill search span.
+    workbook
+        .set_cell_link(0, 2, 100, external_link("https://far.example"), None)
         .unwrap();
     workbook
         .merge_cells(&Area {
@@ -33,12 +50,12 @@ fn preparation_includes_offscreen_links_and_merges() {
     assert_eq!(frame.data.links.len(), 1);
     assert_eq!(
         (frame.data.links[0].row, frame.data.links[0].column),
-        (100, 1)
+        (2, 2)
     );
     assert_eq!(frame.data.merges.len(), 1);
     assert_eq!(
         (frame.data.merges[0].row, frame.data.merges[0].column),
-        (100, 3)
+        (4, 2)
     );
 }
 

@@ -194,6 +194,7 @@ leave the previous frame intact.
 `WorksheetCompiler::prepare(context, viewport, metrics)` returns an owned
 `PreparedWorksheet`. `WorksheetContext { workbook, sheet, theme }` borrows the
 workbook and theme. `Attempt` holds these borrows only during compilation.
+It also owns the viewport, the row-header width, and the axis-extent cache.
 The result retains no workbook or theme borrow:
 
 ```rust,ignore
@@ -212,6 +213,11 @@ pub struct WorksheetQueryData {
 
 `WorksheetQueryData::cells()` derives placements from the committed geometry
 without allocating a placement list. `cell_count()` counts visible placements.
+
+Merges and links cover this viewport. The compiler reads both after geometry.
+It validates every merge, then keeps the merges that intersect the visible
+panes. It keeps links on visible cells, on spill sources inside the 64-column
+search span, and on retained merge anchors. Offscreen metadata is not kept.
 
 - `WorksheetViewport { scroll: ScrollPosition, width, height }` selects the
   visible window. `WorksheetViewport::aligned(first_cell, width, height)` sets

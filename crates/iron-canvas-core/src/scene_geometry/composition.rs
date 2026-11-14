@@ -32,6 +32,17 @@ impl GridRange {
             && (range.first.col..=range.last.col).contains(&cell.col)
     }
 
+    /// Whether the two inclusive ranges share a cell. Both inputs are
+    /// normalized first.
+    pub fn intersects(self, other: Self) -> bool {
+        let a = self.normalized();
+        let b = other.normalized();
+        a.first.row <= b.last.row
+            && b.first.row <= a.last.row
+            && a.first.col <= b.last.col
+            && b.first.col <= a.last.col
+    }
+
     /// Split this range around `remove` into at most four disjoint ranges.
     ///
     /// The result covers every cell of `self` that `remove` does not cover.
@@ -380,6 +391,40 @@ impl GridGeometry {
             panes,
         }
     }
+
+    /// Cell-index bounding box of the visible panes.
+    ///
+    /// Return `None` when no pane shows a cell. The box can include hidden
+    /// cells at a band edge and the index gap between a frozen band and the
+    /// scrolling band. Empty bands do not hide a later band.
+    pub fn cell_bounds(&self) -> Option<GridRange> {
+        let first_row = self.row_bands.iter().find_map(|band| band.cells.first())?;
+        let last_row = self
+            .row_bands
+            .iter()
+            .rev()
+            .find_map(|band| band.cells.last())?;
+        let first_column = self
+            .column_bands
+            .iter()
+            .find_map(|band| band.cells.first())?;
+        let last_column = self
+            .column_bands
+            .iter()
+            .rev()
+            .find_map(|band| band.cells.last())?;
+        Some(GridRange {
+            first: CellCoord {
+                row: first_row.index,
+                col: first_column.index,
+            },
+            last: CellCoord {
+                row: last_row.index,
+                col: last_column.index,
+            },
+        })
+    }
+
     pub fn hit_test(&self, point: Point) -> Option<GridHit> {
         if !self.bounds.contains(point) {
             return None;
@@ -685,6 +730,50 @@ mod tests {
         assert_eq!(bands[1].cells[0].index, 3);
         assert!(sample_bands(1, 10, 11, 0, 10, 0, |_| Ok::<_, ()>(20.0)).is_err());
         assert!(sample_bands(1, 10, 0, i32::MAX, 10, 0, |_| Ok::<_, ()>(20.0)).is_err());
+    }
+
+    #[test]
+    fn cell_bounds_skip_an_empty_frozen_band() {
+        // Frozen rows 1-2 are hidden, so their band has no cells.
+        let rows = sample_bands(1, 10, 2, 24, 50, 0, |i| {
+            Ok::<_, ()>(if i <= 2 { 0.0 } else { 20.0 })
+        })
+        .unwrap();
+        let columns = sample_bands(1, 10, 0, 48, 100, 0, |_| Ok::<_, ()>(30.0)).unwrap();
+        let geometry = GridGeometry::new(
+            PixelRect {
+                top_left: Point::default(),
+                width: 148,
+                height: 74,
+            },
+            Point { x: 48, y: 24 },
+            rows,
+            columns,
+        );
+        assert_eq!(geometry.cell_bounds(), Some(range(3, 1, 5, 4)));
+    }
+
+    #[test]
+    fn cell_bounds_are_absent_without_a_visible_pane() {
+        let geometry = GridGeometry::new(
+            PixelRect {
+                top_left: Point::default(),
+                width: 100,
+                height: 100,
+            },
+            Point::default(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(geometry.cell_bounds(), None);
+    }
+
+    #[test]
+    fn ranges_intersect_when_they_share_a_cell() {
+        assert!(range(1, 1, 2, 2).intersects(range(2, 2, 3, 3)));
+        assert!(!range(1, 1, 2, 2).intersects(range(3, 3, 4, 4)));
+        // Normalization lets a reverse drag hit a forward range.
+        assert!(range(4, 4, 2, 2).intersects(range(1, 1, 3, 3)));
     }
     #[test]
     fn fragments_do_not_invent_edges_at_freeze_or_viewport_clips() {

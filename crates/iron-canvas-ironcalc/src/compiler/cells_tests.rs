@@ -38,7 +38,9 @@ fn cell_reads_distinguish_empty_display_text_from_empty_storage() {
             sheet: SheetIndex::new(0),
             theme: &theme,
         },
+        WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
         &metrics,
+        None,
     )
     .unwrap();
     for column in 1..=9 {
@@ -87,7 +89,9 @@ fn cell_reads_reject_invalid_coordinates_and_absent_sheets() {
                 sheet: SheetIndex::new(u32::MAX),
                 theme: &theme
             },
-            &metrics
+            WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
+            &metrics,
+            None,
         )
         .is_err()
     );
@@ -97,7 +101,9 @@ fn cell_reads_reject_invalid_coordinates_and_absent_sheets() {
             sheet: SheetIndex::new(0),
             theme: &theme,
         },
+        WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
         &metrics,
+        None,
     )
     .unwrap();
     for coordinate in [
@@ -135,7 +141,9 @@ fn cell_reads_keep_neighbour_borders_at_sheet_edges() {
             sheet: SheetIndex::new(0),
             theme: &theme,
         },
+        WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
         &metrics,
+        None,
     )
     .unwrap();
     for coordinate in [

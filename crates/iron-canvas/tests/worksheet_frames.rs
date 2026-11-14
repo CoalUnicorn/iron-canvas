@@ -119,13 +119,14 @@ fn assert_new_session(
 
 fn metadata_fixture() -> (UserModel<'static>, RenderRequest) {
     let (mut model, request) = fixture();
+    // Metadata inside the viewport stays queryable.
     model
         .set_cell_link(
             0,
-            100,
-            1,
+            2,
+            2,
             ironcalc_base::types::Link::External {
-                target: "https://offscreen.example".into(),
+                target: "https://visible.example".into(),
                 tooltip: None,
             },
             None,
@@ -134,8 +135,8 @@ fn metadata_fixture() -> (UserModel<'static>, RenderRequest) {
     model
         .merge_cells(&Area {
             sheet: 0,
-            row: 100,
-            column: 3,
+            row: 3,
+            column: 1,
             width: 2,
             height: 1,
         })
@@ -192,8 +193,8 @@ fn failed_metadata_publication_preserves_committed_data() {
     model
         .set_cell_link(
             0,
-            100,
-            1,
+            2,
+            2,
             ironcalc_base::types::Link::External {
                 target: "https://changed.example".into(),
                 tooltip: None,
@@ -250,8 +251,8 @@ fn formula_links_and_merges_update_after_revision_changes() {
             model
                 .unmerge_cells(&Area {
                     sheet: 0,
-                    row: 100,
-                    column: 3,
+                    row: 3,
+                    column: 1,
                     width: 2,
                     height: 1,
                 })

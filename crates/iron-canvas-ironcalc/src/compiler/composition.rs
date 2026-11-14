@@ -7,6 +7,7 @@ use iron_canvas_core::{
     scene_geometry::{AxisCell, AxisError, GridGeometry, GridPane, GridRange, sample_bands},
 };
 use ironcalc_base::{expressions::utils::number_to_column, types::Border};
+use std::collections::HashSet;
 
 /// Height of the column-header strip, in logical pixels.
 const HEADER_STRIP_HEIGHT: i32 = 24;
@@ -61,22 +62,20 @@ pub(super) fn prepare_with_header_width(
     metrics: &dyn TextMetrics,
     measured: Option<i32>,
 ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-    let mut attempt = Attempt::new(context, metrics)?;
-    let (frozen, merges) = read_structure(&attempt, viewport)?;
-    let mut dimensions = Dimensions::default();
-    let geometry = prepare_geometry(&mut attempt, viewport, frozen, measured, &mut dimensions)?;
+    let mut attempt = Attempt::new(context, viewport, metrics, measured)?;
+    let frozen = attempt.read_structure()?;
+    let geometry = prepare_geometry(&mut attempt, frozen)?;
     // Fetch the visible cell source before the spill planner reads any cell.
     attempt.prefetch_blocks(&geometry)?;
 
+    // Metadata reads follow geometry and keep only records that can paint.
+    let bounds = geometry.cell_bounds();
+    let merges = attempt.read_merges(bounds)?;
+    attempt.read_links(bounds, &merges)?;
+
     // Draw ordinary cells first. Merges cover their contents and reuse their records.
-    let mut scene = paint_cells(&mut attempt, &geometry, frozen, &merges, &mut dimensions)?;
-    paint_merges(
-        &mut attempt,
-        &geometry,
-        &merges,
-        &mut dimensions,
-        &mut scene,
-    )?;
+    let mut scene = paint_cells(&mut attempt, &geometry, frozen, &merges)?;
+    paint_merges(&mut attempt, &geometry, &merges, &mut scene)?;
 
     // Keep query data in engine types. All reads stop before staging starts.
     Ok(PreparedWorksheet {
@@ -91,63 +90,116 @@ pub(super) fn prepare_with_header_width(
     })
 }
 
-fn read_structure(
-    attempt: &Attempt<'_, '_>,
-    viewport: WorksheetViewport,
-) -> Result<(FrozenAxes, Vec<MergedCell>), WorksheetCompileError> {
-    let workbook = attempt.context.workbook;
-    let sheet = attempt.context.sheet.get();
-    let first = viewport.scroll.first_cell;
-    if !(1..=LAST_ROW).contains(&first.row)
-        || !(1..=LAST_COLUMN).contains(&first.col)
-        || viewport.width < 0
-        || viewport.height < 0
-        || viewport.scroll.offset_x < 0
-        || viewport.scroll.offset_y < 0
-    {
-        return Err(attempt.error(
-            first,
-            CellReadOperation::Request,
-            "invalid viewport bounds".into(),
-        ));
-    }
-    let err = |op, e| attempt.error(first, op, e);
-    let frozen_rows = workbook
-        .get_frozen_rows_count(sheet)
-        .map_err(|e| err(CellReadOperation::Freeze, e))?;
-    let frozen_cols = workbook
-        .get_frozen_columns_count(sheet)
-        .map_err(|e| err(CellReadOperation::Freeze, e))?;
-    let merges = workbook
-        .get_merged_cells(sheet)
-        .map_err(|e| err(CellReadOperation::Merges, e))?;
-    for merge in merges.iter() {
-        if merge.row < 1
-            || merge.column < 1
-            || merge.width < 1
-            || merge.height < 1
-            || merge
-                .row
-                .checked_add(merge.height - 1)
-                .is_none_or(|v| v > LAST_ROW)
-            || merge
-                .column
-                .checked_add(merge.width - 1)
-                .is_none_or(|v| v > LAST_COLUMN)
+/// Whether a link on this cell can paint. Visible rows can supply or receive
+/// spill text from the column span that the spill planner scans.
+fn link_paints(bounds: GridRange, row: i32, column: i32) -> bool {
+    let margin = spill::COLUMN_LIMIT as i32;
+    (bounds.first.row..=bounds.last.row).contains(&row)
+        && (bounds.first.col.saturating_sub(margin)..=bounds.last.col.saturating_add(margin))
+            .contains(&column)
+}
+
+impl Attempt<'_, '_> {
+    /// Validate the viewport and read the frozen counts.
+    fn read_structure(&self) -> Result<FrozenAxes, WorksheetCompileError> {
+        let viewport = self.viewport;
+        let first = viewport.scroll.first_cell;
+        if !(1..=LAST_ROW).contains(&first.row)
+            || !(1..=LAST_COLUMN).contains(&first.col)
+            || viewport.width < 0
+            || viewport.height < 0
+            || viewport.scroll.offset_x < 0
+            || viewport.scroll.offset_y < 0
         {
-            return Err(err(
-                CellReadOperation::Merges,
-                "invalid merge bounds".into(),
+            return Err(self.error(
+                first,
+                CellReadOperation::Request,
+                "invalid viewport bounds".into(),
             ));
         }
-    }
-    Ok((
-        FrozenAxes {
+        let sheet = self.context.sheet.get();
+        let workbook = self.context.workbook;
+        let frozen_rows = workbook
+            .get_frozen_rows_count(sheet)
+            .map_err(|e| self.error(first, CellReadOperation::Freeze, e))?;
+        let frozen_cols = workbook
+            .get_frozen_columns_count(sheet)
+            .map_err(|e| self.error(first, CellReadOperation::Freeze, e))?;
+        Ok(FrozenAxes {
             rows: frozen_rows,
             cols: frozen_cols,
-        },
-        merges,
-    ))
+        })
+    }
+
+    /// Copy the merges that reach the visible cells. The engine list is
+    /// borrowed, so no offscreen merge is cloned. Every merge is validated
+    /// before the filter uses its end cells.
+    fn read_merges(
+        &self,
+        bounds: Option<GridRange>,
+    ) -> Result<Vec<MergedCell>, WorksheetCompileError> {
+        let Some(bounds) = bounds else {
+            return Ok(Vec::new());
+        };
+        let first = self.viewport.scroll.first_cell;
+        let worksheet = self.worksheet(first)?;
+        let mut merges = Vec::new();
+        for merge in &worksheet.merged_cells {
+            if merge.row < 1
+                || merge.column < 1
+                || merge.width < 1
+                || merge.height < 1
+                || merge
+                    .row
+                    .checked_add(merge.height - 1)
+                    .is_none_or(|v| v > LAST_ROW)
+                || merge
+                    .column
+                    .checked_add(merge.width - 1)
+                    .is_none_or(|v| v > LAST_COLUMN)
+            {
+                return Err(self.error(
+                    CellCoord {
+                        row: merge.row,
+                        col: merge.column,
+                    },
+                    CellReadOperation::Merges,
+                    "invalid merge bounds".into(),
+                ));
+            }
+            if bounds.intersects(merge_range(*merge)) {
+                merges.push(*merge);
+            }
+        }
+        Ok(merges)
+    }
+
+    /// Read links after geometry. Keep links on visible cells, reachable
+    /// spill sources, and retained merge anchors. Other links cannot paint.
+    fn read_links(
+        &mut self,
+        bounds: Option<GridRange>,
+        merges: &[MergedCell],
+    ) -> Result<(), WorksheetCompileError> {
+        let Some(bounds) = bounds else {
+            return Ok(());
+        };
+        let first = self.viewport.scroll.first_cell;
+        let mut links = self
+            .context
+            .workbook
+            .get_links_list(self.context.sheet.get())
+            .map_err(|e| self.error(first, CellReadOperation::Links, e))?;
+        let anchors: HashSet<(i32, i32)> = merges
+            .iter()
+            .map(|merge| (merge.row, merge.column))
+            .collect();
+        links.retain(|link| {
+            link_paints(bounds, link.row, link.column) || anchors.contains(&(link.row, link.column))
+        });
+        self.links = links;
+        Ok(())
+    }
 }
 
 /// Validate a submitted axis origin against the live dimensions.
@@ -156,8 +208,7 @@ fn read_structure(
 /// inside that extent. An aligned origin inside the frozen band stays allowed
 /// for exports; a nonzero offset there is rejected.
 fn validate_scroll_axis(
-    attempt: &Attempt<'_, '_>,
-    dimensions: &mut Dimensions,
+    attempt: &mut Attempt<'_, '_>,
     axis: Axis,
     first: i32,
     offset: i32,
@@ -173,7 +224,8 @@ fn validate_scroll_axis(
     if frozen >= last {
         return Ok(());
     }
-    let extent = dimensions
+    let extent = attempt
+        .dimensions
         .extent(
             attempt.context.workbook,
             attempt.context.sheet.get(),
@@ -211,17 +263,15 @@ fn validate_scroll_axis(
 
 fn prepare_geometry(
     attempt: &mut Attempt<'_, '_>,
-    viewport: WorksheetViewport,
     frozen: FrozenAxes,
-    measured_header_width: Option<i32>,
-    dimensions: &mut Dimensions,
 ) -> Result<GridGeometry, WorksheetCompileError> {
+    let viewport = attempt.viewport;
     let first = viewport.scroll.first_cell;
     let workbook = attempt.context.workbook;
     let sheet = attempt.context.sheet.get();
+    let measured_header_width = attempt.measured_header_width;
     validate_scroll_axis(
         attempt,
-        dimensions,
         Axis::Row,
         first.row,
         viewport.scroll.offset_y,
@@ -230,7 +280,6 @@ fn prepare_geometry(
     )?;
     validate_scroll_axis(
         attempt,
-        dimensions,
         Axis::Column,
         first.col,
         viewport.scroll.offset_x,
@@ -251,7 +300,7 @@ fn prepare_geometry(
         header_height,
         viewport.height - header_height,
         viewport.scroll.offset_y,
-        |i| dimensions.extent(workbook, sheet, Axis::Row, i),
+        |i| attempt.dimensions.extent(workbook, sheet, Axis::Row, i),
     )
     .map_err(|e| axis_error(attempt.context.sheet, first, Axis::Row, e))?;
     let columns = sample_bands(
@@ -261,7 +310,7 @@ fn prepare_geometry(
         header_width,
         viewport.width - header_width,
         viewport.scroll.offset_x,
-        |i| dimensions.extent(workbook, sheet, Axis::Column, i),
+        |i| attempt.dimensions.extent(workbook, sheet, Axis::Column, i),
     )
     .map_err(|e| axis_error(attempt.context.sheet, first, Axis::Column, e))?;
     let clip = PixelRect {
@@ -281,10 +330,7 @@ fn paint_cells(
     geometry: &GridGeometry,
     frozen: FrozenAxes,
     merges: &[MergedCell],
-    dimensions: &mut Dimensions,
 ) -> Result<GridScene, WorksheetCompileError> {
-    let workbook = attempt.context.workbook;
-    let sheet = attempt.context.sheet.get();
     let cell_count: usize = geometry
         .panes
         .iter()
@@ -313,12 +359,7 @@ fn paint_cells(
             } else {
                 (frozen.cols + 1, LAST_COLUMN)
             };
-            let spill =
-                attempt.plan_spill(row, &pane.columns, pane.clip, limits, merges, |index| {
-                    dimensions
-                        .extent(workbook, sheet, Axis::Column, index)
-                        .map(|value| value as i32)
-                })?;
+            let spill = attempt.plan_spill(row, &pane.columns, pane.clip, limits, merges)?;
             for col in pane.columns.iter() {
                 let cell = CellPlacement {
                     coordinate: CellCoord {
@@ -380,7 +421,6 @@ fn paint_merges(
     attempt: &mut Attempt<'_, '_>,
     geometry: &GridGeometry,
     merges: &[MergedCell],
-    dimensions: &mut Dimensions,
     scene: &mut GridScene,
 ) -> Result<(), WorksheetCompileError> {
     // Merges cover the completed ordinary-cell passes. Each pane uses the
@@ -399,7 +439,8 @@ fn paint_merges(
                 .iter()
                 .find(|c| c.index == fragment.range.first.col)
                 .expect("fragment column belongs to pane");
-            let logical = dimensions
+            let logical = attempt
+                .dimensions
                 .logical_rect(
                     attempt.context.workbook,
                     attempt.context.sheet.get(),
@@ -678,12 +719,12 @@ fn headers(out: &mut SceneBuilder, geometry: &GridGeometry, theme: &CanvasTheme)
 /// The cache is source agnostic. Each read names the workbook and sheet that
 /// supply missing extents, so the cache borrows nothing.
 #[derive(Default)]
-struct Dimensions {
+pub(super) struct Dimensions {
     rows: HashMap<i32, i32>,
     cols: HashMap<i32, i32>,
 }
 impl Dimensions {
-    fn extent(
+    pub(super) fn extent(
         &mut self,
         workbook: &UserModel<'_>,
         sheet: u32,
