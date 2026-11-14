@@ -49,10 +49,24 @@ pub(super) fn prepare(
     viewport: WorksheetViewport,
     metrics: &dyn TextMetrics,
 ) -> Result<PreparedWorksheet, WorksheetCompileError> {
+    let header_width = row_header_width(metrics);
+    prepare_with_header_width(context, viewport, metrics, header_width)
+}
+
+/// Compose with a row-header width measured before this call.
+///
+/// `measured` is the result of [`row_header_width`]. A caller that prepares
+/// many frames measures the fixed label once. `None` keeps the minimum width.
+pub(super) fn prepare_with_header_width(
+    context: WorksheetContext<'_, '_>,
+    viewport: WorksheetViewport,
+    metrics: &dyn TextMetrics,
+    measured: Option<i32>,
+) -> Result<PreparedWorksheet, WorksheetCompileError> {
     let mut attempt = Attempt::new(context, metrics)?;
     let (frozen, merges) = read_structure(&attempt, viewport)?;
     let mut dimensions = Dimensions::default();
-    let geometry = prepare_geometry(&mut attempt, viewport, frozen, &mut dimensions)?;
+    let geometry = prepare_geometry(&mut attempt, viewport, frozen, measured, &mut dimensions)?;
     // Fetch the visible cell source before the spill planner reads any cell.
     attempt.prefetch_blocks(&geometry)?;
 
@@ -205,6 +219,7 @@ fn prepare_geometry(
     attempt: &mut Attempt<'_, '_>,
     viewport: WorksheetViewport,
     frozen: FrozenAxes,
+    measured_header_width: Option<i32>,
     dimensions: &mut Dimensions,
 ) -> Result<GridGeometry, WorksheetCompileError> {
     let first = viewport.scroll.first_cell;
@@ -232,7 +247,7 @@ fn prepare_geometry(
     // Reserve one stable width for the largest row label. File export uses
     // the same width so the page includes the complete last column. Invalid
     // metrics keep the narrow fallback instead of failing the frame.
-    let header_width = row_header_width(attempt.metrics)
+    let header_width = measured_header_width
         .unwrap_or(MIN_HEADER_WIDTH)
         .min(viewport.width);
     let rows = sample_bands(

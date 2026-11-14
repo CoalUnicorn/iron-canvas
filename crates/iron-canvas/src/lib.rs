@@ -169,6 +169,8 @@ pub struct CanvasSession<B> {
     committed: Option<CommittedFrame>,
     retained: Option<RetainedGrid>,
     next_sequence: u64,
+    /// Row-header width for this backend. `None` until one measure succeeds.
+    measured_header_width: Option<i32>,
 }
 
 impl<B: RenderBackend> CanvasSession<B> {
@@ -179,6 +181,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             committed: None,
             retained: None,
             next_sequence: 1,
+            measured_header_width: None,
         }
     }
 
@@ -226,6 +229,7 @@ impl<B: RenderBackend> CanvasSession<B> {
                 .is_none_or(|retained| retained.overlay_key != overlay_key);
 
         // Preparation is pure and fallible. A failed attempt changes no state.
+        let mut measured_header_width = self.measured_header_width;
         let (grid, query, extended_style_reads) = if grid_reused {
             let retained = self.retained.as_ref().expect("checked by `grid_reused`");
             (retained.scene.clone(), Rc::clone(&retained.query), 0)
@@ -235,9 +239,20 @@ impl<B: RenderBackend> CanvasSession<B> {
                 sheet: request.sheet,
                 theme: &request.theme,
             };
+            let metrics = self.backend.metrics();
+            // The label and font are fixed. One measurement serves this
+            // session until a font or display-scale change invalidates it.
+            if measured_header_width.is_none() {
+                measured_header_width = WorksheetCompiler::row_header_width(metrics);
+            }
             let worksheet = self
                 .compiler
-                .prepare(context, request.viewport, self.backend.metrics())
+                .prepare_with_header_width(
+                    context,
+                    request.viewport,
+                    metrics,
+                    measured_header_width,
+                )
                 .map_err(RenderError::Preparation)?;
             (
                 worksheet.scene,
@@ -311,6 +326,9 @@ impl<B: RenderBackend> CanvasSession<B> {
             scene: grid,
             query,
         });
+        // A failed stage or commit must not publish a width measured from
+        // metrics that the host already changed.
+        self.measured_header_width = measured_header_width;
         self.next_sequence = next_sequence;
         Ok(outcome)
     }
@@ -320,6 +338,8 @@ impl<B: RenderBackend> CanvasSession<B> {
     /// frame and its queries stay available.
     pub fn invalidate_grid(&mut self) {
         self.retained = None;
+        // A font or display-scale change can also change text widths.
+        self.measured_header_width = None;
     }
 
     pub fn committed_frame(&self) -> Option<&CommittedFrame> {

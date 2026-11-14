@@ -4,7 +4,7 @@ use iron_canvas::{
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord, PixelRect, Point,
-    painter::TextMetrics,
+    painter::{FontMetrics, TextMetrics},
     scene::{GridScene, Primitive},
     scene_geometry::{GridRange, GridResize},
 };
@@ -12,6 +12,34 @@ use iron_canvas_export::SvgSceneBackend;
 use iron_canvas_ironcalc::WorksheetViewport;
 use ironcalc_base::UserModel;
 use std::rc::{Rc, Weak};
+
+/// Count width measurements and keep the SVG backend behavior.
+struct CountingMetricsBackend {
+    svg: SvgSceneBackend,
+    measurements: std::cell::Cell<usize>,
+}
+impl TextMetrics for CountingMetricsBackend {
+    fn font_metrics(&self, font_css: &str) -> Option<FontMetrics> {
+        self.svg.metrics().font_metrics(font_css)
+    }
+    fn measure_text_width(&self, text: &str, font_css: &str) -> f64 {
+        self.measurements.set(self.measurements.get() + 1);
+        self.svg.metrics().measure_text_width(text, font_css)
+    }
+}
+impl RenderBackend for CountingMetricsBackend {
+    type StagedFrame = String;
+    type Error = std::convert::Infallible;
+    fn metrics(&self) -> &dyn TextMetrics {
+        self
+    }
+    fn stage_frame(&mut self, scene: &GridScene) -> Result<String, Self::Error> {
+        self.svg.stage_frame(scene)
+    }
+    fn commit_frame(&mut self, staged: String) -> Result<(), Self::Error> {
+        self.svg.commit_frame(staged)
+    }
+}
 
 struct FailingBackend {
     svg: SvgSceneBackend,
@@ -449,4 +477,23 @@ fn committed_frame_exposes_cell_rects_scroll_pane_and_autofill_handle() {
             .expect("empty"),
         None
     );
+}
+
+#[test]
+fn row_header_width_is_measured_once_per_session() {
+    let workbook = UserModel::new_empty("header", "en", "UTC", "en").unwrap();
+    let mut session = CanvasSession::new(CountingMetricsBackend {
+        svg: SvgSceneBackend::new(),
+        measurements: std::cell::Cell::new(0),
+    });
+    let mut request = request();
+    session.render(&workbook, &request).unwrap();
+    // A new viewport prepares again but reuses the measured label width.
+    request.viewport = WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 220, 90);
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.backend().measurements.get(), 1);
+    // A font or display-scale change must measure the new width.
+    session.invalidate_grid();
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.backend().measurements.get(), 2);
 }

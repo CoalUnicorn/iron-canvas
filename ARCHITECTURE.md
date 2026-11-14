@@ -266,7 +266,9 @@ without allocating a placement list. `cell_count()` counts visible placements.
 2. **Grid key** — sheet, token, viewport, and `CanvasTheme::grid_key()`. A
    matching key reuses the retained grid layer. Otherwise
    `WorksheetCompiler::prepare` reads the current model and returns the
-   candidate worksheet.
+   candidate worksheet. The session measures the fixed row-header label once
+   per text backend. It keeps that width until `invalidate_grid`, and stores
+   it only after a successful commit.
 3. **Overlay key** — `OverlayState` and `CanvasTheme::overlay_key()`. A matching
    overlay key with a matching grid key stages nothing.
 4. **Compose overlay** — `OverlayState::compose` builds a transparent scene

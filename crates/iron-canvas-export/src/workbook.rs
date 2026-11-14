@@ -272,10 +272,17 @@ fn prepare(
     range: CellRange,
     metrics: &dyn TextMetrics,
 ) -> Result<PreparedWorksheet, WorkbookExportError> {
-    let viewport = viewport_for_range(context.workbook, context.sheet, range, metrics)
-        .map_err(WorkbookExportError::Viewport)?;
+    // Measure the fixed label once for the page size and the compiler.
+    let measured_header_width = WorksheetCompiler::row_header_width(metrics);
+    let viewport = viewport_for_range(
+        context.workbook,
+        context.sheet,
+        range,
+        measured_header_width,
+    )
+    .map_err(WorkbookExportError::Viewport)?;
     WorksheetCompiler::new()
-        .prepare(context, viewport, metrics)
+        .prepare_with_header_width(context, viewport, metrics, measured_header_width)
         .map_err(WorkbookExportError::Compile)
 }
 
@@ -284,7 +291,7 @@ fn viewport_for_range(
     workbook: &UserModel<'_>,
     sheet: SheetIndex,
     range: CellRange,
-    metrics: &dyn TextMetrics,
+    measured_header_width: Option<i32>,
 ) -> Result<WorksheetViewport, String> {
     let frozen_rows = workbook
         .get_frozen_rows_count(sheet.get())
@@ -340,7 +347,7 @@ fn viewport_for_range(
     )?;
     // The compiler reserves the same header width. A shared width keeps the
     // complete last column inside the page bounds.
-    let header_width = WorksheetCompiler::row_header_width(metrics)
+    let header_width = measured_header_width
         .ok_or_else(|| "text metrics returned an invalid row-header width".to_owned())?;
     let width = header_width
         .checked_add(columns)
@@ -627,8 +634,13 @@ mod tests {
         let mut model = empty_model();
         model.set_rows_hidden(0, 1, 1, true).expect("hide row");
         let requested = range(1, 1, 3, 3);
-        let viewport = viewport_for_range(&model, SheetIndex::new(0), requested, &FixedMetrics)
-            .expect("normalize hidden row");
+        let viewport = viewport_for_range(
+            &model,
+            SheetIndex::new(0),
+            requested,
+            WorksheetCompiler::row_header_width(&FixedMetrics),
+        )
+        .expect("normalize hidden row");
         assert_eq!(viewport.scroll.first_cell, CellCoord { row: 2, col: 1 });
         assert_eq!(viewport.scroll.offset_y, 0);
         prepare(
@@ -651,8 +663,13 @@ mod tests {
             .set_columns_hidden(0, 1, 1, true)
             .expect("hide column");
         let requested = range(1, 1, 3, 3);
-        let viewport = viewport_for_range(&model, SheetIndex::new(0), requested, &FixedMetrics)
-            .expect("normalize hidden column");
+        let viewport = viewport_for_range(
+            &model,
+            SheetIndex::new(0),
+            requested,
+            WorksheetCompiler::row_header_width(&FixedMetrics),
+        )
+        .expect("normalize hidden column");
         assert_eq!(viewport.scroll.first_cell, CellCoord { row: 1, col: 2 });
         assert_eq!(viewport.scroll.offset_x, 0);
         prepare(
@@ -678,7 +695,7 @@ mod tests {
             &rows_hidden,
             SheetIndex::new(0),
             range(1, 1, 3, 3),
-            &FixedMetrics,
+            WorksheetCompiler::row_header_width(&FixedMetrics),
         )
         .expect_err("reject fully hidden rows");
         assert!(error.contains("no visible rows"), "{error}");
@@ -691,7 +708,7 @@ mod tests {
             &columns_hidden,
             SheetIndex::new(0),
             range(1, 1, 3, 3),
-            &FixedMetrics,
+            WorksheetCompiler::row_header_width(&FixedMetrics),
         )
         .expect_err("reject fully hidden columns");
         assert!(error.contains("no visible columns"), "{error}");

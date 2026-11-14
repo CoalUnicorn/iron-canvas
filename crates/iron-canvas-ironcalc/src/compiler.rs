@@ -199,6 +199,20 @@ impl WorksheetCompiler {
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
         composition::prepare(context, viewport, metrics)
     }
+
+    /// Compose with a row-header width measured by [`Self::row_header_width`].
+    ///
+    /// Use this when one text backend prepares many frames. It avoids a
+    /// repeat of the fixed-label measurement. `None` keeps the minimum width.
+    pub fn prepare_with_header_width(
+        &self,
+        context: WorksheetContext<'_, '_>,
+        viewport: WorksheetViewport,
+        metrics: &dyn TextMetrics,
+        measured_header_width: Option<i32>,
+    ) -> Result<PreparedWorksheet, WorksheetCompileError> {
+        composition::prepare_with_header_width(context, viewport, metrics, measured_header_width)
+    }
 }
 
 fn new_passes() -> [SceneBuilder; 5] {
