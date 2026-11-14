@@ -4,11 +4,9 @@ use iron_canvas_core::{
     Axis, Point, Side,
     geometry::path::PointF,
     painter::{TextAlign, TextBaseline},
-    scene::Primitive,
     scene_geometry::{AxisCell, AxisError, GridGeometry, GridPane, GridRange, sample_bands},
 };
 use ironcalc_base::{expressions::utils::number_to_column, types::Border};
-use std::rc::Rc;
 
 /// Height of the column-header strip, in logical pixels.
 const HEADER_STRIP_HEIGHT: i32 = 24;
@@ -79,10 +77,6 @@ pub(super) fn prepare_with_header_width(
         &mut dimensions,
         &mut scene,
     )?;
-    scene.passes.push(paint_headers_and_separators(
-        &geometry,
-        attempt.context.theme,
-    ));
 
     // Keep query data in engine types. All reads stop before staging starts.
     Ok(PreparedWorksheet {
@@ -373,6 +367,9 @@ fn paint_cells(
             pass.pop_clip();
         }
     }
+    // Header strips lie outside every pane clip. They share the background
+    // pass, so no sixth pass is needed.
+    paint_headers_and_separators(&mut passes[0], geometry, attempt.context.theme);
     Ok(GridScene {
         clip: geometry.bounds,
         passes: passes.into_iter().map(SceneBuilder::finish).collect(),
@@ -520,8 +517,11 @@ fn paint_merge_borders(
     }
 }
 
-fn paint_headers_and_separators(geometry: &GridGeometry, theme: &CanvasTheme) -> Rc<[Primitive]> {
-    let mut chrome = SceneBuilder::default();
+fn paint_headers_and_separators(
+    out: &mut SceneBuilder,
+    geometry: &GridGeometry,
+    theme: &CanvasTheme,
+) {
     for (axis, bands) in [
         (Axis::Row, &geometry.row_bands),
         (Axis::Column, &geometry.column_bands),
@@ -546,7 +546,7 @@ fn paint_headers_and_separators(geometry: &GridGeometry, theme: &CanvasTheme) ->
                     height: geometry.bounds.height - geometry.origin.y,
                 },
             };
-            chrome.stroke_line(
+            out.stroke_line(
                 match axis {
                     Axis::Row => Side::Top,
                     Axis::Column => Side::Left,
@@ -557,8 +557,7 @@ fn paint_headers_and_separators(geometry: &GridGeometry, theme: &CanvasTheme) ->
             );
         }
     }
-    headers(&mut chrome, geometry, theme);
-    chrome.finish()
+    headers(out, geometry, theme);
 }
 
 pub(super) fn cell_rect(row: &AxisCell, col: &AxisCell) -> PixelRect {
