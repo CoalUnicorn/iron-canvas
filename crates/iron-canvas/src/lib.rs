@@ -41,6 +41,31 @@ pub struct RevisionToken {
     pub revision: u64,
 }
 
+/// One worksheet in one workbook, named by position.
+///
+/// Selection input and overlay validation share this pair. The source revision
+/// stays in [`RevisionToken`]: a selection change must not force a grid
+/// preparation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SheetRef {
+    workbook_id: u64,
+    sheet: SheetIndex,
+}
+
+impl SheetRef {
+    pub const fn new(workbook_id: u64, sheet: SheetIndex) -> Self {
+        Self { workbook_id, sheet }
+    }
+
+    pub const fn workbook_id(self) -> u64 {
+        self.workbook_id
+    }
+
+    pub const fn sheet(self) -> SheetIndex {
+        self.sheet
+    }
+}
+
 /// The worksheet content requested for one complete frame.
 ///
 /// Headers are always visible. Empty overlays give a content-only export.
@@ -51,6 +76,13 @@ pub struct RenderRequest {
     pub viewport: WorksheetViewport,
     pub theme: CanvasTheme,
     pub overlays: OverlayState,
+}
+
+impl RenderRequest {
+    /// Worksheet identity of this request. The source revision stays separate.
+    pub const fn sheet_ref(&self) -> SheetRef {
+        SheetRef::new(self.revision.workbook_id, self.sheet)
+    }
 }
 
 /// Query data for the last successfully published frame.

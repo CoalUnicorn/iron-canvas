@@ -174,8 +174,7 @@ fn overlays_metrics_and_merges_repaint_complete_frames() {
     let mut s = CanvasSession::new(NativeSceneBackend::new(1.25).unwrap());
     s.render(&model, &request).unwrap();
     request.overlays.selection_snapshot = Some(test_selection::snapshot(
-        request.revision.workbook_id,
-        request.sheet,
+        request.sheet_ref(),
         request.revision.revision,
         vec![GridRange {
             first: CellCoord { row: 4, col: 2 },
@@ -309,8 +308,7 @@ fn overlay_changes_reuse_grid_pixels_and_match_a_fresh_frame() {
     let selected_range = cells(4, 2, 8, 5);
     let mut selected = request.clone();
     selected.overlays.selection_snapshot = Some(test_selection::snapshot(
-        request.revision.workbook_id,
-        request.sheet,
+        request.sheet_ref(),
         request.revision.revision,
         vec![selected_range],
         CellCoord { row: 5, col: 3 },
@@ -333,8 +331,7 @@ fn overlay_changes_reuse_grid_pixels_and_match_a_fresh_frame() {
     // Moving the selection keeps the grid layer and replaces the overlay.
     let mut moved = selected.clone();
     moved.overlays.selection_snapshot = Some(test_selection::snapshot(
-        request.revision.workbook_id,
-        request.sheet,
+        request.sheet_ref(),
         request.revision.revision,
         vec![cells(10, 2, 12, 4)],
         CellCoord { row: 11, col: 3 },
@@ -395,8 +392,7 @@ fn grid_inputs_stage_a_full_frame() {
     // An overlay colour change alone keeps the grid layer.
     request.theme.selection_color = "#FF8800".into();
     request.overlays.selection_snapshot = Some(test_selection::snapshot(
-        request.revision.workbook_id,
-        request.sheet,
+        request.sheet_ref(),
         request.revision.revision,
         vec![cells(3, 3, 5, 5)],
         CellCoord { row: 4, col: 4 },
@@ -432,8 +428,7 @@ fn merged_active_cell_keeps_grid_pixels_at_fractional_scales() {
         let stride = session.backend().stride();
 
         request.overlays.selection_snapshot = Some(test_selection::snapshot(
-            request.revision.workbook_id,
-            request.sheet,
+            request.sheet_ref(),
             request.revision.revision,
             vec![cells(2, 2, 5, 5)],
             CellCoord { row: 3, col: 3 },
@@ -465,8 +460,7 @@ fn failed_overlay_update_keeps_pixels_queries_and_reuse() {
     let frame = session.committed_frame().cloned();
 
     request.overlays.selection_snapshot = Some(test_selection::snapshot(
-        request.revision.workbook_id,
-        request.sheet,
+        request.sheet_ref(),
         request.revision.revision,
         vec![cells(4, 2, 8, 5)],
         CellCoord { row: 5, col: 3 },

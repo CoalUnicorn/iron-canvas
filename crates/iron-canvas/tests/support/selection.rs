@@ -2,13 +2,12 @@
 
 use iron_canvas::{
     AreaId, SelectionArea, SelectionKind, SelectionMode, SelectionSnapshot, SelectionTarget,
-    SheetIndex,
+    SheetRef,
 };
 use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
 
 pub fn snapshot(
-    workbook_id: u64,
-    sheet: SheetIndex,
+    sheet_ref: SheetRef,
     revision: u64,
     ranges: Vec<GridRange>,
     active: CellCoord,
@@ -38,8 +37,7 @@ pub fn snapshot(
         .expect("active cell lies in a test area")
         .id();
     SelectionSnapshot::new(
-        workbook_id,
-        sheet,
+        sheet_ref,
         revision,
         areas,
         active_area,

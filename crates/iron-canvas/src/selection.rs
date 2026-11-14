@@ -1,5 +1,6 @@
 //! Bounded selection algebra. The host validates merges before acceptance.
 
+use crate::SheetRef;
 use crate::interaction::{LAST_COLUMN, LAST_ROW};
 use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
 use iron_canvas_ironcalc::SheetIndex;
@@ -154,8 +155,7 @@ impl SelectionArea {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionSnapshot {
-    workbook_id: u64,
-    sheet: SheetIndex,
+    sheet_ref: SheetRef,
     revision: u64,
     areas: Vec<SelectionArea>,
     active_area: AreaId,
@@ -166,8 +166,7 @@ pub struct SelectionSnapshot {
 
 impl SelectionSnapshot {
     pub fn new(
-        workbook_id: u64,
-        sheet: SheetIndex,
+        sheet_ref: SheetRef,
         revision: u64,
         areas: Vec<SelectionArea>,
         active_area: AreaId,
@@ -209,8 +208,7 @@ impl SelectionSnapshot {
         let last_area_id = areas.iter().map(|area| area.id.0).max().unwrap_or(0);
         Ok(Self {
             last_area_id,
-            workbook_id,
-            sheet,
+            sheet_ref,
             revision,
             areas,
             active_area,
@@ -220,8 +218,7 @@ impl SelectionSnapshot {
     }
     /// Build a checked active-only view without selection fill or header tint.
     pub fn for_active_cell(
-        workbook_id: u64,
-        sheet: SheetIndex,
+        sheet_ref: SheetRef,
         revision: u64,
         cell: CellCoord,
     ) -> Result<Self, SelectionError> {
@@ -236,8 +233,7 @@ impl SelectionSnapshot {
         )?;
         let id = AreaId(1);
         Self::new(
-            workbook_id,
-            sheet,
+            sheet_ref,
             revision,
             vec![SelectionArea::new(id, target)],
             id,
@@ -246,11 +242,14 @@ impl SelectionSnapshot {
         )
     }
 
+    pub fn sheet_ref(&self) -> SheetRef {
+        self.sheet_ref
+    }
     pub fn workbook_id(&self) -> u64 {
-        self.workbook_id
+        self.sheet_ref.workbook_id()
     }
     pub fn sheet(&self) -> SheetIndex {
-        self.sheet
+        self.sheet_ref.sheet()
     }
     pub fn revision(&self) -> u64 {
         self.revision
@@ -387,8 +386,7 @@ impl SelectionSnapshot {
             SelectionOperation::SetMode(value) => mode = value,
         }
         let mut candidate = Self::new(
-            self.workbook_id,
-            self.sheet,
+            self.sheet_ref,
             self.revision,
             areas,
             active_area,

@@ -350,8 +350,7 @@ fn removing_an_overlay_restores_the_unmarked_scene() {
     session.render(&model, &request).unwrap();
     let plain = session.backend().scene().clone();
     request.overlays.selection_snapshot = Some(test_selection::snapshot(
-        request.revision.workbook_id,
-        request.sheet,
+        request.sheet_ref(),
         request.revision.revision,
         vec![GridRange {
             first: CellCoord { row: 1, col: 1 },

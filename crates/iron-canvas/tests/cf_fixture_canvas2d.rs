@@ -6,7 +6,7 @@
 #[path = "support/selection.rs"]
 mod test_selection;
 
-use iron_canvas::{CanvasSession, RenderRequest, RevisionToken, SheetIndex};
+use iron_canvas::{CanvasSession, RenderRequest, RevisionToken, SheetIndex, SheetRef};
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{
     CanvasMetrics, CanvasSize, CanvasTheme, CellCoord, scene_geometry::GridRange,
@@ -241,8 +241,7 @@ fn composed_merge_overlay_restores_candidate_pixels_at_both_scales() {
             Some(HostIntent::ActivateLink { .. })
         ));
         request.overlays.selection_snapshot = Some(test_selection::snapshot(
-            request.revision.workbook_id,
-            request.sheet,
+            request.sheet_ref(),
             request.revision.revision,
             vec![GridRange {
                 first: coord(1, 1),
@@ -400,8 +399,7 @@ fn text_spill_edits_offscreen_sources_and_overlays_match_a_new_session() {
                     .unwrap(),
                 4 => {
                     request.overlays.selection_snapshot = Some(test_selection::snapshot(
-                        request.revision.workbook_id,
-                        request.sheet,
+                        request.sheet_ref(),
                         request.revision.revision,
                         vec![GridRange {
                             first: CellCoord { row: 2, col: 2 },
@@ -747,8 +745,7 @@ fn sheet_changes_and_pane_overlays_match_a_new_session() {
             assert_new_session_pixels(&first, &model, &request, dpr);
         }
         request.overlays.selection_snapshot = Some(test_selection::snapshot(
-            request.revision.workbook_id,
-            request.sheet,
+            request.sheet_ref(),
             request.revision.revision,
             vec![GridRange {
                 first: CellCoord { row: 2, col: 1 },
@@ -817,8 +814,7 @@ fn edits_scroll_overlays_and_reverts_match_a_new_session() {
             assert_new_session_pixels(&s, &model, &request, dpr);
         }
         request.overlays.selection_snapshot = Some(test_selection::snapshot(
-            request.revision.workbook_id,
-            request.sheet,
+            request.sheet_ref(),
             request.revision.revision,
             vec![GridRange {
                 first: CellCoord { row: 3, col: 2 },
@@ -924,8 +920,7 @@ fn pixel_scrolling_matches_a_new_session_at_four_scales() {
             theme: CanvasTheme::light(),
             overlays: iron_canvas::OverlayState {
                 selection_snapshot: Some(test_selection::snapshot(
-                    1,
-                    0,
+                    SheetRef::new(1, SheetIndex::new(0)),
                     0,
                     vec![GridRange {
                         first: CellCoord { row: 3, col: 2 },
@@ -988,8 +983,7 @@ fn active_cell_overlay_survives_scroll_across_row_boundaries() {
             theme: CanvasTheme::light(),
             overlays: iron_canvas::OverlayState {
                 selection_snapshot: Some(test_selection::snapshot(
-                    1,
-                    0,
+                    SheetRef::new(1, SheetIndex::new(0)),
                     0,
                     vec![GridRange {
                         first: CellCoord { row: 4, col: 3 },
@@ -1046,8 +1040,7 @@ fn active_cell_entering_and_leaving_the_viewport_repaints_its_overlay() {
             overlays: iron_canvas::OverlayState {
                 selection_snapshot: Some(
                     iron_canvas::SelectionSnapshot::for_active_cell(
-                        1,
-                        0,
+                        SheetRef::new(1, SheetIndex::new(0)),
                         0,
                         CellCoord { row: 18, col: 5 },
                     )
@@ -1092,8 +1085,7 @@ fn moving_active_cell_during_scroll_does_not_copy_old_overlay_ink() {
             theme: CanvasTheme::light(),
             overlays: iron_canvas::OverlayState {
                 selection_snapshot: Some(test_selection::snapshot(
-                    1,
-                    0,
+                    SheetRef::new(1, SheetIndex::new(0)),
                     0,
                     vec![GridRange {
                         first: CellCoord { row: 1, col: 2 },
@@ -1112,8 +1104,7 @@ fn moving_active_cell_during_scroll_does_not_copy_old_overlay_ink() {
             request.viewport.scroll.first_cell.row = row;
             request.viewport.scroll.offset_y = offset;
             request.overlays.selection_snapshot = Some(test_selection::snapshot(
-                request.revision.workbook_id,
-                request.sheet,
+                request.sheet_ref(),
                 request.revision.revision,
                 vec![GridRange {
                     first: CellCoord { row, col: 2 },
@@ -1383,8 +1374,7 @@ fn overlay_changes_keep_grid_pixels_and_match_a_new_session() {
 
         let mut selected = request.clone();
         selected.overlays.selection_snapshot = Some(test_selection::snapshot(
-            request.revision.workbook_id,
-            request.sheet,
+            request.sheet_ref(),
             request.revision.revision,
             vec![GridRange {
                 first: coord(2, 2),

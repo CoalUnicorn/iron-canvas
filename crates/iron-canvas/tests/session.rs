@@ -1,6 +1,6 @@
 use iron_canvas::{
     CanvasSession, FrameChange, FrameScene, HostIntent, RenderBackend, RenderError, RenderRequest,
-    RevisionToken, SheetIndex,
+    RevisionToken, SheetIndex, SheetRef,
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord, PixelRect, Point,
@@ -81,8 +81,7 @@ fn errors_preserve_visible_svg_and_queries_and_release_overlay_commands() {
     let mut request = request();
     request.overlays.selection_snapshot = Some(
         iron_canvas::SelectionSnapshot::for_active_cell(
-            1,
-            SheetIndex::new(0),
+            SheetRef::new(1, SheetIndex::new(0)),
             0,
             CellCoord { row: 1, col: 1 },
         )

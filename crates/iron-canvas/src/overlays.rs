@@ -46,10 +46,12 @@ impl std::error::Error for OverlayError {}
 impl OverlayState {
     pub(crate) fn validate(&self, request: &crate::RenderRequest) -> Result<(), OverlayError> {
         if let Some(selection) = &self.selection_snapshot {
-            if selection.workbook_id() != request.revision.workbook_id {
+            let selection_ref = selection.sheet_ref();
+            let request_ref = request.sheet_ref();
+            if selection_ref.workbook_id() != request_ref.workbook_id() {
                 return Err(OverlayError::Workbook);
             }
-            if selection.sheet() != request.sheet {
+            if selection_ref.sheet() != request_ref.sheet() {
                 return Err(OverlayError::Sheet);
             }
         }

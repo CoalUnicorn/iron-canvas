@@ -8,6 +8,7 @@ use recording_backend::RecordingBackend;
 use iron_canvas::{
     CanvasSession, FormulaOverlay, FormulaRefHit, HostIntent, OverlayState, PointerAction,
     RefCorner, RefZone, RenderBackend, RenderRequest, RevisionToken, SELECTION_LIMIT, SheetIndex,
+    SheetRef,
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord, Point, Side,
@@ -106,8 +107,7 @@ fn header_strips_follow_selection_kind() {
 
     let full_row = OverlayState {
         selection_snapshot: Some(test_selection::snapshot(
-            1,
-            SheetIndex::new(0),
+            SheetRef::new(1, SheetIndex::new(0)),
             1,
             vec![range(5, 1, 5, 16_384)],
             coord(5, 5),
@@ -117,8 +117,7 @@ fn header_strips_follow_selection_kind() {
     assert_eq!(header_fill_counts(full_row), (1, 0));
     let full_column = OverlayState {
         selection_snapshot: Some(test_selection::snapshot(
-            1,
-            SheetIndex::new(0),
+            SheetRef::new(1, SheetIndex::new(0)),
             1,
             vec![range(1, 5, 1_048_576, 5)],
             coord(5, 5),
@@ -128,8 +127,7 @@ fn header_strips_follow_selection_kind() {
     assert_eq!(header_fill_counts(full_column), (0, 1));
     let sheet = OverlayState {
         selection_snapshot: Some(test_selection::snapshot(
-            1,
-            SheetIndex::new(0),
+            SheetRef::new(1, SheetIndex::new(0)),
             1,
             vec![range(1, 1, 1_048_576, 16_384)],
             coord(5, 5),
@@ -146,8 +144,7 @@ fn header_strips_follow_selection_kind() {
         OverlayState {
             selection_snapshot: Some(
                 SelectionSnapshot::new(
-                    1,
-                    SheetIndex::new(0),
+                    SheetRef::new(1, SheetIndex::new(0)),
                     1,
                     vec![area],
                     AreaId(0),
@@ -189,8 +186,7 @@ fn snapshots_union_fills_and_headers_without_multi_area_handles() {
         })
         .collect();
     let snapshot = SelectionSnapshot::new(
-        1,
-        SheetIndex::new(0),
+        SheetRef::new(1, SheetIndex::new(0)),
         3,
         areas,
         AreaId(1),
@@ -270,8 +266,7 @@ fn selection_limits_are_enforced_by_the_snapshot_constructor() {
         .collect();
     assert_eq!(
         SelectionSnapshot::new(
-            1,
-            SheetIndex::new(0),
+            SheetRef::new(1, SheetIndex::new(0)),
             0,
             areas,
             AreaId(1),
@@ -355,8 +350,7 @@ fn offscreen_merge_anchor_is_read_once_and_link_intents_do_not_write() {
     let mut req = request();
     req.overlays.selection_snapshot = Some(
         iron_canvas::SelectionSnapshot::for_active_cell(
-            req.revision.workbook_id,
-            req.sheet,
+            req.sheet_ref(),
             req.revision.revision,
             coord(5, 5),
         )
@@ -496,8 +490,7 @@ fn pdf_and_svg_stage_the_identical_prepared_scene_with_overlays() {
     let mut request = request();
     request.overlays = OverlayState {
         selection_snapshot: Some(test_selection::snapshot(
-            1,
-            SheetIndex::new(0),
+            SheetRef::new(1, SheetIndex::new(0)),
             1,
             vec![range(1, 1, 7, 7)],
             coord(1, 1),
@@ -657,8 +650,7 @@ fn dragged_range_overlay_covers_both_corners_and_draws_its_handle() {
     let mut request = request();
     let backward = range(6, 6, 5, 5);
     request.overlays.selection_snapshot = Some(test_selection::snapshot(
-        request.revision.workbook_id,
-        request.sheet,
+        request.sheet_ref(),
         request.revision.revision,
         vec![backward],
         coord(5, 5),
@@ -723,8 +715,7 @@ fn offset_viewport_clips_merge_text_border_and_overlay_queries() {
     request.viewport.scroll.offset_x = 7;
     request.viewport.scroll.offset_y = 5;
     request.overlays.selection_snapshot = Some(test_selection::snapshot(
-        request.revision.workbook_id,
-        request.sheet,
+        request.sheet_ref(),
         request.revision.revision,
         vec![range(5, 5, 7, 7)],
         coord(5, 5),
@@ -788,8 +779,7 @@ fn active_cell_overlay_draws_an_autofill_handle() {
     let mut request = request();
     request.overlays.selection_snapshot = Some(
         iron_canvas::SelectionSnapshot::for_active_cell(
-            request.revision.workbook_id,
-            request.sheet,
+            request.sheet_ref(),
             request.revision.revision,
             coord(5, 5),
         )
