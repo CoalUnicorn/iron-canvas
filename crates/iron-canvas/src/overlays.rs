@@ -13,13 +13,13 @@ use iron_canvas_core::{
     scene_geometry::GridRange,
     theme::{FORMULA_REF_COLORS, FORMULA_REF_TINTS},
 };
-use iron_canvas_ironcalc::WorksheetQueryData;
+use iron_canvas_ironcalc::{SheetIndex, WorksheetQueryData};
 
 const HEADER_SELECTION_STROKE_WIDTH: f64 = 2.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormulaOverlay {
-    pub sheet: u32,
+    pub sheet: SheetIndex,
     pub range: GridRange,
     pub color_index: usize,
 }
@@ -62,7 +62,7 @@ impl OverlayState {
     pub(crate) fn compose(
         &self,
         data: &WorksheetQueryData,
-        sheet: u32,
+        sheet: SheetIndex,
         theme: &CanvasTheme,
     ) -> GridScene {
         let geometry = &data.geometry;

@@ -6,7 +6,7 @@
 #[path = "support/selection.rs"]
 mod test_selection;
 
-use iron_canvas::{CanvasSession, RenderRequest, RevisionToken};
+use iron_canvas::{CanvasSession, RenderRequest, RevisionToken, SheetIndex};
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{
     CanvasMetrics, CanvasSize, CanvasTheme, CellCoord, scene_geometry::GridRange,
@@ -133,7 +133,7 @@ fn cf_fixture_session_paints_colored_primitives_and_preserves_pixels_on_failure(
         .unwrap();
         let mut session = CanvasSession::new(backend);
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 1,
@@ -219,7 +219,7 @@ fn composed_merge_overlay_restores_candidate_pixels_at_both_scales() {
         let mut session =
             CanvasSession::new(Canvas2dSceneBackend::new(canvas.clone(), metrics).unwrap());
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 5,
                 revision: 1,
@@ -372,7 +372,7 @@ fn text_spill_edits_offscreen_sources_and_overlays_match_a_new_session() {
         let mut session =
             CanvasSession::new(Canvas2dSceneBackend::new(make_canvas(), metrics).unwrap());
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -522,7 +522,7 @@ fn text_layout_updates_after_wrap_style_and_theme_changes() {
             CanvasSession::new(Canvas2dSceneBackend::new(make_canvas(), metrics).unwrap());
 
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -573,7 +573,7 @@ fn offset_viewports_repaint_and_keep_queries_correct() {
         )
         .unwrap();
     let mut request = RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 1,
             revision: 0,
@@ -652,7 +652,7 @@ fn selection_union_headers_freeze_and_removal_match_a_new_session_at_four_scales
                 .unwrap()
         };
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -729,7 +729,7 @@ fn sheet_changes_and_pane_overlays_match_a_new_session() {
             CanvasSession::new(Canvas2dSceneBackend::new(make_canvas(), metrics).unwrap());
 
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -789,7 +789,7 @@ fn edits_scroll_overlays_and_reverts_match_a_new_session() {
             }
         }
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -874,7 +874,7 @@ fn cf_revisions_repaint_visible_results_of_offscreen_edits() {
             )
             .unwrap();
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -915,7 +915,7 @@ fn pixel_scrolling_matches_a_new_session_at_four_scales() {
             }
         }
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -979,7 +979,7 @@ fn active_cell_overlay_survives_scroll_across_row_boundaries() {
             }
         }
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -1036,7 +1036,7 @@ fn active_cell_entering_and_leaving_the_viewport_repaints_its_overlay() {
             }
         }
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -1083,7 +1083,7 @@ fn moving_active_cell_during_scroll_does_not_copy_old_overlay_ink() {
             }
         }
         let mut request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -1184,7 +1184,7 @@ fn failed_frames_keep_pixels_and_queries_until_retry() {
         fail: Rc::clone(&fail),
     });
     let mut request = RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 1,
             revision: 0,
@@ -1365,7 +1365,7 @@ fn overlay_changes_keep_grid_pixels_and_match_a_new_session() {
             }
         }
         let request = RenderRequest {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,

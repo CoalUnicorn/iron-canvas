@@ -7,7 +7,7 @@ use recording_backend::RecordingBackend;
 
 use iron_canvas::{
     CanvasSession, FormulaOverlay, FormulaRefHit, HostIntent, OverlayState, PointerAction,
-    RefCorner, RefZone, RenderBackend, RenderRequest, RevisionToken, SELECTION_LIMIT,
+    RefCorner, RefZone, RenderBackend, RenderRequest, RevisionToken, SELECTION_LIMIT, SheetIndex,
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord, Point, Side,
@@ -33,7 +33,7 @@ fn range(r1: i32, c1: i32, r2: i32, c2: i32) -> GridRange {
 }
 fn request() -> RenderRequest {
     RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 1,
             revision: 1,
@@ -107,7 +107,7 @@ fn header_strips_follow_selection_kind() {
     let full_row = OverlayState {
         selection_snapshot: Some(test_selection::snapshot(
             1,
-            0,
+            SheetIndex::new(0),
             1,
             vec![range(5, 1, 5, 16_384)],
             coord(5, 5),
@@ -118,7 +118,7 @@ fn header_strips_follow_selection_kind() {
     let full_column = OverlayState {
         selection_snapshot: Some(test_selection::snapshot(
             1,
-            0,
+            SheetIndex::new(0),
             1,
             vec![range(1, 5, 1_048_576, 5)],
             coord(5, 5),
@@ -129,7 +129,7 @@ fn header_strips_follow_selection_kind() {
     let sheet = OverlayState {
         selection_snapshot: Some(test_selection::snapshot(
             1,
-            0,
+            SheetIndex::new(0),
             1,
             vec![range(1, 1, 1_048_576, 16_384)],
             coord(5, 5),
@@ -147,7 +147,7 @@ fn header_strips_follow_selection_kind() {
             selection_snapshot: Some(
                 SelectionSnapshot::new(
                     1,
-                    0,
+                    SheetIndex::new(0),
                     1,
                     vec![area],
                     AreaId(0),
@@ -190,7 +190,7 @@ fn snapshots_union_fills_and_headers_without_multi_area_handles() {
         .collect();
     let snapshot = SelectionSnapshot::new(
         1,
-        0,
+        SheetIndex::new(0),
         3,
         areas,
         AreaId(1),
@@ -246,7 +246,7 @@ fn snapshots_union_fills_and_headers_without_multi_area_handles() {
     ));
     assert_eq!(session.committed_frame(), before.as_ref());
     request.revision.workbook_id = 1;
-    request.sheet = 1;
+    request.sheet = SheetIndex::new(1);
     assert!(matches!(
         session.render(&w, &request),
         Err(RenderError::InvalidOverlay(OverlayError::Sheet))
@@ -271,7 +271,7 @@ fn selection_limits_are_enforced_by_the_snapshot_constructor() {
     assert_eq!(
         SelectionSnapshot::new(
             1,
-            0,
+            SheetIndex::new(0),
             0,
             areas,
             AreaId(1),
@@ -497,7 +497,7 @@ fn pdf_and_svg_stage_the_identical_prepared_scene_with_overlays() {
     request.overlays = OverlayState {
         selection_snapshot: Some(test_selection::snapshot(
             1,
-            0,
+            SheetIndex::new(0),
             1,
             vec![range(1, 1, 7, 7)],
             coord(1, 1),
@@ -505,12 +505,12 @@ fn pdf_and_svg_stage_the_identical_prepared_scene_with_overlays() {
         clipboard: Some(range(5, 5, 6, 6)),
         formula_references: vec![
             FormulaOverlay {
-                sheet: 0,
+                sheet: SheetIndex::new(0),
                 range: range(5, 5, 8, 8),
                 color_index: 2,
             },
             FormulaOverlay {
-                sheet: 1,
+                sheet: SheetIndex::new(1),
                 range: range(5, 5, 8, 8),
                 color_index: 3,
             },
@@ -561,12 +561,12 @@ fn formula_ref_hit_test_classifies_zones_and_skips_static_overlays() {
     let reference = range(5, 5, 8, 8);
     request.overlays.formula_references = vec![
         FormulaOverlay {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             range: reference,
             color_index: 0,
         },
         FormulaOverlay {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             range: reference,
             color_index: 1,
         },
@@ -625,7 +625,7 @@ fn formula_ref_hit_test_treats_frozen_pane_edges_as_body() {
     let mut request = request();
     let reference = range(1, 5, 5, 8);
     request.overlays.formula_references = vec![FormulaOverlay {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         range: reference,
         color_index: 0,
     }];

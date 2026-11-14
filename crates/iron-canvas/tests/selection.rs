@@ -1,6 +1,6 @@
 use iron_canvas::{
     AreaId, SelectionArea, SelectionError, SelectionKind, SelectionMode, SelectionOperation,
-    SelectionSnapshot, SelectionTarget,
+    SelectionSnapshot, SelectionTarget, SheetIndex,
 };
 use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
 use std::collections::BTreeSet;
@@ -23,7 +23,7 @@ fn target(r1: i32, c1: i32, r2: i32, c2: i32) -> SelectionTarget {
 fn snapshot(target: SelectionTarget) -> SelectionSnapshot {
     SelectionSnapshot::new(
         1,
-        0,
+        SheetIndex::new(0),
         0,
         vec![SelectionArea::new(AreaId(1), target)],
         AreaId(1),
@@ -141,7 +141,7 @@ fn limits_full_sheet_and_exhausted_ids_reject_without_widening() {
     assert_eq!(many, before);
     let max_id = SelectionSnapshot::new(
         1,
-        0,
+        SheetIndex::new(0),
         u64::MAX,
         vec![SelectionArea::new(AreaId(u64::MAX), target(1, 1, 1, 1))],
         AreaId(u64::MAX),
@@ -172,7 +172,7 @@ fn limits_full_sheet_and_exhausted_ids_reject_without_widening() {
     assert_eq!(
         SelectionSnapshot::new(
             1,
-            0,
+            SheetIndex::new(0),
             0,
             vec![SelectionArea::new(AreaId(1), target(1, 1, 1, 1))],
             AreaId(1),
@@ -252,12 +252,12 @@ fn intersecting_full_axis_shapes_reject_piece_growth_before_the_area_limit() {
 #[test]
 fn active_only_views_reject_coverage_and_mixed_areas() {
     let active = cell(2, 3);
-    let view = SelectionSnapshot::for_active_cell(7, 0, 0, active).unwrap();
+    let view = SelectionSnapshot::for_active_cell(7, SheetIndex::new(0), 0, active).unwrap();
     assert_eq!(view.areas().len(), 1);
     assert_eq!(view.active_cell(), active);
     assert_eq!(view.areas()[0].target().kind(), SelectionKind::ActiveCell);
     assert_eq!(
-        SelectionSnapshot::for_active_cell(7, 0, 0, cell(0, 3)),
+        SelectionSnapshot::for_active_cell(7, SheetIndex::new(0), 0, cell(0, 3)),
         Err(SelectionError::Bounds)
     );
     assert_eq!(
@@ -277,7 +277,7 @@ fn active_only_views_reject_coverage_and_mixed_areas() {
     assert_eq!(
         SelectionSnapshot::new(
             7,
-            0,
+            SheetIndex::new(0),
             0,
             areas,
             view.active_area(),

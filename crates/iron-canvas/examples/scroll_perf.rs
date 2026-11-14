@@ -13,7 +13,7 @@ use std::{env, hint::black_box, time::Instant};
 #[cfg(target_os = "linux")]
 use iron_canvas::{
     AreaId, CanvasSession, OverlayState, RenderBackend, RenderRequest, RevisionToken,
-    SelectionArea, SelectionKind, SelectionMode, SelectionSnapshot, SelectionTarget,
+    SelectionArea, SelectionKind, SelectionMode, SelectionSnapshot, SelectionTarget, SheetIndex,
 };
 #[cfg(target_os = "linux")]
 use iron_canvas_core::{CanvasTheme, CellCoord, scene_geometry::GridRange};
@@ -75,7 +75,7 @@ impl Options {
 #[cfg(target_os = "linux")]
 fn scroll_request(options: &Options) -> RenderRequest {
     RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 1,
             revision: 1,
@@ -93,7 +93,7 @@ fn scroll_request(options: &Options) -> RenderRequest {
                 selection_snapshot: Some(
                     SelectionSnapshot::new(
                         1,
-                        0,
+                        SheetIndex::new(0),
                         0,
                         vec![SelectionArea::new(
                             AreaId(1),

@@ -1,4 +1,4 @@
-use iron_canvas::{RenderRequest, RevisionToken};
+use iron_canvas::{RenderRequest, RevisionToken, SheetIndex};
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_ironcalc::WorksheetViewport;
 use ironcalc_base::{
@@ -15,7 +15,7 @@ pub fn fixture() -> (UserModel<'static>, RenderRequest) {
     model.set_rows_height(0, 1, 8, 32.0).unwrap();
     model.set_user_input(0, 2, 1, TEXT).unwrap();
     let request = RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 72,
             revision: 0,

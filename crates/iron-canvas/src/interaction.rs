@@ -7,7 +7,7 @@ use iron_canvas_core::{
 };
 pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
 use iron_canvas_ironcalc::{
-    WorksheetViewport,
+    SheetIndex, WorksheetViewport,
     autofit::{self, AutoFitError},
     merge_range,
 };
@@ -46,22 +46,22 @@ pub enum PointerAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostIntent {
     Select {
-        sheet: u32,
+        sheet: SheetIndex,
         anchor: CellCoord,
         range: GridRange,
         extend: bool,
     },
     ActivateLink {
-        sheet: u32,
+        sheet: SheetIndex,
         link: CellLinkView,
     },
     ResizeRow {
-        sheet: u32,
+        sheet: SheetIndex,
         row: i32,
         pixels: i32,
     },
     ResizeColumn {
-        sheet: u32,
+        sheet: SheetIndex,
         column: i32,
         pixels: i32,
     },
@@ -208,13 +208,13 @@ impl<B: RenderBackend> CanvasSession<B> {
         let pane = geometry.scroll_pane_rect();
         let height = |id| {
             workbook
-                .get_row_height(sheet, id)
+                .get_row_height(sheet.get(), id)
                 .ok()
                 .map(|h| h.round() as i32)
         };
         let width = |id| {
             workbook
-                .get_column_width(sheet, id)
+                .get_column_width(sheet.get(), id)
                 .ok()
                 .map(|w| w.round() as i32)
         };
@@ -260,7 +260,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             last_col,
         )
     }
-    fn committed_sheet(&self) -> Result<u32, AutoFitError> {
+    fn committed_sheet(&self) -> Result<SheetIndex, AutoFitError> {
         self.committed_frame()
             .map(|frame| frame.sheet)
             .ok_or(AutoFitError::Sheet)

@@ -13,7 +13,9 @@ use std::{
 use iron_canvas_core::{CanvasTheme, CellCoord};
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_core::{painter::TextMetrics, scene::RenderBackend};
-use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, WorksheetCompileError, WorksheetContext};
+use iron_canvas_ironcalc::{
+    LAST_COLUMN, LAST_ROW, SheetIndex, WorksheetCompileError, WorksheetContext,
+};
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_ironcalc::{PreparedWorksheet, WorksheetCompiler, WorksheetViewport};
 use ironcalc::import::load_from_xlsx;
@@ -141,7 +143,7 @@ pub fn export_xlsx(
     sheet: Option<&str>,
     range: CellRange,
     theme: &CanvasTheme,
-) -> Result<u32, WorkbookExportError> {
+) -> Result<SheetIndex, WorkbookExportError> {
     let input_path = input_path.as_ref();
     let output_path = output_path.as_ref();
     let format = output_format(output_path)?;
@@ -280,15 +282,15 @@ fn prepare(
 #[cfg(any(feature = "svg", feature = "pdf"))]
 fn viewport_for_range(
     workbook: &UserModel<'_>,
-    sheet: u32,
+    sheet: SheetIndex,
     range: CellRange,
     metrics: &dyn TextMetrics,
 ) -> Result<WorksheetViewport, String> {
     let frozen_rows = workbook
-        .get_frozen_rows_count(sheet)
+        .get_frozen_rows_count(sheet.get())
         .map_err(|error| format!("could not read frozen rows: {error}"))?;
     let frozen_columns = workbook
-        .get_frozen_columns_count(sheet)
+        .get_frozen_columns_count(sheet.get())
         .map_err(|error| format!("could not read frozen columns: {error}"))?;
     if !(0..=LAST_ROW).contains(&frozen_rows) || !(0..=LAST_COLUMN).contains(&frozen_columns) {
         return Err("workbook has invalid frozen pane bounds".to_owned());
@@ -370,7 +372,7 @@ fn viewport_for_range(
 #[cfg(any(feature = "svg", feature = "pdf"))]
 fn visible_export_origin(
     workbook: &UserModel<'_>,
-    sheet: u32,
+    sheet: SheetIndex,
     rows: bool,
     first: i32,
     last: i32,
@@ -378,9 +380,9 @@ fn visible_export_origin(
 ) -> Result<i32, String> {
     for index in first..=last {
         let extent = if rows {
-            workbook.get_row_height(sheet, index)
+            workbook.get_row_height(sheet.get(), index)
         } else {
-            workbook.get_column_width(sheet, index)
+            workbook.get_column_width(sheet.get(), index)
         }
         .map_err(|error| {
             let axis = if rows { "row height" } else { "column width" };
@@ -414,7 +416,7 @@ fn visible_axis_count(first: i32, last: i32, frozen: i32) -> i64 {
 #[cfg(any(feature = "svg", feature = "pdf"))]
 fn summed_axis_extent(
     workbook: &UserModel<'_>,
-    sheet: u32,
+    sheet: SheetIndex,
     rows: bool,
     first: i32,
     last: i32,
@@ -436,7 +438,7 @@ fn summed_axis_extent(
 #[cfg(any(feature = "svg", feature = "pdf"))]
 fn sum_extent(
     workbook: &UserModel<'_>,
-    sheet: u32,
+    sheet: SheetIndex,
     rows: bool,
     first: i32,
     last: i32,
@@ -444,9 +446,9 @@ fn sum_extent(
     let mut total = 0_i32;
     for index in first..=last {
         let extent = if rows {
-            workbook.get_row_height(sheet, index)
+            workbook.get_row_height(sheet.get(), index)
         } else {
-            workbook.get_column_width(sheet, index)
+            workbook.get_column_width(sheet.get(), index)
         }
         .map_err(|error| {
             let axis = if rows { "row height" } else { "column width" };
@@ -462,18 +464,20 @@ fn sum_extent(
     Ok(total)
 }
 
-fn resolve_sheet(workbook: &UserModel<'_>, selector: Option<&str>) -> Result<u32, String> {
+fn resolve_sheet(workbook: &UserModel<'_>, selector: Option<&str>) -> Result<SheetIndex, String> {
     let sheets = workbook.get_worksheets_properties();
     if sheets.is_empty() {
         return Err("workbook has no worksheets".to_owned());
     }
     let Some(selector) = selector else {
-        return Ok(0);
+        return Ok(SheetIndex::new(0));
     };
 
     if let Ok(index) = selector.parse::<usize>() {
         return if index < sheets.len() {
-            Ok(index as u32)
+            Ok(SheetIndex::new(
+                u32::try_from(index).map_err(|_| "worksheet index is too large")?,
+            ))
         } else {
             Err(format!(
                 "worksheet index {index} is out of range; workbook has {} sheets",
@@ -484,7 +488,8 @@ fn resolve_sheet(workbook: &UserModel<'_>, selector: Option<&str>) -> Result<u32
     sheets
         .iter()
         .position(|properties| properties.name.eq_ignore_ascii_case(selector))
-        .map(|index| index as u32)
+        .and_then(|index| u32::try_from(index).ok())
+        .map(SheetIndex::new)
         .ok_or_else(|| {
             let available = sheets
                 .iter()
@@ -583,7 +588,7 @@ mod tests {
         let prepared = prepare(
             WorksheetContext {
                 workbook: &model,
-                sheet: 0,
+                sheet: SheetIndex::new(0),
                 theme: &CanvasTheme::light(),
             },
             range,
@@ -622,14 +627,14 @@ mod tests {
         let mut model = empty_model();
         model.set_rows_hidden(0, 1, 1, true).expect("hide row");
         let requested = range(1, 1, 3, 3);
-        let viewport =
-            viewport_for_range(&model, 0, requested, &FixedMetrics).expect("normalize hidden row");
+        let viewport = viewport_for_range(&model, SheetIndex::new(0), requested, &FixedMetrics)
+            .expect("normalize hidden row");
         assert_eq!(viewport.scroll.first_cell, CellCoord { row: 2, col: 1 });
         assert_eq!(viewport.scroll.offset_y, 0);
         prepare(
             WorksheetContext {
                 workbook: &model,
-                sheet: 0,
+                sheet: SheetIndex::new(0),
                 theme: &CanvasTheme::light(),
             },
             requested,
@@ -646,14 +651,14 @@ mod tests {
             .set_columns_hidden(0, 1, 1, true)
             .expect("hide column");
         let requested = range(1, 1, 3, 3);
-        let viewport = viewport_for_range(&model, 0, requested, &FixedMetrics)
+        let viewport = viewport_for_range(&model, SheetIndex::new(0), requested, &FixedMetrics)
             .expect("normalize hidden column");
         assert_eq!(viewport.scroll.first_cell, CellCoord { row: 1, col: 2 });
         assert_eq!(viewport.scroll.offset_x, 0);
         prepare(
             WorksheetContext {
                 workbook: &model,
-                sheet: 0,
+                sheet: SheetIndex::new(0),
                 theme: &CanvasTheme::light(),
             },
             requested,
@@ -669,16 +674,26 @@ mod tests {
         rows_hidden
             .set_rows_hidden(0, 1, 3, true)
             .expect("hide rows");
-        let error = viewport_for_range(&rows_hidden, 0, range(1, 1, 3, 3), &FixedMetrics)
-            .expect_err("reject fully hidden rows");
+        let error = viewport_for_range(
+            &rows_hidden,
+            SheetIndex::new(0),
+            range(1, 1, 3, 3),
+            &FixedMetrics,
+        )
+        .expect_err("reject fully hidden rows");
         assert!(error.contains("no visible rows"), "{error}");
 
         let mut columns_hidden = empty_model();
         columns_hidden
             .set_columns_hidden(0, 1, 3, true)
             .expect("hide columns");
-        let error = viewport_for_range(&columns_hidden, 0, range(1, 1, 3, 3), &FixedMetrics)
-            .expect_err("reject fully hidden columns");
+        let error = viewport_for_range(
+            &columns_hidden,
+            SheetIndex::new(0),
+            range(1, 1, 3, 3),
+            &FixedMetrics,
+        )
+        .expect_err("reject fully hidden columns");
         assert!(error.contains("no visible columns"), "{error}");
     }
 

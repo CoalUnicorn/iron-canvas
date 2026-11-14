@@ -2,6 +2,7 @@
 
 use crate::interaction::{LAST_COLUMN, LAST_ROW};
 use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
+use iron_canvas_ironcalc::SheetIndex;
 
 pub const SELECTION_LIMIT: usize = 256;
 
@@ -154,7 +155,7 @@ impl SelectionArea {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionSnapshot {
     workbook_id: u64,
-    sheet: u32,
+    sheet: SheetIndex,
     revision: u64,
     areas: Vec<SelectionArea>,
     active_area: AreaId,
@@ -166,7 +167,7 @@ pub struct SelectionSnapshot {
 impl SelectionSnapshot {
     pub fn new(
         workbook_id: u64,
-        sheet: u32,
+        sheet: SheetIndex,
         revision: u64,
         areas: Vec<SelectionArea>,
         active_area: AreaId,
@@ -220,7 +221,7 @@ impl SelectionSnapshot {
     /// Build a checked active-only view without selection fill or header tint.
     pub fn for_active_cell(
         workbook_id: u64,
-        sheet: u32,
+        sheet: SheetIndex,
         revision: u64,
         cell: CellCoord,
     ) -> Result<Self, SelectionError> {
@@ -248,7 +249,7 @@ impl SelectionSnapshot {
     pub fn workbook_id(&self) -> u64 {
         self.workbook_id
     }
-    pub fn sheet(&self) -> u32 {
+    pub fn sheet(&self) -> SheetIndex {
         self.sheet
     }
     pub fn revision(&self) -> u64 {

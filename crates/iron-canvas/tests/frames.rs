@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 #[path = "support/selection.rs"]
 mod test_selection;
-use iron_canvas::{CanvasSession, RenderBackend, RenderRequest, RevisionToken};
+use iron_canvas::{CanvasSession, RenderBackend, RenderRequest, RevisionToken, SheetIndex};
 use iron_canvas_core::{
     CanvasTheme, CellCoord,
     painter::TextMetrics,
@@ -21,7 +21,7 @@ fn fixture() -> (UserModel<'static>, RenderRequest) {
         }
     }
     let r = RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 1,
             revision: 0,

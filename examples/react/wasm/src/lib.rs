@@ -8,7 +8,7 @@ use iron_canvas::{
 };
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{CanvasMetrics, CanvasSize, CanvasTheme, CellCoord};
-use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, WorksheetViewport};
+use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, SheetIndex, WorksheetViewport};
 use ironcalc::import::load_from_xlsx_bytes;
 use ironcalc_base::{Model, UserModel};
 use wasm_bindgen::prelude::*;
@@ -174,7 +174,7 @@ impl Workbook {
         let view = self.workbook.get_selected_view();
         let selection = SelectionSnapshot::for_active_cell(
             self.workbook_id,
-            view.sheet,
+            SheetIndex::new(view.sheet),
             self.revision,
             CellCoord {
                 row: view.row.max(1),
@@ -183,7 +183,7 @@ impl Workbook {
         )
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
         let request = RenderRequest {
-            sheet: view.sheet,
+            sheet: SheetIndex::new(view.sheet),
             revision: RevisionToken {
                 workbook_id: self.workbook_id,
                 revision: self.revision,
@@ -305,7 +305,9 @@ mod tests {
         assert!(host.render().unwrap().unwrap().grid_reused);
 
         // A view change without a revision change prepares current content.
-        host.workbook.set_user_input(0, 3, 2, "edited without revision").unwrap();
+        host.workbook
+            .set_user_input(0, 3, 2, "edited without revision")
+            .unwrap();
         let before = host.session.backend().canvas().to_data_url().unwrap();
         host.select_sheet(1).unwrap();
         host.select_sheet(0).unwrap();

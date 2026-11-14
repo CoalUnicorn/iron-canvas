@@ -7,7 +7,9 @@ use recording_backend::RecordingBackend;
 
 use std::cell::Cell;
 
-use iron_canvas::{CanvasSession, OverlayState, RenderBackend, RenderRequest, RevisionToken};
+use iron_canvas::{
+    CanvasSession, OverlayState, RenderBackend, RenderRequest, RevisionToken, SheetIndex,
+};
 use iron_canvas_core::{
     CanvasTheme, CellCoord, painter::TextMetrics, scene::GridScene, scene_geometry::GridRange,
 };
@@ -78,7 +80,7 @@ fn fixture() -> (UserModel<'static>, RenderRequest) {
             .unwrap();
     }
     let request = RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 1,
             revision: 0,
@@ -329,7 +331,7 @@ fn sheet_changes_prepare_current_content_and_metadata() {
     let (model, mut request) = metadata_fixture();
     let mut session = CanvasSession::new(RecordingBackend::new(Backend::new(6.0)));
     for sheet in [0, 1, 0] {
-        request.sheet = sheet;
+        request.sheet = SheetIndex::new(sheet);
         let measurements = session.backend().inner().measurements.get();
         let outcome = session.render(&model, &request).unwrap();
         assert!(outcome.extended_style_reads > 0);

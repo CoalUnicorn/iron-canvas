@@ -5,7 +5,7 @@
 //! viewport values that matter for their case.
 
 use crate::{
-    PreparedWorksheet, WorksheetCompileError, WorksheetCompiler, WorksheetContext,
+    PreparedWorksheet, SheetIndex, WorksheetCompileError, WorksheetCompiler, WorksheetContext,
     WorksheetViewport,
 };
 use iron_canvas_core::{
@@ -98,7 +98,7 @@ pub fn prepare(
 /// Compile one sheet with an explicit theme.
 pub fn prepare_with(
     workbook: &UserModel<'_>,
-    sheet: u32,
+    sheet: SheetIndex,
     theme: &CanvasTheme,
     viewport: WorksheetViewport,
     metrics: &dyn TextMetrics,
@@ -112,13 +112,19 @@ pub fn try_prepare(
     viewport: WorksheetViewport,
     metrics: &dyn TextMetrics,
 ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-    try_prepare_with(workbook, 0, &CanvasTheme::light(), viewport, metrics)
+    try_prepare_with(
+        workbook,
+        SheetIndex::new(0),
+        &CanvasTheme::light(),
+        viewport,
+        metrics,
+    )
 }
 
 /// Compile one sheet with an explicit theme and return a preparation error.
 pub fn try_prepare_with(
     workbook: &UserModel<'_>,
-    sheet: u32,
+    sheet: SheetIndex,
     theme: &CanvasTheme,
     viewport: WorksheetViewport,
     metrics: &dyn TextMetrics,

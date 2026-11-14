@@ -1,4 +1,5 @@
 //! The fitted row and the emitted baselines use the same font extents.
+use crate::SheetIndex;
 use crate::autofit::fit_height;
 use crate::test_utils::{
     FONT_METRICS, Metrics, area as area_of, prepare, viewport as aligned_viewport,
@@ -32,7 +33,7 @@ fn area() -> Area {
 fn autofit_and_compiler_share_measured_baselines_for_all_vertical_alignments() {
     let mut model = model();
     assert_eq!(
-        fit_height(&model, &metrics(), 0, 1, 1, 1).unwrap(),
+        fit_height(&model, &metrics(), SheetIndex::new(0), 1, 1, 1).unwrap(),
         Some(47.0)
     );
     // In an 80-pixel cell the 39-pixel text block has 41 pixels of free space.
@@ -85,7 +86,9 @@ fn check_backend(metrics: &dyn TextMetrics) {
         model
             .update_range_style(&area(), "font.i", &italic.to_string())
             .unwrap();
-        let height = fit_height(&model, metrics, 0, 1, 1, 1).unwrap().unwrap();
+        let height = fit_height(&model, metrics, SheetIndex::new(0), 1, 1, 1)
+            .unwrap()
+            .unwrap();
         model.set_rows_height(0, 1, 1, height.ceil()).unwrap();
         let frame = prepare(&model, aligned_viewport(1, 1, 400, 300), metrics);
         let cell = frame

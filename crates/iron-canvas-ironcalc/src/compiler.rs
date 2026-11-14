@@ -16,7 +16,7 @@ pub(crate) use text::font_css;
 
 pub use cf::{CfDataBarPaint, CfDecorationPaint, CfIconPaint, CfRatingPaint};
 
-use crate::{LAST_COLUMN, LAST_ROW, merge_range};
+use crate::{LAST_COLUMN, LAST_ROW, SheetIndex, merge_range};
 pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
@@ -39,7 +39,7 @@ use std::{collections::HashMap, fmt};
 #[derive(Clone, Copy)]
 pub struct WorksheetContext<'a, 'm> {
     pub workbook: &'a UserModel<'m>,
-    pub sheet: u32,
+    pub sheet: SheetIndex,
     pub theme: &'a CanvasTheme,
 }
 
@@ -159,7 +159,7 @@ pub enum CellReadOperation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorksheetCompileError {
-    pub sheet: u32,
+    pub sheet: SheetIndex,
     pub cell: CellCoord,
     pub operation: CellReadOperation,
     pub message: String,
@@ -312,10 +312,10 @@ impl<'w, 'm> Attempt<'w, 'm> {
             message,
         };
         let show_grid = workbook
-            .get_show_grid_lines(sheet)
+            .get_show_grid_lines(sheet.get())
             .map_err(|e| err(CellReadOperation::Sheet, e))?;
         let links = workbook
-            .get_links_list(sheet)
+            .get_links_list(sheet.get())
             .map_err(|e| err(CellReadOperation::Links, e))?;
         Ok(Self {
             context,
@@ -347,7 +347,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             .workbook
             .get_model()
             .workbook
-            .worksheet(self.context.sheet)
+            .worksheet(self.context.sheet.get())
             .map_err(|e| self.error(cell, CellReadOperation::Sheet, e))
     }
     /// Fetch one bounded block for each visible pane rectangle.
@@ -365,7 +365,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             self.sources.records.reserve(cells);
             return Ok(());
         };
-        match blocks::fetch(self.context.workbook, self.context.sheet, rects) {
+        match blocks::fetch(self.context.workbook, self.context.sheet.get(), rects) {
             Ok(blocks) => {
                 self.sources.blocks = blocks;
                 Ok(())
@@ -396,12 +396,12 @@ impl<'w, 'm> Attempt<'w, 'm> {
         let style = self
             .context
             .workbook
-            .get_extended_cell_style(self.context.sheet, cell.row, cell.col)
+            .get_extended_cell_style(self.context.sheet.get(), cell.row, cell.col)
             .map_err(|e| self.error(cell, CellReadOperation::ExtendedStyle, format!("{e:?}")))?;
         let text = self
             .context
             .workbook
-            .get_formatted_cell_value(self.context.sheet, cell.row, cell.col)
+            .get_formatted_cell_value(self.context.sheet.get(), cell.row, cell.col)
             .map_err(|e| self.error(cell, CellReadOperation::FormattedValue, e))?;
         // Display text cannot identify empty cells: formulas and number formats
         // can hide occupied values. One stored-cell read gives kind and occupancy.

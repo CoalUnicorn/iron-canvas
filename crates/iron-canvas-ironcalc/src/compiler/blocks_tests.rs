@@ -47,7 +47,7 @@ fn attempt<'w, 'm>(
     Attempt::new(
         WorksheetContext {
             workbook,
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             theme,
         },
         metrics,

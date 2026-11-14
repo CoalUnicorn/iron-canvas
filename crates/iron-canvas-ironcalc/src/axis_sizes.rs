@@ -93,7 +93,7 @@ impl AxisSizes {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AxisSizeError {
     Sheet {
-        sheet: u32,
+        sheet: crate::SheetIndex,
     },
     InvalidRecord {
         record: usize,
@@ -126,11 +126,14 @@ impl std::fmt::Display for AxisSizeError {
 
 impl std::error::Error for AxisSizeError {}
 
-fn worksheet<'a>(workbook: &'a UserModel<'_>, sheet: u32) -> Result<&'a Worksheet, AxisSizeError> {
+fn worksheet<'a>(
+    workbook: &'a UserModel<'_>,
+    sheet: crate::SheetIndex,
+) -> Result<&'a Worksheet, AxisSizeError> {
     workbook
         .get_model()
         .workbook
-        .worksheet(sheet)
+        .worksheet(sheet.get())
         .map_err(|_| AxisSizeError::Sheet { sheet })
 }
 
@@ -147,12 +150,18 @@ fn rounded_extent(size: f64, record: usize) -> Result<i32, AxisSizeError> {
 }
 
 /// Resolve row sizes with the individual getter rules.
-pub fn get_row_sizes(workbook: &UserModel<'_>, sheet: u32) -> Result<AxisSizes, AxisSizeError> {
+pub fn get_row_sizes(
+    workbook: &UserModel<'_>,
+    sheet: crate::SheetIndex,
+) -> Result<AxisSizes, AxisSizeError> {
     read_sizes(worksheet(workbook, sheet)?, Axis::Row)
 }
 
 /// Resolve column sizes with the individual getter rules.
-pub fn get_column_sizes(workbook: &UserModel<'_>, sheet: u32) -> Result<AxisSizes, AxisSizeError> {
+pub fn get_column_sizes(
+    workbook: &UserModel<'_>,
+    sheet: crate::SheetIndex,
+) -> Result<AxisSizes, AxisSizeError> {
     read_sizes(worksheet(workbook, sheet)?, Axis::Column)
 }
 
@@ -292,7 +301,10 @@ pub struct WorksheetAxes {
 
 impl WorksheetAxes {
     /// Read both axes from the current model.
-    pub fn from_model(workbook: &UserModel<'_>, sheet: u32) -> Result<Self, AxisSizeError> {
+    pub fn from_model(
+        workbook: &UserModel<'_>,
+        sheet: crate::SheetIndex,
+    ) -> Result<Self, AxisSizeError> {
         let rows = get_row_sizes(workbook, sheet)?;
         let cols = get_column_sizes(workbook, sheet)?;
         Self::from_sizes(&rows, &cols)
@@ -319,6 +331,7 @@ impl WorksheetAxes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SheetIndex;
     use iron_canvas_core::AxisExtents;
     use iron_canvas_core::scroll::{ScrollExtents, ScrollPosition};
 
@@ -344,11 +357,11 @@ mod tests {
     fn bulk_rows_and_columns_match_individual_getters() {
         let mut model = UserModel::new_empty("sizes", "en", "UTC", "en").unwrap();
         assert_eq!(
-            get_row_sizes(&model, 0).unwrap(),
+            get_row_sizes(&model, SheetIndex::new(0)).unwrap(),
             sizes(DEFAULT_ROW_HEIGHT, Vec::new())
         );
         assert_eq!(
-            get_column_sizes(&model, 0).unwrap(),
+            get_column_sizes(&model, SheetIndex::new(0)).unwrap(),
             sizes(DEFAULT_COLUMN_WIDTH, Vec::new())
         );
         model.set_rows_height(0, 2, 4, 32.0).unwrap();
@@ -358,7 +371,7 @@ mod tests {
         model.set_columns_width(0, 9, 9, 7.5).unwrap();
         model.set_columns_hidden(0, 4, 4, true).unwrap();
 
-        let rows = get_row_sizes(&model, 0).unwrap();
+        let rows = get_row_sizes(&model, SheetIndex::new(0)).unwrap();
         for index in 1..=20 {
             assert_eq!(
                 rows.size_at(index),
@@ -366,7 +379,7 @@ mod tests {
                 "row {index}"
             );
         }
-        let columns = get_column_sizes(&model, 0).unwrap();
+        let columns = get_column_sizes(&model, SheetIndex::new(0)).unwrap();
         for index in 1..=20 {
             assert_eq!(
                 columns.size_at(index),
@@ -385,22 +398,22 @@ mod tests {
         let mut model = UserModel::new_empty("changes", "en", "UTC", "en").unwrap();
         model.set_columns_width(0, 2, 2, 20.0).unwrap();
         assert_eq!(
-            get_column_sizes(&model, 0).unwrap().runs,
+            get_column_sizes(&model, SheetIndex::new(0)).unwrap().runs,
             [row_run(2, 2, 20.0)]
         );
         model.set_columns_width(0, 2, 2, 30.0).unwrap();
         assert_eq!(
-            get_column_sizes(&model, 0).unwrap().runs,
+            get_column_sizes(&model, SheetIndex::new(0)).unwrap().runs,
             [row_run(2, 2, 30.0)]
         );
         model.undo().unwrap();
         assert_eq!(
-            get_column_sizes(&model, 0).unwrap().runs,
+            get_column_sizes(&model, SheetIndex::new(0)).unwrap().runs,
             [row_run(2, 2, 20.0)]
         );
         model.redo().unwrap();
         assert_eq!(
-            get_column_sizes(&model, 0).unwrap().runs,
+            get_column_sizes(&model, SheetIndex::new(0)).unwrap().runs,
             [row_run(2, 2, 30.0)]
         );
     }
@@ -553,8 +566,10 @@ mod tests {
     fn invalid_sheets_sizes_and_runs_are_errors() {
         let model = UserModel::new_empty("invalid", "en", "UTC", "en").unwrap();
         assert_eq!(
-            get_row_sizes(&model, 9),
-            Err(AxisSizeError::Sheet { sheet: 9 })
+            get_row_sizes(&model, SheetIndex::new(9)),
+            Err(AxisSizeError::Sheet {
+                sheet: SheetIndex::new(9)
+            })
         );
         assert!(matches!(
             sizes(DEFAULT_ROW_HEIGHT, vec![row_run(3, 2, 10.0)]).to_run_axis(10),
@@ -782,7 +797,7 @@ mod tests {
         }
         model.set_rows_hidden(0, 5, 9, true).unwrap();
         model.set_columns_hidden(0, 3, 3, true).unwrap();
-        let axes = WorksheetAxes::from_model(&model, 0).unwrap();
+        let axes = WorksheetAxes::from_model(&model, SheetIndex::new(0)).unwrap();
         for row in 1..=50 {
             assert_eq!(
                 axes.rows.extent(row),
@@ -798,7 +813,7 @@ mod tests {
         model.set_rows_hidden(0, 5, 9, false).unwrap();
         model.set_columns_width(0, 3, 3, 12.5).unwrap();
         model.set_columns_hidden(0, 3, 3, false).unwrap();
-        let changed = WorksheetAxes::from_model(&model, 0).unwrap();
+        let changed = WorksheetAxes::from_model(&model, SheetIndex::new(0)).unwrap();
         assert_eq!(
             changed.rows.extent(5),
             model.get_row_height(0, 5).unwrap().round() as i32
@@ -868,8 +883,8 @@ mod tests {
             },
         ];
         let model = UserModel::from_model(model);
-        let rows = get_row_sizes(&model, 0).unwrap();
-        let cols = get_column_sizes(&model, 0).unwrap();
+        let rows = get_row_sizes(&model, SheetIndex::new(0)).unwrap();
+        let cols = get_column_sizes(&model, SheetIndex::new(0)).unwrap();
         for index in 1..=12 {
             assert_eq!(
                 rows.size_at(index),

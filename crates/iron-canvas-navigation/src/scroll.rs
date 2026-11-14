@@ -11,7 +11,7 @@ use crate::{
 use iron_canvas_core::{
     AxisExtents, AxisScroll, CellCoord, RunAxis, ScrollAxisWindow, ScrollExtents, ScrollPosition,
 };
-use iron_canvas_ironcalc::WorksheetAxes;
+use iron_canvas_ironcalc::{SheetId, SheetIndex, WorksheetAxes};
 use ironcalc_base::UserModel;
 use std::collections::HashMap;
 
@@ -518,7 +518,7 @@ impl NavigationController {
     }
 
     /// Drop all positions for a deleted sheet.
-    pub fn remove_sheet(&mut self, workbook_id: u64, sheet_id: u32) {
+    pub fn remove_sheet(&mut self, workbook_id: u64, sheet_id: SheetId) {
         self.views
             .retain(|scope, _| scope.workbook_id != workbook_id || scope.sheet_id != sheet_id);
     }
@@ -588,24 +588,25 @@ impl NavigationController {
     }
 }
 
-fn selected_sheet_id(model: &UserModel<'_>) -> Result<u32, GridError> {
+fn selected_sheet_id(model: &UserModel<'_>) -> Result<SheetId, GridError> {
     let sheet = model.get_selected_sheet();
     model
         .get_model()
         .workbook
         .worksheet(sheet)
-        .map(|worksheet| worksheet.sheet_id)
+        .map(|worksheet| SheetId::new(worksheet.sheet_id))
         .map_err(|error| GridError::Engine(error.to_string()))
 }
 
-fn sheet_index(model: &UserModel<'_>, sheet_id: u32) -> Result<u32, GridError> {
+fn sheet_index(model: &UserModel<'_>, sheet_id: SheetId) -> Result<SheetIndex, GridError> {
     model
         .get_model()
         .workbook
         .worksheets
         .iter()
-        .position(|worksheet| worksheet.sheet_id == sheet_id)
-        .map(|index| index as u32)
+        .position(|worksheet| worksheet.sheet_id == sheet_id.get())
+        .and_then(|index| u32::try_from(index).ok())
+        .map(SheetIndex::new)
         .ok_or(GridError::IdentityMismatch)
 }
 
@@ -621,7 +622,7 @@ fn merged_range(
     }
     let sheet = sheet_index(model, identity.sheet_id)?;
     let merges = model
-        .get_merged_cells(sheet)
+        .get_merged_cells(sheet.get())
         .map_err(|error| GridError::Engine(error.to_string()))?;
     for merge in merges {
         if (merge.row..merge.row + merge.height).contains(&first.row)
@@ -807,7 +808,7 @@ mod tests {
         ViewIdentity {
             workbook_id: 7,
             view_id,
-            sheet_id: model.get_model().workbook.worksheet(0).unwrap().sheet_id,
+            sheet_id: SheetId::new(model.get_model().workbook.worksheet(0).unwrap().sheet_id),
         }
     }
 
@@ -830,7 +831,8 @@ mod tests {
         col: i32,
     ) {
         let position = controller.view_position(scope).unwrap();
-        let axes = WorksheetAxes::from_model(model, model.get_selected_sheet()).unwrap();
+        let axes =
+            WorksheetAxes::from_model(model, SheetIndex::new(model.get_selected_sheet())).unwrap();
         let dx = axes.cols.extent_before(col)
             - axes.cols.extent_before(position.first_cell.col)
             - i64::from(position.offset_x);
@@ -998,7 +1000,7 @@ mod tests {
 
         // A view for another sheet must not move this sheet either.
         let other_sheet = ViewIdentity {
-            sheet_id: scope.sheet_id + 1,
+            sheet_id: SheetId::new(scope.sheet_id.get() + 1),
             view_id: 3,
             ..scope
         };

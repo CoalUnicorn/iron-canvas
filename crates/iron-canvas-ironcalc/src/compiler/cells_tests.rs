@@ -35,7 +35,7 @@ fn cell_reads_distinguish_empty_display_text_from_empty_storage() {
     let mut attempt = Attempt::new(
         WorksheetContext {
             workbook: &model,
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             theme: &theme,
         },
         &metrics,
@@ -84,7 +84,7 @@ fn cell_reads_reject_invalid_coordinates_and_absent_sheets() {
         Attempt::new(
             WorksheetContext {
                 workbook: &model,
-                sheet: u32::MAX,
+                sheet: SheetIndex::new(u32::MAX),
                 theme: &theme
             },
             &metrics
@@ -94,7 +94,7 @@ fn cell_reads_reject_invalid_coordinates_and_absent_sheets() {
     let mut attempt = Attempt::new(
         WorksheetContext {
             workbook: &model,
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             theme: &theme,
         },
         &metrics,
@@ -132,7 +132,7 @@ fn cell_reads_keep_neighbour_borders_at_sheet_edges() {
     let mut attempt = Attempt::new(
         WorksheetContext {
             workbook: &model,
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             theme: &theme,
         },
         &metrics,

@@ -1,7 +1,7 @@
 use crate::test_utils::{
     Metrics, external_link, prepare, prepare_with, try_prepare, try_prepare_with, viewport,
 };
-use crate::{CellPlacement, PreparedWorksheet};
+use crate::{CellPlacement, PreparedWorksheet, SheetIndex};
 use iron_canvas_core::{
     CanvasTheme, CellCoord, PixelRect, Point, scene::Primitive, scene_geometry::GridRange,
 };
@@ -200,7 +200,7 @@ fn explicit_black_font_color_is_preserved_on_dark_theme() {
     let theme = CanvasTheme::dark();
     let prepared = prepare_with(
         &workbook,
-        0,
+        SheetIndex::new(0),
         &theme,
         viewport(1, 1, 500, 44),
         &Metrics::new(8.0),
@@ -223,7 +223,7 @@ fn invalid_sheet_is_rejected_even_without_cells() {
     assert!(
         try_prepare_with(
             &workbook,
-            u32::MAX,
+            SheetIndex::new(u32::MAX),
             &CanvasTheme::light(),
             viewport(1, 1, 0, 0),
             &Metrics::new(8.0),

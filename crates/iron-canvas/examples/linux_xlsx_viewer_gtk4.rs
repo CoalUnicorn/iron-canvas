@@ -14,7 +14,7 @@ use iron_canvas::{CanvasSession, RenderRequest, RevisionToken};
 use iron_canvas_core::{CanvasTheme, CellCoord};
 
 #[cfg(target_os = "linux")]
-use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, WorksheetViewport};
+use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, SheetIndex, WorksheetViewport};
 
 #[cfg(target_os = "linux")]
 use iron_canvas_native::NativeSceneBackend;
@@ -28,7 +28,7 @@ use ironcalc_base::UserModel;
 #[cfg(target_os = "linux")]
 struct ViewerState {
     workbook: UserModel<'static>,
-    sheets: Vec<(u32, String)>,
+    sheets: Vec<(SheetIndex, String)>,
     session: CanvasSession<NativeSceneBackend>,
     request: RenderRequest,
     /// Scroll position per sheet, so each tab keeps its own top-left cell.
@@ -44,9 +44,11 @@ impl ViewerState {
             .into_iter()
             .enumerate()
             .filter(|(_, sheet)| sheet.state == "visible")
-            .map(|(index, sheet)| (index as u32, sheet.name))
+            .map(|(index, sheet)| (SheetIndex::new(index as u32), sheet.name))
             .collect::<Vec<_>>();
-        let first_sheet = sheets.first().map_or(0, |(index, _)| *index);
+        let first_sheet = sheets
+            .first()
+            .map_or(SheetIndex::new(0), |(index, _)| *index);
         Ok(Self {
             workbook,
             sheets,
@@ -151,7 +153,7 @@ fn build_window(application: &Application, state: Rc<RefCell<ViewerState>>, work
         let area_to_redraw = drawing_area.clone();
         scroll.connect_scroll(move |_controller, dx, dy| {
             if let Ok(mut state) = scroll_state.try_borrow_mut()
-                && let Some(first_cell) = state.viewports.get_mut(sheet_index as usize)
+                && let Some(first_cell) = state.viewports.get_mut(sheet_index.get() as usize)
             {
                 first_cell.row = advance_cell(first_cell.row, dy, LAST_ROW);
                 first_cell.col = advance_cell(first_cell.col, dx, LAST_COLUMN);
@@ -185,7 +187,7 @@ fn advance_cell(current: i32, delta: f64, maximum: i32) -> i32 {
 #[cfg(target_os = "linux")]
 fn draw_frame(
     state: &mut ViewerState,
-    sheet: u32,
+    sheet: SheetIndex,
     context: &gtk4::cairo::Context,
     width: i32,
     height: i32,
@@ -197,7 +199,7 @@ fn draw_frame(
     state.request.sheet = sheet;
     state.request.viewport.width = width;
     state.request.viewport.height = height;
-    if let Some(first_cell) = state.viewports.get(sheet as usize) {
+    if let Some(first_cell) = state.viewports.get(sheet.get() as usize) {
         state.request.viewport.scroll.first_cell = *first_cell;
     }
     let ViewerState {
@@ -264,9 +266,9 @@ mod tests {
             gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 900, 620).unwrap();
         let context = gtk4::cairo::Context::new(&surface).unwrap();
         for sheet in [0, 2, 0] {
-            draw_frame(&mut state, sheet, &context, 900, 620);
+            draw_frame(&mut state, SheetIndex::new(sheet), &context, 900, 620);
             let frame = state.session.committed_frame().unwrap();
-            assert_eq!(frame.sheet, sheet);
+            assert_eq!(frame.sheet, SheetIndex::new(sheet));
             assert!(frame.worksheet.cell_count() > 0);
         }
     }

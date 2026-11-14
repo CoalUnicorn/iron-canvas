@@ -113,7 +113,7 @@ mod tests {
             &mut grid,
             WorksheetContext {
                 workbook: &workbook,
-                sheet: 0,
+                sheet: crate::SheetIndex::new(0),
                 theme: &CanvasTheme::light(),
             },
             &border,

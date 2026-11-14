@@ -65,12 +65,10 @@ pub(super) fn prepare(
         &mut dimensions,
         &mut scene,
     )?;
-    scene
-        .passes
-        .push(paint_headers_and_separators(
-            &geometry,
-            attempt.context.theme,
-        ));
+    scene.passes.push(paint_headers_and_separators(
+        &geometry,
+        attempt.context.theme,
+    ));
 
     // Keep query data in engine types. All reads stop before staging starts.
     Ok(PreparedWorksheet {
@@ -90,7 +88,7 @@ fn read_structure(
     viewport: WorksheetViewport,
 ) -> Result<(FrozenAxes, Vec<MergedCell>), WorksheetCompileError> {
     let workbook = attempt.context.workbook;
-    let sheet = attempt.context.sheet;
+    let sheet = attempt.context.sheet.get();
     let first = viewport.scroll.first_cell;
     if !(1..=LAST_ROW).contains(&first.row)
         || !(1..=LAST_COLUMN).contains(&first.col)
@@ -170,7 +168,7 @@ fn validate_scroll_axis(
     let extent = dimensions
         .extent(
             attempt.context.workbook,
-            attempt.context.sheet,
+            attempt.context.sheet.get(),
             axis,
             first,
         )
@@ -211,7 +209,7 @@ fn prepare_geometry(
 ) -> Result<GridGeometry, WorksheetCompileError> {
     let first = viewport.scroll.first_cell;
     let workbook = attempt.context.workbook;
-    let sheet = attempt.context.sheet;
+    let sheet = attempt.context.sheet.get();
     validate_scroll_axis(
         attempt,
         dimensions,
@@ -277,7 +275,7 @@ fn paint_cells(
     dimensions: &mut Dimensions,
 ) -> Result<GridScene, WorksheetCompileError> {
     let workbook = attempt.context.workbook;
-    let sheet = attempt.context.sheet;
+    let sheet = attempt.context.sheet.get();
     let cell_count: usize = geometry
         .panes
         .iter()
@@ -392,7 +390,7 @@ fn paint_merges(
             let logical = dimensions
                 .logical_rect(
                     attempt.context.workbook,
-                    attempt.context.sheet,
+                    attempt.context.sheet.get(),
                     *merge,
                     row,
                     col,
@@ -753,7 +751,7 @@ impl Dimensions {
 }
 
 fn axis_error(
-    sheet: u32,
+    sheet: crate::SheetIndex,
     mut cell: CellCoord,
     axis: Axis,
     error: AxisError<String>,

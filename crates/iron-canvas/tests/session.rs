@@ -1,6 +1,6 @@
 use iron_canvas::{
     CanvasSession, FrameChange, FrameScene, HostIntent, RenderBackend, RenderError, RenderRequest,
-    RevisionToken,
+    RevisionToken, SheetIndex,
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord, PixelRect, Point,
@@ -56,7 +56,7 @@ impl RenderBackend for FailingBackend {
 }
 fn request() -> RenderRequest {
     RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 1,
             revision: 1,
@@ -80,8 +80,13 @@ fn errors_preserve_visible_svg_and_queries_and_release_overlay_commands() {
     });
     let mut request = request();
     request.overlays.selection_snapshot = Some(
-        iron_canvas::SelectionSnapshot::for_active_cell(1, 0, 0, CellCoord { row: 1, col: 1 })
-            .unwrap(),
+        iron_canvas::SelectionSnapshot::for_active_cell(
+            1,
+            SheetIndex::new(0),
+            0,
+            CellCoord { row: 1, col: 1 },
+        )
+        .unwrap(),
     );
     session.render(&workbook, &request).unwrap();
     // Overlay commands end with the attempt. The retained grid layer keeps its
@@ -124,7 +129,7 @@ fn errors_preserve_visible_svg_and_queries_and_release_overlay_commands() {
     session.backend_mut().fail_commit = false;
     // Clear selection ownership so this attempt reaches sheet preparation.
     request.overlays = Default::default();
-    request.sheet = u32::MAX;
+    request.sheet = SheetIndex::new(u32::MAX);
     request.viewport.width = 0;
     let stages = session.backend().stages;
     assert!(matches!(
@@ -134,7 +139,7 @@ fn errors_preserve_visible_svg_and_queries_and_release_overlay_commands() {
     assert_eq!(session.backend().stages, stages);
     assert_eq!(session.committed_frame(), committed.as_ref());
     assert_eq!(session.backend().svg.document(), Some(visible.as_str()));
-    request.sheet = 0;
+    request.sheet = SheetIndex::new(0);
     request.viewport.width = 200;
     assert_eq!(session.render(&workbook, &request).unwrap().sequence, 2);
     assert!(session.backend().svg.document().unwrap().contains("after"));
@@ -385,7 +390,7 @@ fn committed_frame_exposes_cell_rects_scroll_pane_and_autofill_handle() {
             144,
         ),
         Some(HostIntent::ResizeColumn {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             column: 1,
             pixels: 144,
         })
@@ -402,7 +407,7 @@ fn committed_frame_exposes_cell_rects_scroll_pane_and_autofill_handle() {
             0
         ),
         Some(HostIntent::ResizeRow {
-            sheet: 0,
+            sheet: SheetIndex::new(0),
             row: 1,
             pixels: 0
         })

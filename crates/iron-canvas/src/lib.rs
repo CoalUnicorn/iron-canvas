@@ -12,6 +12,7 @@
 mod interaction;
 mod selection;
 pub use iron_canvas_core::navigation::*;
+pub use iron_canvas_ironcalc::{SheetId, SheetIndex};
 pub use selection::*;
 mod overlays;
 pub use interaction::{AUTOFILL_HANDLE_PX, DisplayCell, FormulaRefHit, HostIntent, PointerAction};
@@ -45,7 +46,7 @@ pub struct RevisionToken {
 /// Headers are always visible. Empty overlays give a content-only export.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderRequest {
-    pub sheet: u32,
+    pub sheet: SheetIndex,
     pub revision: RevisionToken,
     pub viewport: WorksheetViewport,
     pub theme: CanvasTheme,
@@ -57,10 +58,10 @@ pub struct RenderRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommittedFrame {
     pub sequence: u64,
-    pub sheet: u32,
+    pub sheet: SheetIndex,
     pub revision: RevisionToken,
     pub worksheet: Rc<WorksheetQueryData>,
-    pub sheet_id: u32,
+    pub sheet_id: SheetId,
     pub viewport: WorksheetViewport,
     pub formula_references: Vec<FormulaOverlay>,
 }
@@ -92,7 +93,7 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for RenderError<E> {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenderOutcome {
     pub sequence: u64,
-    pub sheet: u32,
+    pub sheet: SheetIndex,
     pub revision: RevisionToken,
     pub cell_count: usize,
     /// Cells whose style and text were read during this attempt. Zero when the
@@ -106,7 +107,7 @@ pub struct RenderOutcome {
 /// Inputs that select and draw the grid layer.
 #[derive(Clone, PartialEq)]
 struct GridKey {
-    sheet: u32,
+    sheet: SheetIndex,
     revision: RevisionToken,
     viewport: WorksheetViewport,
     theme: GridThemeKey,
@@ -216,7 +217,7 @@ impl<B: RenderBackend> CanvasSession<B> {
         let sheet_id = workbook
             .get_model()
             .workbook
-            .worksheet(request.sheet)
+            .worksheet(request.sheet.get())
             .map_err(|message| {
                 RenderError::Preparation(WorksheetCompileError {
                     sheet: request.sheet,
@@ -238,7 +239,7 @@ impl<B: RenderBackend> CanvasSession<B> {
         let candidate = CommittedFrame {
             sequence,
             sheet: request.sheet,
-            sheet_id,
+            sheet_id: SheetId::new(sheet_id),
             revision: request.revision,
             worksheet: Rc::clone(&query),
             viewport: request.viewport,

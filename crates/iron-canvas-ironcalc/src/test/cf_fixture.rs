@@ -4,8 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::CfDecorationPaint;
 use crate::test_utils::{prepare_with, viewport};
+use crate::{CfDecorationPaint, SheetIndex};
 use iron_canvas_core::scene::{Primitive, RenderBackend};
 use iron_canvas_core::{CanvasTheme, CellCoord};
 use iron_canvas_export::SvgSceneBackend;
@@ -127,7 +127,7 @@ fn cf_fixture_renders_through_svg_backend() {
     let mut backend = SvgSceneBackend::new();
     let prepared = prepare_with(
         &model,
-        0,
+        SheetIndex::new(0),
         &CanvasTheme::light(),
         viewport(1, 1, 1100, 700),
         backend.metrics(),
@@ -152,7 +152,7 @@ fn compiler_suppresses_hidden_values_but_keeps_icon_primitives() {
     let backend = SvgSceneBackend::new();
     let prepared = prepare_with(
         &model,
-        0,
+        SheetIndex::new(0),
         &CanvasTheme::light(),
         viewport(17, 2, 90, 34),
         backend.metrics(),
@@ -206,7 +206,7 @@ fn a_compiled_gradient_bar_uses_the_resolved_shade() {
     for coordinate in [CellCoord { row: 2, col: 8 }, CellCoord { row: 1, col: 26 }] {
         let prepared = prepare_with(
             &model,
-            0,
+            SheetIndex::new(0),
             &CanvasTheme::light(),
             viewport(coordinate.row, coordinate.col, 240, 80),
             backend.metrics(),
@@ -249,7 +249,7 @@ fn cf_fixture_shared_scene_reaches_native_raster_at_two_scales() {
     use iron_canvas_native::NativeSceneBackend;
     let workbook = load(FIXTURE);
     let svg = SvgSceneBackend::new();
-    for sheet in [0, 1] {
+    for sheet in [SheetIndex::new(0), SheetIndex::new(1)] {
         let prepared = prepare_with(
             &workbook,
             sheet,

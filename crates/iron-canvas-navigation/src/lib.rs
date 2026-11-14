@@ -11,6 +11,7 @@ use iron_canvas_core::navigation::{
     Direction, NavigationIntent, PageDirection, TraversalAxis, TraversalDirection,
 };
 pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
+pub use iron_canvas_ironcalc::{SheetId, SheetIndex};
 use ironcalc_base::{UserModel, worksheet::NavigationDirection};
 use scroll::ViewMap;
 
@@ -20,7 +21,7 @@ use scroll::ViewMap;
 pub struct ViewIdentity {
     pub workbook_id: u64,
     pub view_id: u64,
-    pub sheet_id: u32,
+    pub sheet_id: SheetId,
 }
 
 /// Pane and freeze inputs for one call.

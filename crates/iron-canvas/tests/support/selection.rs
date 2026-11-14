@@ -2,12 +2,13 @@
 
 use iron_canvas::{
     AreaId, SelectionArea, SelectionKind, SelectionMode, SelectionSnapshot, SelectionTarget,
+    SheetIndex,
 };
 use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
 
 pub fn snapshot(
     workbook_id: u64,
-    sheet: u32,
+    sheet: SheetIndex,
     revision: u64,
     ranges: Vec<GridRange>,
     active: CellCoord,

@@ -11,6 +11,9 @@ use ironcalc_base::types::MergedCell;
 pub mod autofit;
 pub mod axis_sizes;
 pub mod compiler;
+mod sheet;
+
+pub use sheet::{SheetId, SheetIndex};
 
 /// Highest valid worksheet row index.
 ///

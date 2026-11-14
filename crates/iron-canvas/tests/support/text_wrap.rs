@@ -1,4 +1,4 @@
-use iron_canvas::{RenderRequest, RevisionToken};
+use iron_canvas::{RenderRequest, RevisionToken, SheetIndex};
 use iron_canvas_core::{CanvasTheme, CellCoord, painter::TextMetrics};
 use iron_canvas_ironcalc::{WorksheetViewport, autofit::fit_height};
 use ironcalc_base::{UserModel, expressions::types::Area};
@@ -41,7 +41,7 @@ pub fn fixture() -> (UserModel<'static>, RenderRequest) {
         model.on_paste_styles(&[vec![style]]).unwrap();
     }
     let request = RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 71,
             revision: 0,
@@ -55,7 +55,9 @@ pub fn fixture() -> (UserModel<'static>, RenderRequest) {
 
 pub fn fit(model: &mut UserModel<'_>, metrics: &dyn TextMetrics) {
     for row in 1..=4 {
-        let height = fit_height(model, metrics, 0, row, 1, 1).unwrap().unwrap();
+        let height = fit_height(model, metrics, SheetIndex::new(0), row, 1, 1)
+            .unwrap()
+            .unwrap();
         model.set_rows_height(0, row, row, height.ceil()).unwrap();
     }
 }
