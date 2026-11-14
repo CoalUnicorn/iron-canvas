@@ -17,7 +17,9 @@ pub use selection::*;
 mod overlays;
 pub use interaction::{AUTOFILL_HANDLE_PX, DisplayCell, FormulaRefHit, HostIntent, PointerAction};
 pub use iron_canvas_core::scene_geometry::{RefCorner, RefZone};
-pub use overlays::{FormulaOverlay, OverlayError, OverlayState};
+pub use overlays::{
+    FormulaOverlay, FormulaRefColor, FormulaRefColorError, OverlayError, OverlayState,
+};
 
 use std::fmt;
 use std::rc::Rc;

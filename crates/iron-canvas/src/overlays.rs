@@ -17,11 +17,63 @@ use iron_canvas_ironcalc::{SheetIndex, WorksheetQueryData};
 
 const HEADER_SELECTION_STROKE_WIDTH: f64 = 2.0;
 
+/// Checked palette index for one formula-reference overlay.
+///
+/// The host builds it from the reference order. The constructor rejects an
+/// index outside the palette, so paint never wraps silently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormulaRefColor(usize);
+
+/// Why a formula-reference colour index cannot be used.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormulaRefColorError {
+    /// The index is at or above the palette length.
+    OutOfRange { index: usize, palette_len: usize },
+}
+
+impl std::fmt::Display for FormulaRefColorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutOfRange { index, palette_len } => write!(
+                f,
+                "formula reference colour index {index} is outside the palette of {palette_len}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FormulaRefColorError {}
+
+impl FormulaRefColor {
+    /// Check an index against the palette length.
+    pub fn new(index: usize) -> Result<Self, FormulaRefColorError> {
+        if index < FORMULA_REF_COLORS.len() {
+            Ok(Self(index))
+        } else {
+            Err(FormulaRefColorError::OutOfRange {
+                index,
+                palette_len: FORMULA_REF_COLORS.len(),
+            })
+        }
+    }
+
+    /// Outline colour for this index.
+    pub fn color(self) -> &'static str {
+        FORMULA_REF_COLORS[self.0]
+    }
+
+    /// Fill tint for this index.
+    pub fn tint(self) -> &'static str {
+        FORMULA_REF_TINTS[self.0]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormulaOverlay {
     pub sheet: SheetIndex,
     pub range: GridRange,
-    pub color_index: usize,
+    pub color: FormulaRefColor,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlayState {
@@ -138,14 +190,13 @@ impl OverlayState {
             if reference.sheet != sheet {
                 continue;
             }
-            let index = reference.color_index % FORMULA_REF_COLORS.len();
             for fragment in geometry.fragments(reference.range) {
-                formula.rect_fill(fragment.rect, FORMULA_REF_TINTS[index]);
+                formula.rect_fill(fragment.rect, reference.color.tint());
                 outline(
                     &mut formula,
                     fragment.rect,
                     fragment.edges,
-                    FORMULA_REF_COLORS[index],
+                    reference.color.color(),
                     true,
                 );
             }
@@ -280,5 +331,26 @@ fn side_segment(side: Side, x: f64, y: f64, right: f64, bottom: f64) -> (PointF,
         Side::Top => (PointF::new(x, y), PointF::new(right, y)),
         Side::Right => (PointF::new(right, y), PointF::new(right, bottom)),
         Side::Bottom => (PointF::new(right, bottom), PointF::new(x, bottom)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formula_ref_colors_accept_the_palette_and_reject_beyond_it() {
+        assert!(FormulaRefColor::new(0).is_ok());
+        let last = FORMULA_REF_COLORS.len() - 1;
+        let color = FormulaRefColor::new(last).expect("last palette index");
+        assert_eq!(color.color(), FORMULA_REF_COLORS[last]);
+        assert_eq!(color.tint(), FORMULA_REF_TINTS[last]);
+        assert_eq!(
+            FormulaRefColor::new(FORMULA_REF_COLORS.len()),
+            Err(FormulaRefColorError::OutOfRange {
+                index: FORMULA_REF_COLORS.len(),
+                palette_len: FORMULA_REF_COLORS.len(),
+            })
+        );
     }
 }

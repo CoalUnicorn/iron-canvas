@@ -6,9 +6,9 @@ mod recording_backend;
 use recording_backend::RecordingBackend;
 
 use iron_canvas::{
-    CanvasSession, FormulaOverlay, FormulaRefHit, HostIntent, OverlayState, PointerAction,
-    RefCorner, RefZone, RenderBackend, RenderRequest, RevisionToken, SELECTION_LIMIT, SheetIndex,
-    SheetRef,
+    CanvasSession, FormulaOverlay, FormulaRefColor, FormulaRefHit, HostIntent, OverlayState,
+    PointerAction, RefCorner, RefZone, RenderBackend, RenderRequest, RevisionToken,
+    SELECTION_LIMIT, SheetIndex, SheetRef,
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord, Point, Side,
@@ -500,12 +500,12 @@ fn pdf_and_svg_stage_the_identical_prepared_scene_with_overlays() {
             FormulaOverlay {
                 sheet: SheetIndex::new(0),
                 range: range(5, 5, 8, 8),
-                color_index: 2,
+                color: FormulaRefColor::new(2).unwrap(),
             },
             FormulaOverlay {
                 sheet: SheetIndex::new(1),
                 range: range(5, 5, 8, 8),
-                color_index: 3,
+                color: FormulaRefColor::new(3).unwrap(),
             },
         ],
     };
@@ -556,12 +556,12 @@ fn formula_ref_hit_test_classifies_zones_and_skips_static_overlays() {
         FormulaOverlay {
             sheet: SheetIndex::new(0),
             range: reference,
-            color_index: 0,
+            color: FormulaRefColor::new(0).unwrap(),
         },
         FormulaOverlay {
             sheet: SheetIndex::new(0),
             range: reference,
-            color_index: 1,
+            color: FormulaRefColor::new(1).unwrap(),
         },
     ];
     let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
@@ -620,7 +620,7 @@ fn formula_ref_hit_test_treats_frozen_pane_edges_as_body() {
     request.overlays.formula_references = vec![FormulaOverlay {
         sheet: SheetIndex::new(0),
         range: reference,
-        color_index: 0,
+        color: FormulaRefColor::new(0).unwrap(),
     }];
     let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
     session.render(&w, &request).unwrap();
