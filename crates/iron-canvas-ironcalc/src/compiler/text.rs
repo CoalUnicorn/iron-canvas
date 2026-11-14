@@ -1,10 +1,10 @@
 //! Spreadsheet text policy. Generic layout stays in core.
-use super::{CellView, WorksheetContext};
+use super::{CellKind, CellView, WorksheetContext};
 use iron_canvas_core::painter::TextMetrics;
 use iron_canvas_core::painter::{TextAlign, TextBaseline};
 use iron_canvas_core::scene::SceneBuilder;
 use iron_canvas_core::{PixelRect, geometry::path::PointF, text_layout::*};
-use ironcalc_base::types::{CellType, HorizontalAlignment as H, Style, VerticalAlignment as V};
+use ironcalc_base::types::{HorizontalAlignment as H, Style, VerticalAlignment as V};
 
 pub(super) struct CellTextPaint<'a> {
     pub(super) record: CellView<'a>,
@@ -63,7 +63,7 @@ pub(super) fn compile_text(
     // IronCalc keeps the hyperlink theme slot private. It is OOXML slot 10.
     let link_color =
         has_link.then(|| workbook.resolve_color(&ironcalc_base::types::Color::Theme(10, 0.0)));
-    let color = if matches!(kind, CellType::ErrorValue) {
+    let color = if matches!(kind, CellKind::ErrorValue) {
         &theme.error_text_color
     } else if let Some(color) = link_color.as_deref().filter(|color| !color.is_empty()) {
         color
@@ -125,7 +125,7 @@ pub(super) struct Layout {
 pub(super) fn layout(
     measurements: &dyn TextMetrics,
     style: &Style,
-    kind: &CellType,
+    kind: CellKind,
     text: &str,
     rect: PixelRect,
     lines: &mut Vec<TextLine>,
@@ -135,7 +135,7 @@ pub(super) fn layout(
         Some(H::Right) => TextAlign::End,
         Some(H::Center | H::CenterContinuous) => TextAlign::Center,
         None | Some(H::General) => {
-            if matches!(kind, CellType::Number) {
+            if matches!(kind, CellKind::Number) {
                 TextAlign::End
             } else {
                 TextAlign::Start

@@ -59,7 +59,7 @@ fn graphics(record: CellView<'_>) -> bool {
 }
 
 fn eligible(record: CellView<'_>) -> bool {
-    matches!(record.kind, CellType::Text)
+    matches!(record.kind, CellKind::Text)
         && !record.value.is_empty()
         && !graphics(record)
         && record
@@ -79,15 +79,15 @@ fn eligible(record: CellView<'_>) -> bool {
             })
 }
 
-impl Attempt<'_, '_> {
-    fn blocker(&self, cell: CellCoord, merges: &[MergedCell]) -> bool {
-        let record = self.records[&cell].view();
-        // Fills and borders paint before text. They do not occupy an empty
-        // cell. Resolved borders can also come from the row above or below;
-        // those shared edges cannot determine horizontal text spill.
-        merged(cell, merges) || record.occupied || graphics(record)
-    }
+fn blocker(sources: &CellSources, cell: CellCoord, merges: &[MergedCell]) -> bool {
+    let view = sources.view(cell).expect("spill cells are read");
+    // Fills and borders paint before text. They do not occupy an empty
+    // cell. Resolved borders can also come from the row above or below;
+    // those shared edges cannot determine horizontal text spill.
+    merged(cell, merges) || view.occupied || graphics(view)
+}
 
+impl Attempt<'_, '_> {
     /// Find the nearest occupied cell outside one pane edge. Only an eligible
     /// text source can make the intervening styles relevant to this frame.
     fn outside_source(
@@ -99,7 +99,8 @@ impl Attempt<'_, '_> {
         merges: &[MergedCell],
         extent: &mut impl FnMut(i32) -> Result<i32, String>,
     ) -> Result<Vec<AxisCell>, WorksheetCompileError> {
-        if self.blocker(
+        if blocker(
+            &self.sources,
             CellCoord {
                 row: row.index,
                 col: edge.index,
@@ -149,7 +150,7 @@ impl Attempt<'_, '_> {
                 None => previous = column,
                 Some(CellType::Text) => {
                     self.read(coordinate)?;
-                    if eligible(self.records[&coordinate].view()) {
+                    if eligible(self.sources.view(coordinate).expect("spill cell is read")) {
                         if direction < 0 {
                             cells.reverse();
                         }
@@ -186,7 +187,12 @@ impl Attempt<'_, '_> {
                 col: column.index,
             };
             self.read(coordinate)?;
-            has_text |= !self.records[&coordinate].value.is_empty();
+            has_text |= !self
+                .sources
+                .view(coordinate)
+                .expect("spill cell is read")
+                .value
+                .is_empty();
         }
         let left = self.outside_source(row, first, -1, limits, merges, &mut extent)?;
         let right = self.outside_source(row, last, 1, limits, merges, &mut extent)?;
@@ -210,8 +216,8 @@ impl Attempt<'_, '_> {
                 row: row.index,
                 col: column.index,
             };
-            let record = self.records[&coordinate].view();
-            if !eligible(record) || merged(coordinate, merges) || row.extent < 10 {
+            let view = self.sources.view(coordinate).expect("spill cell is read");
+            if !eligible(view) || merged(coordinate, merges) || row.extent < 10 {
                 continue;
             }
             let rect = PixelRect {
@@ -224,9 +230,9 @@ impl Attempt<'_, '_> {
             };
             let layout = text::layout(
                 self.metrics,
-                &record.extended.style,
-                record.kind,
-                record.value,
+                &view.extended.style,
+                view.kind,
+                view.value,
                 rect,
                 &mut self.lines,
             );
@@ -254,7 +260,8 @@ impl Attempt<'_, '_> {
             {
                 let next = &columns[left - 1];
                 if next.index + 1 != columns[left].index
-                    || self.blocker(
+                    || blocker(
+                        &self.sources,
                         CellCoord {
                             row: row.index,
                             col: next.index,
@@ -272,7 +279,8 @@ impl Attempt<'_, '_> {
             {
                 let next = &columns[right + 1];
                 if next.index != columns[right].index + 1
-                    || self.blocker(
+                    || blocker(
+                        &self.sources,
                         CellCoord {
                             row: row.index,
                             col: next.index,

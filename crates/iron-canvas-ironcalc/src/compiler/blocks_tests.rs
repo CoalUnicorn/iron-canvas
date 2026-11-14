@@ -147,7 +147,7 @@ fn sampled_viewport_plan_fetches_from_the_engine() {
         row: pane.rows[0].index,
         col: pane.columns[0].index,
     };
-    assert!(blocks.cell(cell).is_some());
+    assert!(blocks.view(cell).is_some());
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn block_reads_match_direct_engine_getters() {
     let theme = CanvasTheme::light();
     let metrics = Metrics::new(1.0);
     let mut attempt = attempt(&model, &theme, &metrics);
-    attempt.blocks = blocks::fetch(
+    attempt.sources.blocks = blocks::fetch(
         &model,
         0,
         vec![blocks::BlockRect {
@@ -202,29 +202,30 @@ fn block_reads_match_direct_engine_getters() {
         for column in 1..=3 {
             let cell = CellCoord { row, col: column };
             attempt.read(cell).unwrap();
-            let record = &attempt.records[&cell];
+            let view = attempt.sources.view(cell).expect("view");
             let expected = model.get_extended_cell_style(0, row, column).unwrap();
             assert_eq!(
-                record.extended.style, expected.style,
+                view.extended.style, expected.style,
                 "style at ({row}, {column})"
             );
             assert_eq!(
-                record.value,
+                view.value,
                 model.get_formatted_cell_value(0, row, column).unwrap(),
                 "text at ({row}, {column})"
             );
             let stored = spill::occupied_kind_in(sheet, cell);
             assert_eq!(
-                record.occupied,
+                view.occupied,
                 stored.is_some(),
                 "occupancy at ({row}, {column})"
             );
-            match stored {
-                Some(kind) => assert_eq!(record.kind, kind),
-                None => assert_eq!(record.kind, CellType::Number),
-            }
+            let expected_kind = stored
+                .as_ref()
+                .map_or(CellKind::Number, CellKind::from_engine);
+            assert_eq!(view.kind, expected_kind);
         }
     }
+    assert!(attempt.sources.records.is_empty());
     assert_eq!(attempt.reads, 9);
 }
 
@@ -235,7 +236,7 @@ fn cells_outside_blocks_use_direct_reads() {
     let theme = CanvasTheme::light();
     let metrics = Metrics::new(1.0);
     let mut attempt = attempt(&model, &theme, &metrics);
-    attempt.blocks = blocks::fetch(
+    attempt.sources.blocks = blocks::fetch(
         &model,
         0,
         vec![blocks::BlockRect {
@@ -247,11 +248,12 @@ fn cells_outside_blocks_use_direct_reads() {
     )
     .unwrap();
     let cell = CellCoord { row: 2, col: 2 };
-    assert!(attempt.blocks.cell(cell).is_none());
+    assert!(attempt.sources.view(cell).is_none());
     attempt.read(cell).unwrap();
-    let record = &attempt.records[&cell];
-    assert_eq!(record.value, "outside");
-    assert!(record.occupied);
-    assert_eq!(record.kind, CellType::Text);
+    let view = attempt.sources.view(cell).expect("view");
+    assert_eq!(view.value, "outside");
+    assert!(view.occupied);
+    assert_eq!(view.kind, CellKind::Text);
+    assert_eq!(attempt.sources.records.len(), 1);
     assert_eq!(attempt.reads, 1);
 }

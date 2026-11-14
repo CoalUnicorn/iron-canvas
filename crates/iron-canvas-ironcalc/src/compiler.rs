@@ -23,6 +23,7 @@ use iron_canvas_core::{
     painter::TextMetrics,
     scene::{GridScene, SceneBuilder},
     scene_geometry::{GridGeometry, GridRange},
+    text_layout::TextLine,
 };
 use ironcalc_base::{
     UserModel,
@@ -203,10 +204,46 @@ impl WorksheetCompiler {
 fn new_passes() -> [SceneBuilder; 5] {
     std::array::from_fn(|_| SceneBuilder::default())
 }
+/// The engine cell type reduced to a copyable value for borrowed views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellKind {
+    Number,
+    Text,
+    LogicalValue,
+    ErrorValue,
+    Array,
+    CompoundData,
+}
+
+impl CellKind {
+    fn from_engine(kind: &CellType) -> Self {
+        match kind {
+            CellType::Number => Self::Number,
+            CellType::Text => Self::Text,
+            CellType::LogicalValue => Self::LogicalValue,
+            CellType::ErrorValue => Self::ErrorValue,
+            CellType::Array => Self::Array,
+            CellType::CompoundData => Self::CompoundData,
+        }
+    }
+
+    fn from_code(code: i32) -> Option<Self> {
+        Some(match code {
+            1 => Self::Number,
+            2 => Self::Text,
+            4 => Self::LogicalValue,
+            16 => Self::ErrorValue,
+            64 => Self::Array,
+            128 => Self::CompoundData,
+            _ => return None,
+        })
+    }
+}
+
 /// The engine reads one painted cell needs.
 struct CellRecord {
     extended: ExtendedStyle,
-    kind: CellType,
+    kind: CellKind,
     value: String,
     occupied: bool,
 }
@@ -215,7 +252,7 @@ struct CellRecord {
 #[derive(Clone, Copy)]
 struct CellView<'a> {
     extended: &'a ExtendedStyle,
-    kind: &'a CellType,
+    kind: CellKind,
     value: &'a str,
     occupied: bool,
 }
@@ -224,10 +261,28 @@ impl CellRecord {
     fn view(&self) -> CellView<'_> {
         CellView {
             extended: &self.extended,
-            kind: &self.kind,
+            kind: self.kind,
             value: &self.value,
             occupied: self.occupied,
         }
+    }
+}
+
+/// Cell sources for one preparation.
+///
+/// A block cell answers from the block. Only cells outside the accepted
+/// blocks get an owned record.
+#[derive(Default)]
+struct CellSources {
+    blocks: blocks::Blocks,
+    records: HashMap<CellCoord, CellRecord>,
+}
+
+impl CellSources {
+    fn view(&self, cell: CellCoord) -> Option<CellView<'_>> {
+        self.blocks
+            .view(cell)
+            .or_else(|| self.records.get(&cell).map(CellRecord::view))
     }
 }
 
@@ -237,8 +292,7 @@ struct Attempt<'w, 'm> {
     context: WorksheetContext<'w, 'm>,
     metrics: &'w dyn TextMetrics,
     show_grid: bool,
-    blocks: blocks::Blocks,
-    records: HashMap<CellCoord, CellRecord>,
+    sources: CellSources,
     reads: usize,
     links: Vec<CellLinkView>,
     lines: Vec<iron_canvas_core::text_layout::TextLine>,
@@ -267,8 +321,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             context,
             metrics,
             show_grid,
-            blocks: blocks::Blocks::default(),
-            records: HashMap::new(),
+            sources: CellSources::default(),
             reads: 0,
             links,
             lines: Vec::new(),
@@ -303,11 +356,18 @@ impl<'w, 'm> Attempt<'w, 'm> {
     /// failure fails the attempt.
     fn prefetch_blocks(&mut self, geometry: &GridGeometry) -> Result<(), WorksheetCompileError> {
         let Some(rects) = blocks::plan(geometry) else {
+            // With no blocks every visible cell needs an owned record.
+            let cells = geometry
+                .panes
+                .iter()
+                .map(|pane| pane.rows.len() * pane.columns.len())
+                .sum();
+            self.sources.records.reserve(cells);
             return Ok(());
         };
         match blocks::fetch(self.context.workbook, self.context.sheet, rects) {
             Ok(blocks) => {
-                self.blocks = blocks;
+                self.sources.blocks = blocks;
                 Ok(())
             }
             Err(error) => Err(self.error(error.cell, CellReadOperation::CellsBlock, error.message)),
@@ -322,74 +382,44 @@ impl<'w, 'm> Attempt<'w, 'm> {
                 "invalid cell coordinate".into(),
             ));
         }
-        if self.records.contains_key(&cell) {
+        if let Some((block, offset)) = self.sources.blocks.locate(cell) {
+            if self.sources.blocks.mark(block, offset) {
+                self.reads += 1;
+            }
+            return Ok(());
+        }
+        if self.sources.records.contains_key(&cell) {
             return Ok(());
         }
         self.reads += 1;
 
-        // A block already holds the resolved style and, when the cell has
-        // display text, its formatted value and type. Clone into the record so
-        // no block borrow survives the update.
-        let from_block = self.blocks.cell(cell).map(|entry| {
-            (
-                entry.style.clone(),
-                entry.text.map(|text| (text.text.clone(), text.cell_type)),
-            )
-        });
-        let record = match from_block {
-            Some((extended, Some((value, cell_type)))) => {
-                let kind = blocks::cell_type(cell_type).ok_or_else(|| {
-                    self.error(
-                        cell,
-                        CellReadOperation::CellsBlock,
-                        format!("unknown cell type {cell_type}"),
-                    )
-                })?;
-                CellRecord {
-                    extended,
-                    kind,
-                    value,
-                    occupied: true,
-                }
-            }
-            Some((extended, None)) => {
-                // The block omits empty display text. A stored formula or a
-                // hidden number still occupies the cell.
-                let sheet = self.worksheet(cell)?;
-                let stored = spill::occupied_kind_in(sheet, cell);
-                let occupied = stored.is_some();
-                CellRecord {
-                    extended,
-                    kind: stored.unwrap_or(CellType::Number),
-                    value: String::new(),
-                    occupied,
-                }
-            }
-            None => {
-                let style = self
-                    .context
-                    .workbook
-                    .get_extended_cell_style(self.context.sheet, cell.row, cell.col)
-                    .map_err(|e| {
-                        self.error(cell, CellReadOperation::ExtendedStyle, format!("{e:?}"))
-                    })?;
-                let text = self
-                    .context
-                    .workbook
-                    .get_formatted_cell_value(self.context.sheet, cell.row, cell.col)
-                    .map_err(|e| self.error(cell, CellReadOperation::FormattedValue, e))?;
-                let sheet = self.worksheet(cell)?;
-                let stored = spill::occupied_kind_in(sheet, cell);
-                let occupied = stored.is_some();
-                CellRecord {
-                    extended: style,
-                    kind: stored.unwrap_or(CellType::Number),
-                    value: text,
-                    occupied,
-                }
-            }
-        };
-        self.records.insert(cell, record);
+        let style = self
+            .context
+            .workbook
+            .get_extended_cell_style(self.context.sheet, cell.row, cell.col)
+            .map_err(|e| self.error(cell, CellReadOperation::ExtendedStyle, format!("{e:?}")))?;
+        let text = self
+            .context
+            .workbook
+            .get_formatted_cell_value(self.context.sheet, cell.row, cell.col)
+            .map_err(|e| self.error(cell, CellReadOperation::FormattedValue, e))?;
+        // Display text cannot identify empty cells: formulas and number formats
+        // can hide occupied values. One stored-cell read gives kind and occupancy.
+        let sheet = self.worksheet(cell)?;
+        let stored = spill::occupied_kind_in(sheet, cell);
+        let occupied = stored.is_some();
+        let kind = stored
+            .as_ref()
+            .map_or(CellKind::Number, CellKind::from_engine);
+        self.sources.records.insert(
+            cell,
+            CellRecord {
+                extended: style,
+                kind,
+                value: text,
+                occupied,
+            },
+        );
         Ok(())
     }
     fn paint(
@@ -408,23 +438,27 @@ impl<'w, 'm> Attempt<'w, 'm> {
             ));
         }
         self.read(placement.coordinate)?;
-        let record = self.records[&placement.coordinate].view();
+        let context = self.context;
+        let view = self
+            .sources
+            .view(placement.coordinate)
+            .expect("read created a cell source");
         let rect = placement.bounds;
-        let style = &record.extended.style;
-        let fill = self.context.workbook.resolve_color(&style.fill.color);
+        let style = &view.extended.style;
+        let fill = context.workbook.resolve_color(&style.fill.color);
         // A merge covers earlier cell content. An ordinary empty fill leaves
         // the sheet background unchanged, including its transparency.
         if merged || !fill.is_empty() {
             passes[0].rect_fill(
                 rect,
                 if fill.is_empty() {
-                    &self.context.theme.cell_bg
+                    &context.theme.cell_bg
                 } else {
                     &fill
                 },
             );
         }
-        let cf = cf::CfDecorationPaint::resolve(record.extended, self.context.workbook);
+        let cf = cf::CfDecorationPaint::resolve(view.extended, context.workbook);
         cf.paint(&mut passes[1], rect);
         if !merged {
             // The border pass and the grid pass are two slots of one array.
@@ -432,7 +466,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             borders::compile_borders(
                 &mut border_side[0],
                 &mut grid_side[2],
-                self.context,
+                context,
                 &style.border,
                 rect,
                 borders::GridEdges {
@@ -441,42 +475,67 @@ impl<'w, 'm> Attempt<'w, 'm> {
                 },
             );
         }
-        self.paint_text(placement, &mut passes[4], spill_clip, &cf);
+        paint_text(
+            TextPaint {
+                view,
+                context,
+                metrics: self.metrics,
+                links: &self.links,
+                placement,
+                spill_clip,
+                cf: &cf,
+            },
+            &mut passes[4],
+            &mut self.lines,
+        );
         Ok(())
     }
+}
 
-    /// Emit text without cell backgrounds. Offscreen sources use this path
-    /// because their backgrounds and query rectangles are outside the pane.
-    fn paint_text(
-        &mut self,
-        placement: CellPlacement,
-        out: &mut SceneBuilder,
-        spill_clip: Option<PixelRect>,
-        cf: &cf::CfDecorationPaint,
-    ) {
-        let record = self.records[&placement.coordinate].view();
-        let rect = placement.bounds;
-        if !cf.hides_value() {
-            let link = self
-                .links
-                .binary_search_by_key(&(placement.coordinate.row, placement.coordinate.col), |l| {
-                    (l.row, l.column)
-                })
-                .ok()
-                .map(|index| &self.links[index]);
-            text::compile_text(
-                out,
-                self.context,
-                text::CellTextPaint {
-                    record,
-                    bounds: rect,
-                    reserved_left: cf.reserved_left(rect),
-                    spill_clip,
-                    has_link: link.is_some(),
-                },
-                self.metrics,
-                &mut self.lines,
-            );
-        }
+/// Inputs for one text paint that reads no owned cell record.
+struct TextPaint<'a, 'w, 'm> {
+    view: CellView<'a>,
+    context: WorksheetContext<'w, 'm>,
+    metrics: &'w dyn TextMetrics,
+    links: &'a [CellLinkView],
+    placement: CellPlacement,
+    spill_clip: Option<PixelRect>,
+    cf: &'a cf::CfDecorationPaint,
+}
+
+/// Emit text without cell backgrounds. Offscreen sources use this path
+/// because their backgrounds and query rectangles are outside the pane.
+fn paint_text(input: TextPaint<'_, '_, '_>, out: &mut SceneBuilder, lines: &mut Vec<TextLine>) {
+    let TextPaint {
+        view,
+        context,
+        metrics,
+        links,
+        placement,
+        spill_clip,
+        cf,
+    } = input;
+    let rect = placement.bounds;
+    if !cf.hides_value() {
+        let link = links
+            .binary_search_by_key(
+                &(placement.coordinate.row, placement.coordinate.col),
+                |link| (link.row, link.column),
+            )
+            .ok()
+            .map(|index| &links[index]);
+        text::compile_text(
+            out,
+            context,
+            text::CellTextPaint {
+                record: view,
+                bounds: rect,
+                reserved_left: cf.reserved_left(rect),
+                spill_clip,
+                has_link: link.is_some(),
+            },
+            metrics,
+            lines,
+        );
     }
 }

@@ -2,11 +2,12 @@
 //!
 //! One block request covers the sampled visible cells of one pane rectangle.
 //! Hidden rows and columns split the rectangle into consecutive index runs.
-//! The block is the source for resolved styles and non-empty display text.
-//! Stored-cell occupancy stays a separate read.
+//! The block is the source for resolved styles and display text.
+//! Stored-cell occupancy and kind are read once when the block is fetched.
 
+use super::{CellKind, CellView};
 use iron_canvas_core::scene_geometry::{AxisCell, CellCoord, GridGeometry};
-use ironcalc_base::{CellText, CellsBlock, UserModel, cf_types::ExtendedStyle, types::CellType};
+use ironcalc_base::{CellsBlock, UserModel, types::Cell};
 
 /// Maximum cells in one block request.
 pub(super) const MAX_BLOCK_CELLS: u64 = 65_536;
@@ -26,13 +27,6 @@ pub(super) struct BlockRect {
     pub(super) height: i32,
 }
 
-/// Borrowed view of one cell inside an accepted block.
-pub(super) struct BlockCell<'a> {
-    pub(super) style: &'a ExtendedStyle,
-    /// Display text and type. `None` means empty display text.
-    pub(super) text: Option<&'a CellText>,
-}
-
 /// A failed block request or an invalid block result.
 #[derive(Debug)]
 pub(super) struct BlockError {
@@ -45,6 +39,12 @@ struct Block {
     block: CellsBlock,
     /// The text entry of each cell, by row-major offset in the block.
     text_at: Vec<Option<usize>>,
+    /// Stored-cell occupancy. A formula with empty display text stays true.
+    occupied: Vec<bool>,
+    /// Stored-cell kind, or `Number` for an absent cell.
+    kinds: Vec<CellKind>,
+    /// Whether `read` already counted each cell.
+    seen: Vec<bool>,
 }
 
 /// Accepted blocks for one preparation attempt.
@@ -54,9 +54,9 @@ pub(super) struct Blocks {
 }
 
 impl Blocks {
-    /// Return the block entry for `cell`, if an accepted block covers it.
-    pub(super) fn cell(&self, cell: CellCoord) -> Option<BlockCell<'_>> {
-        for block in &self.blocks {
+    /// Return the block and offset that cover `cell`.
+    pub(super) fn locate(&self, cell: CellCoord) -> Option<(usize, usize)> {
+        for (index, block) in self.blocks.iter().enumerate() {
             let rect = block.rect;
             if cell.row < rect.row
                 || cell.row - rect.row >= rect.height
@@ -67,13 +67,34 @@ impl Blocks {
             }
             let offset = (cell.row - rect.row) as usize * rect.width as usize
                 + (cell.col - rect.column) as usize;
-            let style_index = block.block.style_indices[offset] as usize;
-            return Some(BlockCell {
-                style: &block.block.styles[style_index],
-                text: block.text_at[offset].map(|index| &block.block.texts[index]),
-            });
+            return Some((index, offset));
         }
         None
+    }
+
+    /// Mark one cell as read. Return true on the first read.
+    pub(super) fn mark(&mut self, block: usize, offset: usize) -> bool {
+        let seen = &mut self.blocks[block].seen[offset];
+        let first = !*seen;
+        *seen = true;
+        first
+    }
+
+    /// Borrow the block entry for `cell`, if an accepted block covers it.
+    pub(super) fn view(&self, cell: CellCoord) -> Option<CellView<'_>> {
+        let (block_index, offset) = self.locate(cell)?;
+        let block = &self.blocks[block_index];
+        let style_index = block.block.style_indices[offset] as usize;
+        let value = match block.text_at[offset] {
+            Some(index) => block.block.texts[index].text.as_str(),
+            None => "",
+        };
+        Some(CellView {
+            extended: &block.block.styles[style_index],
+            kind: block.kinds[offset],
+            value,
+            occupied: block.occupied[offset],
+        })
     }
 }
 
@@ -117,6 +138,14 @@ pub(super) fn fetch(
     sheet: u32,
     rects: Vec<BlockRect>,
 ) -> Result<Blocks, BlockError> {
+    let worksheet = workbook
+        .get_model()
+        .workbook
+        .worksheet(sheet)
+        .map_err(|message| BlockError {
+            cell: CellCoord { row: 1, col: 1 },
+            message,
+        })?;
     let mut blocks = Vec::with_capacity(rects.len());
     for rect in rects {
         let cell = CellCoord {
@@ -127,26 +156,44 @@ pub(super) fn fetch(
             .get_cells_block(sheet, rect.row, rect.column, rect.width, rect.height)
             .map_err(|message| BlockError { cell, message })?;
         let text_at = validate(rect, &block).map_err(|message| BlockError { cell, message })?;
+        let cells = rect.width as usize * rect.height as usize;
+        let mut occupied = vec![false; cells];
+        let mut kinds = vec![CellKind::Number; cells];
+        for (offset, slot) in text_at.iter().enumerate() {
+            if let Some(index) = slot {
+                let text = &block.texts[*index];
+                occupied[offset] = true;
+                kinds[offset] = CellKind::from_code(text.cell_type).expect("validated cell type");
+            }
+        }
+        // The block omits empty display text. A stored formula or a number
+        // hidden by its format still occupies the cell.
+        for row in rect.row..=rect.row + rect.height - 1 {
+            let last_column = rect.column + rect.width - 1;
+            for (column, value) in
+                worksheet
+                    .sheet_data
+                    .cells_in_row_between(row, rect.column, last_column)
+            {
+                if matches!(value.as_ref(), Cell::EmptyCell { .. }) {
+                    continue;
+                }
+                let offset = (row - rect.row) as usize * rect.width as usize
+                    + (column - rect.column) as usize;
+                occupied[offset] = true;
+                kinds[offset] = CellKind::from_engine(&value.get_type());
+            }
+        }
         blocks.push(Block {
             rect,
             block,
             text_at,
+            occupied,
+            kinds,
+            seen: vec![false; cells],
         });
     }
     Ok(Blocks { blocks })
-}
-
-/// Return the engine cell type for a block text entry.
-pub(super) fn cell_type(value: i32) -> Option<CellType> {
-    Some(match value {
-        1 => CellType::Number,
-        2 => CellType::Text,
-        4 => CellType::LogicalValue,
-        16 => CellType::ErrorValue,
-        64 => CellType::Array,
-        128 => CellType::CompoundData,
-        _ => return None,
-    })
 }
 
 fn runs(cells: &[AxisCell]) -> Vec<(i32, i32)> {
@@ -183,6 +230,9 @@ pub(super) fn validate(rect: BlockRect, block: &CellsBlock) -> Result<Vec<Option
     }
     let mut text_at = vec![None; cells];
     for (index, text) in block.texts.iter().enumerate() {
+        if CellKind::from_code(text.cell_type).is_none() {
+            return Err(format!("unknown cell type {}", text.cell_type));
+        }
         let row = text.row - rect.row;
         let column = text.column - rect.column;
         if row < 0 || row >= rect.height || column < 0 || column >= rect.width {

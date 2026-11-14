@@ -334,13 +334,25 @@ fn paint_cells(
                     .binary_search_by_key(&source.placement.coordinate.col, |column| column.index)
                     .is_err()
                 {
-                    let cf = cf::CfDecorationPaint::resolve(
-                        attempt.records[&source.placement.coordinate]
-                            .view()
-                            .extended,
-                        attempt.context.workbook,
+                    let view = attempt
+                        .sources
+                        .view(source.placement.coordinate)
+                        .expect("spill source is read");
+                    let cf =
+                        cf::CfDecorationPaint::resolve(view.extended, attempt.context.workbook);
+                    paint_text(
+                        TextPaint {
+                            view,
+                            context: attempt.context,
+                            metrics: attempt.metrics,
+                            links: &attempt.links,
+                            placement: source.placement,
+                            spill_clip: Some(source.clip),
+                            cf: &cf,
+                        },
+                        &mut passes[4],
+                        &mut attempt.lines,
                     );
-                    attempt.paint_text(source.placement, &mut passes[4], Some(source.clip), &cf);
                 }
             }
         }
@@ -400,20 +412,25 @@ fn paint_merges(
                 None,
                 false,
             )?;
-            let show_merge_grid = attempt.show_grid
-                && attempt
+            let show_merge_grid = attempt.show_grid && {
+                let view = attempt
+                    .sources
+                    .view(range.first)
+                    .expect("merge anchor is read");
+                attempt
                     .context
                     .workbook
-                    .resolve_color(
-                        &attempt.records[&range.first]
-                            .view()
-                            .extended
-                            .style
-                            .fill
-                            .color,
-                    )
-                    .is_empty();
-            paint_merge_borders(attempt, pane, range, show_merge_grid, &mut merged_passes);
+                    .resolve_color(&view.extended.style.fill.color)
+                    .is_empty()
+            };
+            paint_merge_borders(
+                &attempt.sources,
+                attempt.context,
+                pane,
+                range,
+                show_merge_grid,
+                &mut merged_passes,
+            );
             for pass in &mut merged_passes {
                 pass.pop_clip();
             }
@@ -426,14 +443,15 @@ fn paint_merges(
 }
 
 fn paint_merge_borders(
-    attempt: &Attempt<'_, '_>,
+    sources: &CellSources,
+    context: WorksheetContext<'_, '_>,
     pane: &GridPane,
     range: GridRange,
     show_merge_grid: bool,
     passes: &mut [SceneBuilder; 5],
 ) {
     // IronCalc stores the border on each perimeter cell. Reuse the
-    // records fetched by the ordinary pass, including partial edges.
+    // views fetched by the ordinary pass, including partial edges.
     for row in pane.rows.iter() {
         if !(range.first.row..=range.last.row).contains(&row.index) {
             continue;
@@ -446,8 +464,8 @@ fn paint_merge_borders(
                 row: row.index,
                 col: col.index,
             };
-            let record = attempt.records[&coord].view();
-            let b = &record.extended.style.border;
+            let view = sources.view(coord).expect("merge perimeter is read");
+            let b = &view.extended.style.border;
             let border = Border {
                 left: (coord.col == range.first.col)
                     .then(|| b.left.clone())
@@ -468,7 +486,7 @@ fn paint_merge_borders(
             borders::compile_borders(
                 &mut border_side[0],
                 &mut grid_side[2],
-                attempt.context,
+                context,
                 &border,
                 rect,
                 borders::GridEdges::default(),
@@ -481,11 +499,7 @@ fn paint_merge_borders(
                     (coord.row == range.last.row, Side::Bottom, &border.bottom),
                 ] {
                     if edge && item.is_none() {
-                        passes[2].stroke_line(
-                            side.line(rect),
-                            &attempt.context.theme.grid_color,
-                            1.0,
-                        );
+                        passes[2].stroke_line(side.line(rect), &context.theme.grid_color, 1.0);
                     }
                 }
             }

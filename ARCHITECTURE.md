@@ -218,8 +218,9 @@ without allocating a placement list. `cell_count()` counts visible placements.
   zero offsets. The compiler validates the origin and offset against live
   dimensions and rejects a stale position.
 - `prepare` is the only preparation method. It reads current dimensions and
-  cells for every call. One cell record table and one text line buffer serve
-  the operation. No record or dimension survives preparation.
+  cells for every call. A cell block answers the visible cells directly. One
+  owned record table holds only cells outside the blocks. One text line buffer
+  serves the operation. No record or dimension survives preparation.
 - One `get_cells_block` request covers each consecutive run of visible rows and
   columns in a pane. The block supplies the resolved style and the non-empty
   display text. A block plan over the budget keeps direct reads. A fetch or
