@@ -202,7 +202,7 @@ impl WorksheetCompiler {
         viewport: WorksheetViewport,
         metrics: &dyn TextMetrics,
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        composition::prepare(context, viewport, metrics)
+        Attempt::prepare(context, viewport, metrics)
     }
 
     /// Compose with a row-header width measured by [`Self::row_header_width`].
@@ -216,7 +216,7 @@ impl WorksheetCompiler {
         metrics: &dyn TextMetrics,
         measured_header_width: Option<i32>,
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        composition::prepare_with_header_width(context, viewport, metrics, measured_header_width)
+        Attempt::prepare_with_header_width(context, viewport, metrics, measured_header_width)
     }
 }
 
