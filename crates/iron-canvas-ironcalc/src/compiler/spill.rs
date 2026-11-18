@@ -425,14 +425,13 @@ impl Attempt<'_, '_> {
                 width: column.extent,
                 height: row.extent,
             };
-            let layout = text::layout(
+            let layout = self.fonts.layout(
                 self.metrics,
                 &view.extended.style,
                 view.kind,
                 view.value,
                 rect,
                 &mut self.lines,
-                &mut self.fonts,
             );
             let source = if layout.overflows {
                 let ink_left = self

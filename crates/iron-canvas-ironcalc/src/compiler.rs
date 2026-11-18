@@ -656,22 +656,15 @@ impl TextPaint<'_, '_, '_> {
                 )
                 .ok()
                 .map(|index| &links[index]);
-            text::compile_text(
-                out,
-                context,
-                text::CellTextPaint {
-                    record: view,
-                    bounds: rect,
-                    reserved_left: cf.reserved_left(rect),
-                    spill_clip,
-                    has_link: link.is_some(),
-                    cached,
-                },
-                metrics,
-                lines,
-                fonts,
-                colors,
-            );
+            text::CellTextPaint {
+                record: view,
+                bounds: rect,
+                reserved_left: cf.reserved_left(rect),
+                spill_clip,
+                has_link: link.is_some(),
+                cached,
+            }
+            .compile(out, context, metrics, lines, fonts, colors);
         }
     }
 }
