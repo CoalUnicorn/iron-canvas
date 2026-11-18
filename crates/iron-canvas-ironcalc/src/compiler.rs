@@ -21,7 +21,7 @@ pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
     painter::TextMetrics,
-    scene::{GridScene, SceneBuilder},
+    scene::{GridScene, Primitive, SceneBuilder},
     scene_geometry::{GridGeometry, GridRange},
     text_layout::TextLine,
 };
@@ -230,8 +230,54 @@ impl WorksheetCompiler {
     }
 }
 
-fn new_passes() -> [SceneBuilder; 5] {
-    std::array::from_fn(|_| SceneBuilder::default())
+/// The five drawing passes of one frame, in paint order.
+///
+/// Each pass paints over the earlier passes. The field order matches the
+/// output order, so no numeric index reaches a call site.
+#[derive(Default)]
+struct ScenePasses {
+    fill: SceneBuilder,
+    cf: SceneBuilder,
+    grid: SceneBuilder,
+    border: SceneBuilder,
+    text: SceneBuilder,
+}
+
+impl ScenePasses {
+    /// Reserve space for the passes that scale with the cell count.
+    fn with_capacity(cells: usize, clips: usize) -> Self {
+        Self {
+            grid: SceneBuilder::with_capacity(cells * 2 + clips),
+            text: SceneBuilder::with_capacity(cells * 3 + clips),
+            ..Self::default()
+        }
+    }
+
+    /// Open one pane clip in every pass.
+    fn push_clip(&mut self, clip: PixelRect) {
+        self.fill.push_clip(clip);
+        self.cf.push_clip(clip);
+        self.grid.push_clip(clip);
+        self.border.push_clip(clip);
+        self.text.push_clip(clip);
+    }
+
+    /// Close the clip that [`Self::push_clip`] opened in every pass.
+    fn pop_clip(&mut self) {
+        self.fill.pop_clip();
+        self.cf.pop_clip();
+        self.grid.pop_clip();
+        self.border.pop_clip();
+        self.text.pop_clip();
+    }
+
+    /// Finish the passes in paint order.
+    fn finish(self) -> Vec<Rc<[Primitive]>> {
+        [self.fill, self.cf, self.grid, self.border, self.text]
+            .into_iter()
+            .map(SceneBuilder::finish)
+            .collect()
+    }
 }
 /// The engine cell type reduced to a copyable value for borrowed views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,7 +543,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
     fn paint(
         &mut self,
         placement: CellPlacement,
-        passes: &mut [SceneBuilder; 5],
+        passes: &mut ScenePasses,
         merged: bool,
         spill_clip: Option<PixelRect>,
         hide_left_grid: bool,
@@ -522,7 +568,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
         // A merge covers earlier cell content. An ordinary empty fill leaves
         // the sheet background unchanged, including its transparency.
         if merged || !fill.is_empty() {
-            passes[0].rect_fill(
+            passes.fill.rect_fill(
                 rect,
                 if fill.is_empty() {
                     context.theme.cell_bg.as_ref()
@@ -532,13 +578,13 @@ impl<'w, 'm> Attempt<'w, 'm> {
             );
         }
         let cf = cf::CfDecorationPaint::resolve(view.extended, context.workbook);
-        cf.paint(&mut passes[1], rect);
+        cf.paint(&mut passes.cf, rect);
         if !merged {
-            // The border pass and the grid pass are two slots of one array.
-            let (grid_side, border_side) = passes.split_at_mut(3);
+            // Explicit edges paint in the border pass; fallback edges use the
+            // grid pass.
             borders::compile_borders(
-                &mut border_side[0],
-                &mut grid_side[2],
+                &mut passes.border,
+                &mut passes.grid,
                 context,
                 &mut self.colors,
                 &style.border,
@@ -560,7 +606,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
                 cf: &cf,
                 cached,
             },
-            &mut passes[4],
+            &mut passes.text,
             &mut self.lines,
             &mut self.fonts,
             &mut self.colors,

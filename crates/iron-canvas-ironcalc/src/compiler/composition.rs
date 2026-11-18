@@ -423,18 +423,12 @@ impl Attempt<'_, '_> {
             .sum();
         let clips = geometry.panes.len() * 2;
         let merge_rows = spill::MergeRows::new(merges, geometry.cell_bounds());
-        let mut passes = std::array::from_fn(|index| {
-            SceneBuilder::with_capacity(match index {
-                2 => cell_count * 2 + clips,
-                4 => cell_count * 3 + clips,
-                _ => 0,
-            })
-        });
-        passes[0].rect_fill(geometry.bounds, &self.context.theme.cell_bg);
+        let mut passes = ScenePasses::with_capacity(cell_count, clips);
+        passes
+            .fill
+            .rect_fill(geometry.bounds, &self.context.theme.cell_bg);
         for pane in &geometry.panes {
-            for pass in &mut passes {
-                pass.push_clip(pane.clip);
-            }
+            passes.push_clip(pane.clip);
             for row in pane.rows.iter() {
                 let limits = if pane
                     .columns
@@ -491,7 +485,7 @@ impl Attempt<'_, '_> {
                                 cf: &cf,
                                 cached: Some(spill.source_text(source)),
                             },
-                            &mut passes[4],
+                            &mut passes.text,
                             &mut self.lines,
                             &mut self.fonts,
                             &mut self.colors,
@@ -499,16 +493,14 @@ impl Attempt<'_, '_> {
                     }
                 }
             }
-            for pass in &mut passes {
-                pass.pop_clip();
-            }
+            passes.pop_clip();
         }
         // Header strips lie outside every pane clip. They share the background
         // pass, so no sixth pass is needed.
-        self.paint_headers_and_separators(&mut passes[0], geometry);
+        self.paint_headers_and_separators(&mut passes.fill, geometry);
         Ok(GridScene {
             clip: geometry.bounds,
-            passes: passes.into_iter().map(SceneBuilder::finish).collect(),
+            passes: passes.finish(),
         })
     }
 
@@ -537,10 +529,8 @@ impl Attempt<'_, '_> {
                 let logical = self
                     .logical_rect(*merge, row, col)
                     .map_err(|e| self.error(range.first, CellReadOperation::Merges, e))?;
-                let mut merged_passes = new_passes();
-                for pass in &mut merged_passes {
-                    pass.push_clip(pane.clip);
-                }
+                let mut merged_passes = ScenePasses::default();
+                merged_passes.push_clip(pane.clip);
                 self.paint(
                     CellPlacement {
                         coordinate: range.first,
@@ -562,12 +552,8 @@ impl Attempt<'_, '_> {
                         .is_empty()
                 };
                 self.paint_merge_borders(pane, range, show_merge_grid, &mut merged_passes);
-                for pass in &mut merged_passes {
-                    pass.pop_clip();
-                }
-                scene
-                    .passes
-                    .extend(merged_passes.into_iter().map(SceneBuilder::finish));
+                merged_passes.pop_clip();
+                scene.passes.extend(merged_passes.finish());
             }
         }
         Ok(())
@@ -578,7 +564,7 @@ impl Attempt<'_, '_> {
         pane: &GridPane,
         range: GridRange,
         show_merge_grid: bool,
-        passes: &mut [SceneBuilder; 5],
+        passes: &mut ScenePasses,
     ) {
         // IronCalc stores the border on each perimeter cell. Reuse the
         // views fetched by the ordinary pass, including partial edges.
@@ -612,10 +598,9 @@ impl Attempt<'_, '_> {
                     ..Default::default()
                 };
                 let rect = cell_rect(row, col);
-                let (grid_side, border_side) = passes.split_at_mut(3);
                 borders::compile_borders(
-                    &mut border_side[0],
-                    &mut grid_side[2],
+                    &mut passes.border,
+                    &mut passes.grid,
                     self.context,
                     &mut self.colors,
                     &border,
@@ -630,7 +615,7 @@ impl Attempt<'_, '_> {
                         (coord.row == range.last.row, Side::Bottom, &border.bottom),
                     ] {
                         if edge && item.is_none() {
-                            passes[2].stroke_line(
+                            passes.grid.stroke_line(
                                 side.line(rect),
                                 &self.context.theme.grid_color,
                                 1.0,
