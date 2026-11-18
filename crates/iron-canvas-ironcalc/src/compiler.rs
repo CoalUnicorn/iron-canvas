@@ -595,17 +595,17 @@ impl<'w, 'm> Attempt<'w, 'm> {
                 },
             );
         }
-        paint_text(
-            TextPaint {
-                view,
-                context,
-                metrics: self.metrics,
-                links: &self.links,
-                placement,
-                spill_clip,
-                cf: &cf,
-                cached,
-            },
+        TextPaint {
+            view,
+            context,
+            metrics: self.metrics,
+            links: &self.links,
+            placement,
+            spill_clip,
+            cf: &cf,
+            cached,
+        }
+        .paint(
             &mut passes.text,
             &mut self.lines,
             &mut self.fonts,
@@ -627,49 +627,51 @@ struct TextPaint<'a, 'w, 'm> {
     cached: Option<&'a text::CachedTextLayout>,
 }
 
-/// Emit text without cell backgrounds. Offscreen sources use this path
-/// because their backgrounds and query rectangles are outside the pane.
-fn paint_text(
-    input: TextPaint<'_, '_, '_>,
-    out: &mut SceneBuilder,
-    lines: &mut Vec<TextLine>,
-    fonts: &mut text::FontCssCache,
-    colors: &mut ResolvedColors,
-) {
-    let TextPaint {
-        view,
-        context,
-        metrics,
-        links,
-        placement,
-        spill_clip,
-        cf,
-        cached,
-    } = input;
-    let rect = placement.bounds;
-    if !cf.hides_value() {
-        let link = links
-            .binary_search_by_key(
-                &(placement.coordinate.row, placement.coordinate.col),
-                |link| (link.row, link.column),
-            )
-            .ok()
-            .map(|index| &links[index]);
-        text::compile_text(
-            out,
+impl TextPaint<'_, '_, '_> {
+    /// Emit text without cell backgrounds. Offscreen sources use this path
+    /// because their backgrounds and query rectangles are outside the pane.
+    fn paint(
+        self,
+        out: &mut SceneBuilder,
+        lines: &mut Vec<TextLine>,
+        fonts: &mut text::FontCssCache,
+        colors: &mut ResolvedColors,
+    ) {
+        let TextPaint {
+            view,
             context,
-            text::CellTextPaint {
-                record: view,
-                bounds: rect,
-                reserved_left: cf.reserved_left(rect),
-                spill_clip,
-                has_link: link.is_some(),
-                cached,
-            },
             metrics,
-            lines,
-            fonts,
-            colors,
-        );
+            links,
+            placement,
+            spill_clip,
+            cf,
+            cached,
+        } = self;
+        let rect = placement.bounds;
+        if !cf.hides_value() {
+            let link = links
+                .binary_search_by_key(
+                    &(placement.coordinate.row, placement.coordinate.col),
+                    |link| (link.row, link.column),
+                )
+                .ok()
+                .map(|index| &links[index]);
+            text::compile_text(
+                out,
+                context,
+                text::CellTextPaint {
+                    record: view,
+                    bounds: rect,
+                    reserved_left: cf.reserved_left(rect),
+                    spill_clip,
+                    has_link: link.is_some(),
+                    cached,
+                },
+                metrics,
+                lines,
+                fonts,
+                colors,
+            );
+        }
     }
 }

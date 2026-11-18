@@ -474,17 +474,17 @@ impl Attempt<'_, '_> {
                             .expect("spill source is read");
                         let cf =
                             cf::CfDecorationPaint::resolve(view.extended, self.context.workbook);
-                        paint_text(
-                            TextPaint {
-                                view,
-                                context: self.context,
-                                metrics: self.metrics,
-                                links: &self.links,
-                                placement: source.placement,
-                                spill_clip: Some(source.clip),
-                                cf: &cf,
-                                cached: Some(spill.source_text(source)),
-                            },
+                        TextPaint {
+                            view,
+                            context: self.context,
+                            metrics: self.metrics,
+                            links: &self.links,
+                            placement: source.placement,
+                            spill_clip: Some(source.clip),
+                            cf: &cf,
+                            cached: Some(spill.source_text(source)),
+                        }
+                        .paint(
                             &mut passes.text,
                             &mut self.lines,
                             &mut self.fonts,
