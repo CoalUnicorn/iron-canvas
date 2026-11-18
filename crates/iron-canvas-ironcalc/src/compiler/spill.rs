@@ -185,15 +185,17 @@ fn eligible(record: CellView<'_>) -> bool {
             })
 }
 
-fn blocker(sources: &CellSources, cell: CellCoord, merges: &[(i32, i32)]) -> bool {
-    let view = sources.view(cell).expect("spill cells are read");
-    // Fills and borders paint before text. They do not occupy an empty
-    // cell. Resolved borders can also come from the row above or below;
-    // those shared edges cannot determine horizontal text spill.
-    merged(cell, merges) || view.occupied || graphics(view)
-}
-
 impl Attempt<'_, '_> {
+    /// Whether a cell blocks horizontal text spill. Fills and borders paint
+    /// before text, so they do not occupy an empty cell. A merged cell and a
+    /// graphic do block the text.
+    fn blocker(&self, cell: CellCoord, merges: &[(i32, i32)]) -> bool {
+        let view = self.sources.view(cell).expect("spill cells are read");
+        // Fill and border prerequisites are resolved elsewhere. Only the
+        // occupancy, merge, and graphic facts can stop text from spilling.
+        merged(cell, merges) || view.occupied || graphics(view)
+    }
+
     /// Find the nearest occupied cell outside one pane edge. Only an eligible
     /// text source can make the intervening styles relevant to this frame.
     fn outside_source(
@@ -211,7 +213,7 @@ impl Attempt<'_, '_> {
         // The planner no longer reads the whole row first. Read the edge cell
         // before `blocker` inspects it.
         self.read(edge_cell)?;
-        if blocker(&self.sources, edge_cell, merges) {
+        if self.blocker(edge_cell, merges) {
             return Ok(Vec::new());
         }
         let mut cells = Vec::new();
@@ -230,13 +232,7 @@ impl Attempt<'_, '_> {
                 break;
             }
             let width = self
-                .dimensions
-                .extent(
-                    self.context.workbook,
-                    self.context.sheet.get(),
-                    Axis::Column,
-                    index,
-                )
+                .extent(Axis::Column, index)
                 .map_err(|e| self.error(coordinate, CellReadOperation::ColumnWidth, e))?;
             let width = width as i32;
             if width <= 0 {
@@ -317,8 +313,7 @@ impl Attempt<'_, '_> {
         while left > 0 && index - left < COLUMN_LIMIT && ink_left < f64::from(columns[left].start) {
             let next = &columns[left - 1];
             if next.index + 1 != columns[left].index
-                || blocker(
-                    &self.sources,
+                || self.blocker(
                     CellCoord {
                         row: row.index,
                         col: next.index,
@@ -336,8 +331,7 @@ impl Attempt<'_, '_> {
         {
             let next = &columns[right + 1];
             if next.index != columns[right].index + 1
-                || blocker(
-                    &self.sources,
+                || self.blocker(
                     CellCoord {
                         row: row.index,
                         col: next.index,

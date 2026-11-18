@@ -5,9 +5,9 @@
 //! The block is the source for resolved styles and display text.
 //! Stored-cell occupancy and kind are read once when the block is fetched.
 
-use super::{CellKind, CellView};
+use super::{CellKind, CellView, WorksheetContext};
 use iron_canvas_core::scene_geometry::{AxisCell, CellCoord, GridGeometry};
-use ironcalc_base::{CellsBlock, UserModel, types::Cell};
+use ironcalc_base::{CellsBlock, types::Cell};
 
 /// Maximum cells in one block request.
 pub(super) const MAX_BLOCK_CELLS: u64 = 65_536;
@@ -153,75 +153,72 @@ pub(super) fn plan(geometry: &GridGeometry) -> Option<Vec<BlockRect>> {
     Some(rects)
 }
 
-/// Fetch and validate one block for each rectangle.
-pub(super) fn fetch(
-    workbook: &UserModel<'_>,
-    sheet: u32,
-    rects: Vec<BlockRect>,
-) -> Result<Blocks, BlockError> {
-    let worksheet = workbook
-        .get_model()
-        .workbook
-        .worksheet(sheet)
-        .map_err(|message| BlockError {
+impl WorksheetContext<'_, '_> {
+    /// Fetch and validate one block for each rectangle.
+    pub(super) fn fetch_blocks(&self, rects: Vec<BlockRect>) -> Result<Blocks, BlockError> {
+        let worksheet = self.worksheet().map_err(|message| BlockError {
             cell: CellCoord { row: 1, col: 1 },
             message,
         })?;
-    let mut blocks = Vec::with_capacity(rects.len());
-    for rect in rects {
-        let cell = CellCoord {
-            row: rect.row,
-            col: rect.column,
-        };
-        let block = workbook
-            .get_cells_block(sheet, rect.row, rect.column, rect.width, rect.height)
-            .map_err(|message| BlockError { cell, message })?;
-        let text_at = validate(rect, &block).map_err(|message| BlockError { cell, message })?;
-        let cells = rect.width as usize * rect.height as usize;
-        let mut occupied = vec![false; cells];
-        let mut kinds = vec![CellKind::Number; cells];
-        for (offset, slot) in text_at.iter().enumerate() {
-            if let Some(index) = slot {
-                let text = &block.texts[*index];
-                occupied[offset] = true;
-                kinds[offset] = CellKind::from_code(text.cell_type).expect("validated cell type");
-            }
-        }
-        // The block omits empty display text. A stored formula or a number
-        // hidden by its format still occupies the cell.
-        for row in rect.row..=rect.row + rect.height - 1 {
-            let last_column = rect.column + rect.width - 1;
-            for (column, value) in
-                worksheet
-                    .sheet_data
-                    .cells_in_row_between(row, rect.column, last_column)
-            {
-                if matches!(value.as_ref(), Cell::EmptyCell { .. }) {
-                    continue;
+        let sheet = self.sheet.get();
+        let mut blocks = Vec::with_capacity(rects.len());
+        for rect in rects {
+            let cell = CellCoord {
+                row: rect.row,
+                col: rect.column,
+            };
+            let block = self
+                .workbook
+                .get_cells_block(sheet, rect.row, rect.column, rect.width, rect.height)
+                .map_err(|message| BlockError { cell, message })?;
+            let text_at = validate(rect, &block).map_err(|message| BlockError { cell, message })?;
+            let cells = rect.width as usize * rect.height as usize;
+            let mut occupied = vec![false; cells];
+            let mut kinds = vec![CellKind::Number; cells];
+            for (offset, slot) in text_at.iter().enumerate() {
+                if let Some(index) = slot {
+                    let text = &block.texts[*index];
+                    occupied[offset] = true;
+                    kinds[offset] =
+                        CellKind::from_code(text.cell_type).expect("validated cell type");
                 }
-                let offset = (row - rect.row) as usize * rect.width as usize
-                    + (column - rect.column) as usize;
-                occupied[offset] = true;
-                kinds[offset] = CellKind::from_engine(&value.get_type());
             }
-        }
-        let mut text_rows = vec![false; rect.height as usize];
-        for (offset, slot) in text_at.iter().enumerate() {
-            if slot.is_some() && kinds[offset] == CellKind::Text {
-                text_rows[offset / rect.width as usize] = true;
+            // The block omits empty display text. A stored formula or a number
+            // hidden by its format still occupies the cell.
+            for row in rect.row..=rect.row + rect.height - 1 {
+                let last_column = rect.column + rect.width - 1;
+                for (column, value) in
+                    worksheet
+                        .sheet_data
+                        .cells_in_row_between(row, rect.column, last_column)
+                {
+                    if matches!(value.as_ref(), Cell::EmptyCell { .. }) {
+                        continue;
+                    }
+                    let offset = (row - rect.row) as usize * rect.width as usize
+                        + (column - rect.column) as usize;
+                    occupied[offset] = true;
+                    kinds[offset] = CellKind::from_engine(&value.get_type());
+                }
             }
+            let mut text_rows = vec![false; rect.height as usize];
+            for (offset, slot) in text_at.iter().enumerate() {
+                if slot.is_some() && kinds[offset] == CellKind::Text {
+                    text_rows[offset / rect.width as usize] = true;
+                }
+            }
+            blocks.push(Block {
+                rect,
+                block,
+                text_at,
+                occupied,
+                kinds,
+                seen: vec![false; cells],
+                text_rows,
+            });
         }
-        blocks.push(Block {
-            rect,
-            block,
-            text_at,
-            occupied,
-            kinds,
-            seen: vec![false; cells],
-            text_rows,
-        });
+        Ok(Blocks { blocks })
     }
-    Ok(Blocks { blocks })
 }
 
 fn runs(cells: &[AxisCell]) -> Vec<(i32, i32)> {

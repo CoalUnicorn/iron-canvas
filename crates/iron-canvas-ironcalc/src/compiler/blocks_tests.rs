@@ -143,7 +143,13 @@ fn sampled_viewport_plan_fetches_from_the_engine() {
     );
     let rects = blocks::plan(&geometry).expect("block plan");
     assert!(!rects.is_empty());
-    let blocks = blocks::fetch(&model, 0, rects).unwrap();
+    let theme = CanvasTheme::light();
+    let context = WorksheetContext {
+        workbook: &model,
+        sheet: SheetIndex::new(0),
+        theme: &theme,
+    };
+    let blocks = context.fetch_blocks(rects).unwrap();
     let pane = &geometry.panes[0];
     let cell = CellCoord {
         row: pane.rows[0].index,
@@ -188,17 +194,15 @@ fn block_reads_match_direct_engine_getters() {
     let theme = CanvasTheme::light();
     let metrics = Metrics::new(1.0);
     let mut attempt = attempt(&model, &theme, &metrics);
-    attempt.sources.blocks = blocks::fetch(
-        &model,
-        0,
-        vec![blocks::BlockRect {
+    attempt.sources.blocks = attempt
+        .context
+        .fetch_blocks(vec![blocks::BlockRect {
             row: 1,
             column: 1,
             width: 3,
             height: 3,
-        }],
-    )
-    .unwrap();
+        }])
+        .unwrap();
     let sheet = model.get_model().workbook.worksheet(0).unwrap();
     for row in 1..=3 {
         for column in 1..=3 {
@@ -238,17 +242,15 @@ fn cells_outside_blocks_use_direct_reads() {
     let theme = CanvasTheme::light();
     let metrics = Metrics::new(1.0);
     let mut attempt = attempt(&model, &theme, &metrics);
-    attempt.sources.blocks = blocks::fetch(
-        &model,
-        0,
-        vec![blocks::BlockRect {
+    attempt.sources.blocks = attempt
+        .context
+        .fetch_blocks(vec![blocks::BlockRect {
             row: 1,
             column: 1,
             width: 1,
             height: 1,
-        }],
-    )
-    .unwrap();
+        }])
+        .unwrap();
     let cell = CellCoord { row: 2, col: 2 };
     assert!(attempt.sources.view(cell).is_none());
     attempt.read(cell).unwrap();

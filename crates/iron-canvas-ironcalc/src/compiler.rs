@@ -43,6 +43,16 @@ pub struct WorksheetContext<'a, 'm> {
     pub theme: &'a CanvasTheme,
 }
 
+impl<'a, 'm> WorksheetContext<'a, 'm> {
+    /// Borrow the worksheet that this context names.
+    pub(crate) fn worksheet(&self) -> Result<&'a Worksheet, String> {
+        self.workbook
+            .get_model()
+            .workbook
+            .worksheet(self.sheet.get())
+    }
+}
+
 /// A cell and its full logical drawing rectangle. Multiple fragments can share
 /// a coordinate; the compiler reads its engine content once per preparation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -346,7 +356,9 @@ struct Attempt<'w, 'm> {
     viewport: WorksheetViewport,
     metrics: &'w dyn TextMetrics,
     measured_header_width: Option<i32>,
-    dimensions: composition::Dimensions,
+    /// Rounded extents already read during this attempt.
+    row_extents: HashMap<i32, i32>,
+    column_extents: HashMap<i32, i32>,
     show_grid: bool,
     sources: CellSources,
     reads: usize,
@@ -379,7 +391,8 @@ impl<'w, 'm> Attempt<'w, 'm> {
             viewport,
             metrics,
             measured_header_width,
-            dimensions: composition::Dimensions::default(),
+            row_extents: HashMap::new(),
+            column_extents: HashMap::new(),
             show_grid,
             sources: CellSources::default(),
             reads: 0,
@@ -406,10 +419,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
     /// Borrow the worksheet independently of the records for this operation.
     fn worksheet(&self, cell: CellCoord) -> Result<&'w Worksheet, WorksheetCompileError> {
         self.context
-            .workbook
-            .get_model()
-            .workbook
-            .worksheet(self.context.sheet.get())
+            .worksheet()
             .map_err(|e| self.error(cell, CellReadOperation::Sheet, e))
     }
     /// Fetch one bounded block for each visible pane rectangle.
@@ -427,7 +437,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             self.sources.records.reserve(cells);
             return Ok(());
         };
-        match blocks::fetch(self.context.workbook, self.context.sheet.get(), rects) {
+        match self.context.fetch_blocks(rects) {
             Ok(blocks) => {
                 self.sources.blocks = blocks;
                 Ok(())
