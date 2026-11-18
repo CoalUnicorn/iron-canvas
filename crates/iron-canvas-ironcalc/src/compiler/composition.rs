@@ -406,6 +406,7 @@ fn paint_cells(
                         },
                         &mut passes[4],
                         &mut attempt.lines,
+                        &mut attempt.fonts,
                     );
                 }
             }

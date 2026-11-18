@@ -319,6 +319,7 @@ struct Attempt<'w, 'm> {
     reads: usize,
     links: Vec<CellLinkView>,
     lines: Vec<iron_canvas_core::text_layout::TextLine>,
+    fonts: text::FontCssCache,
 }
 impl<'w, 'm> Attempt<'w, 'm> {
     fn new(
@@ -350,6 +351,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             reads: 0,
             links: Vec::new(),
             lines: Vec::new(),
+            fonts: text::FontCssCache::default(),
         })
     }
     fn error(
@@ -514,6 +516,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             },
             &mut passes[4],
             &mut self.lines,
+            &mut self.fonts,
         );
         Ok(())
     }
@@ -533,7 +536,12 @@ struct TextPaint<'a, 'w, 'm> {
 
 /// Emit text without cell backgrounds. Offscreen sources use this path
 /// because their backgrounds and query rectangles are outside the pane.
-fn paint_text(input: TextPaint<'_, '_, '_>, out: &mut SceneBuilder, lines: &mut Vec<TextLine>) {
+fn paint_text(
+    input: TextPaint<'_, '_, '_>,
+    out: &mut SceneBuilder,
+    lines: &mut Vec<TextLine>,
+    fonts: &mut text::FontCssCache,
+) {
     let TextPaint {
         view,
         context,
@@ -566,6 +574,7 @@ fn paint_text(input: TextPaint<'_, '_, '_>, out: &mut SceneBuilder, lines: &mut 
             },
             metrics,
             lines,
+            fonts,
         );
     }
 }

@@ -438,6 +438,7 @@ impl Attempt<'_, '_> {
                 view.value,
                 rect,
                 &mut self.lines,
+                &mut self.fonts,
             );
             let source = if layout.overflows {
                 let ink_left = self

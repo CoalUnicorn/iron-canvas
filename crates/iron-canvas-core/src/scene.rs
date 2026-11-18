@@ -6,6 +6,7 @@
 use crate::geometry::path::{Path, PathCmd, PointF};
 use crate::painter::{LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline};
 use crate::{Line, PixelRect};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -190,15 +191,61 @@ impl Primitive {
     }
 }
 
+/// FNV-1a for the short color and font strings in one pass.
+/// The default SipHash costs more than the string copy it replaces.
+struct StringHasher(u64);
+
+impl Default for StringHasher {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::hash::Hasher for StringHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// Shares one `Rc<str>` for each distinct string in a scene pass.
+#[derive(Default)]
+struct Interner {
+    values: HashSet<Rc<str>, std::hash::BuildHasherDefault<StringHasher>>,
+}
+
+impl Interner {
+    fn intern(&mut self, value: &str) -> Rc<str> {
+        if let Some(shared) = self.values.get(value) {
+            return Rc::clone(shared);
+        }
+        let shared: Rc<str> = Rc::from(value);
+        self.values.insert(Rc::clone(&shared));
+        shared
+    }
+}
+
 /// Builds one pass from already resolved primitive arguments.
+///
+/// Colors and fonts repeat across cells. Each distinct string is stored once
+/// per pass, so a uniform sheet does not allocate one `Rc<str>` per primitive.
 #[derive(Default)]
 pub struct SceneBuilder {
     ops: Vec<Primitive>,
+    colors: Interner,
+    fonts: Interner,
 }
 impl SceneBuilder {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             ops: Vec::with_capacity(capacity),
+            ..Self::default()
         }
     }
 
@@ -206,23 +253,23 @@ impl SceneBuilder {
         self.ops.into()
     }
     pub fn rect_fill(&mut self, rect: PixelRect, color: &str) {
-        let color = Rc::from(color);
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::RectFill { rect, color });
     }
     pub fn rect_fill_hgradient(&mut self, rect: PixelRect, from: &str, to: &str) {
-        let from = Rc::from(from);
-        let to = Rc::from(to);
+        let from = self.colors.intern(from);
+        let to = self.colors.intern(to);
         self.ops.push(Primitive::Gradient { rect, from, to });
     }
     pub fn fill_path(&mut self, path: &Path<'_>, color: &str) {
-        let color = Rc::from(color);
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::FillPath {
             path: Box::from(path.cmds()),
             color,
         });
     }
     pub fn stroke_path(&mut self, path: &Path<'_>, color: &str, style: &StrokeStyle<'_>) {
-        let color = Rc::from(color);
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::StrokePath {
             path: Box::from(path.cmds()),
             color,
@@ -236,7 +283,7 @@ impl SceneBuilder {
         });
     }
     pub fn fill_circle(&mut self, cx: f64, cy: f64, radius: f64, color: &str) {
-        let color = Rc::from(color);
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::Circle {
             cx,
             cy,
@@ -245,11 +292,11 @@ impl SceneBuilder {
         });
     }
     pub fn stroke_line(&mut self, line: Line, color: &str, width: f64) {
-        let color = Rc::from(color);
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::Line { line, color, width });
     }
     pub fn stroke_text_hline(&mut self, x1: f64, x2: f64, y: f64, color: &str, width: f64) {
-        let color = Rc::from(color);
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::TextLine {
             x1,
             x2,
@@ -273,8 +320,8 @@ impl SceneBuilder {
         align: TextAlign,
         baseline: TextBaseline,
     ) {
-        let font_css = Rc::from(font_css);
-        let color = Rc::from(color);
+        let font_css = self.fonts.intern(font_css);
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::Text {
             text: text.to_owned(),
             x: position.x,

@@ -5,6 +5,7 @@ use iron_canvas_core::painter::{TextAlign, TextBaseline};
 use iron_canvas_core::scene::SceneBuilder;
 use iron_canvas_core::{PixelRect, geometry::path::PointF, text_layout::*};
 use ironcalc_base::types::{HorizontalAlignment as H, Style, VerticalAlignment as V};
+use std::rc::Rc;
 
 pub(super) struct CellTextPaint<'a> {
     pub(super) record: CellView<'a>,
@@ -21,12 +22,61 @@ pub(super) struct CachedTextLayout {
     pub(super) lines: Vec<TextLine>,
 }
 
+/// Cap for the linear font search. A workbook with more distinct fonts stops
+/// caching, so no cell scans a large list.
+const MAX_CACHED_FONTS: usize = 64;
+
+/// Builds one `font_css` string per distinct cell font in a preparation.
+///
+/// Block styles repeat a small set of fonts. A linear scan is cheaper than
+/// hashing the family name for every painted cell.
+#[derive(Default)]
+pub(super) struct FontCssCache {
+    fonts: Vec<CachedFont>,
+}
+
+struct CachedFont {
+    size: i32,
+    bold: bool,
+    italic: bool,
+    family: String,
+    css: Rc<str>,
+}
+
+impl FontCssCache {
+    pub(super) fn intern(&mut self, style: &Style) -> Rc<str> {
+        let font = &style.font;
+        let family = font.name.trim();
+        let family = if family.is_empty() { "Calibri" } else { family };
+        if let Some(cached) = self.fonts.iter().find(|cached| {
+            cached.size == font.sz
+                && cached.bold == font.b
+                && cached.italic == font.i
+                && cached.family == family
+        }) {
+            return Rc::clone(&cached.css);
+        }
+        let css: Rc<str> = Rc::from(font_css(style));
+        if self.fonts.len() < MAX_CACHED_FONTS {
+            self.fonts.push(CachedFont {
+                size: font.sz,
+                bold: font.b,
+                italic: font.i,
+                family: family.to_owned(),
+                css: Rc::clone(&css),
+            });
+        }
+        css
+    }
+}
+
 pub(super) fn compile_text(
     out: &mut SceneBuilder,
     context: WorksheetContext<'_, '_>,
     input: CellTextPaint<'_>,
     measurements: &dyn TextMetrics,
     lines: &mut Vec<TextLine>,
+    fonts: &mut FontCssCache,
 ) {
     let CellTextPaint {
         record,
@@ -65,7 +115,7 @@ pub(super) fn compile_text(
     let measured;
     let (css, horizontal, size, metrics, overflows, lines) = match cached {
         Some(cached) => (
-            cached.layout.css.as_str(),
+            cached.layout.css.as_ref(),
             cached.layout.horizontal,
             cached.layout.size,
             cached.layout.metrics,
@@ -73,9 +123,9 @@ pub(super) fn compile_text(
             cached.lines.as_slice(),
         ),
         None => {
-            measured = layout(measurements, style, kind, text, rect, lines);
+            measured = layout(measurements, style, kind, text, rect, lines, fonts);
             (
-                measured.css.as_str(),
+                measured.css.as_ref(),
                 measured.horizontal,
                 measured.size,
                 measured.metrics,
@@ -140,7 +190,7 @@ pub(super) fn compile_text(
 }
 
 pub(super) struct Layout {
-    css: String,
+    css: Rc<str>,
     horizontal: TextAlign,
     size: f64,
     metrics: TextLineMetrics,
@@ -155,6 +205,7 @@ pub(super) fn layout(
     text: &str,
     rect: PixelRect,
     lines: &mut Vec<TextLine>,
+    fonts: &mut FontCssCache,
 ) -> Layout {
     let alignment = style.alignment.as_ref();
     let horizontal = match alignment.map(|a| &a.horizontal) {
@@ -176,7 +227,7 @@ pub(super) fn layout(
     };
     let font = &style.font;
     let size = f64::from(font.sz);
-    let css = font_css(style);
+    let css = fonts.intern(style);
     let metrics = TextLineMetrics::resolve(measurements, &css, size, LINE_HEIGHT_FACTOR);
     let overflows = layout_text_into(
         measurements,
