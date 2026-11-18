@@ -16,7 +16,7 @@ use iron_canvas_core::{
     painter::{TextAlign, TextMetrics},
     text_layout::{
         CELL_PADDING, LINE_HEIGHT_FACTOR, TEXT_V_INSET_PX, TextLayoutOptions, TextLine,
-        TextLineMetrics, TextVerticalAlign, layout_text_into, layout_text_lines_into,
+        TextVerticalAlign, layout_text_into, layout_text_lines_into,
     },
 };
 use ironcalc_base::UserModel;
@@ -211,27 +211,22 @@ pub fn fit_height(
             height: UNMEASURED_HEIGHT,
         };
         let css = font_css(style);
+        let options = TextLayoutOptions {
+            bounds,
+            clip: bounds,
+            font_size_px: size,
+            horizontal: TextAlign::Start,
+            vertical: TextVerticalAlign::Top,
+            wrap: style.alignment.as_ref().is_some_and(|a| a.wrap_text),
+            horizontal_padding: CELL_PADDING,
+            vertical_inset: TEXT_V_INSET_PX,
+            line_height_factor: LINE_HEIGHT_FACTOR,
+            approx_char_width: size,
+        };
+        let line_metrics = options.line_metrics(metrics, &css);
         lines.clear();
-        layout_text_into(
-            metrics,
-            &css,
-            &text,
-            TextLayoutOptions {
-                bounds,
-                clip: bounds,
-                font_size_px: size,
-                horizontal: TextAlign::Start,
-                vertical: TextVerticalAlign::Top,
-                wrap: style.alignment.as_ref().is_some_and(|a| a.wrap_text),
-                horizontal_padding: CELL_PADDING,
-                vertical_inset: TEXT_V_INSET_PX,
-                line_height_factor: LINE_HEIGHT_FACTOR,
-                approx_char_width: size,
-            },
-            &mut lines,
-        );
-        let height = TextLineMetrics::resolve(metrics, &css, size, LINE_HEIGHT_FACTOR)
-            .block_height(lines.len(), TEXT_V_INSET_PX);
+        layout_text_into(metrics, line_metrics, &css, &text, options, &mut lines);
+        let height = line_metrics.block_height(lines.len(), TEXT_V_INSET_PX);
         if height > max_height {
             max_height = height;
         }
@@ -243,6 +238,7 @@ pub fn fit_height(
 mod tests {
     use super::*;
     use crate::SheetIndex;
+    use iron_canvas_core::text_layout::TextLineMetrics;
     use ironcalc_base::cf_types::{CfRuleInput, Cfvo, Icon, IconThreshold};
     use ironcalc_base::expressions::types::Area;
     use ironcalc_base::types::Color;

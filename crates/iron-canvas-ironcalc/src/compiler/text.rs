@@ -26,7 +26,8 @@ pub(super) struct CachedTextLayout {
 /// caching, so no cell scans a large list.
 const MAX_CACHED_FONTS: usize = 64;
 
-/// Builds one `font_css` string per distinct cell font in a preparation.
+/// Builds one `font_css` string and line box per distinct cell font in a
+/// preparation.
 ///
 /// Block styles repeat a small set of fonts. A linear scan is cheaper than
 /// hashing the family name for every painted cell.
@@ -41,10 +42,15 @@ struct CachedFont {
     italic: bool,
     family: String,
     css: Rc<str>,
+    metrics: TextLineMetrics,
 }
 
 impl FontCssCache {
-    pub(super) fn intern(&mut self, style: &Style) -> Rc<str> {
+    pub(super) fn intern(
+        &mut self,
+        style: &Style,
+        measurements: &dyn TextMetrics,
+    ) -> (Rc<str>, TextLineMetrics) {
         let font = &style.font;
         let family = font.name.trim();
         let family = if family.is_empty() { "Calibri" } else { family };
@@ -54,9 +60,11 @@ impl FontCssCache {
                 && cached.italic == font.i
                 && cached.family == family
         }) {
-            return Rc::clone(&cached.css);
+            return (Rc::clone(&cached.css), cached.metrics);
         }
         let css: Rc<str> = Rc::from(font_css(style));
+        let metrics =
+            TextLineMetrics::resolve(measurements, &css, f64::from(font.sz), LINE_HEIGHT_FACTOR);
         if self.fonts.len() < MAX_CACHED_FONTS {
             self.fonts.push(CachedFont {
                 size: font.sz,
@@ -64,9 +72,10 @@ impl FontCssCache {
                 italic: font.i,
                 family: family.to_owned(),
                 css: Rc::clone(&css),
+                metrics,
             });
         }
-        css
+        (css, metrics)
     }
 }
 
@@ -227,10 +236,10 @@ pub(super) fn layout(
     };
     let font = &style.font;
     let size = f64::from(font.sz);
-    let css = fonts.intern(style);
-    let metrics = TextLineMetrics::resolve(measurements, &css, size, LINE_HEIGHT_FACTOR);
+    let (css, metrics) = fonts.intern(style, measurements);
     let overflows = layout_text_into(
         measurements,
+        metrics,
         &css,
         text,
         TextLayoutOptions {

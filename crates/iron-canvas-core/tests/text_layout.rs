@@ -57,22 +57,25 @@ fn public_layout_api_wraps_and_positions_resolved_text() {
         height: 50,
     };
     let mut lines = Vec::new();
+    let options = TextLayoutOptions {
+        bounds,
+        clip: bounds,
+        font_size_px: 12.0,
+        horizontal: TextAlign::Start,
+        vertical: TextVerticalAlign::Top,
+        wrap: true,
+        horizontal_padding: 4.0,
+        vertical_inset: 4.0,
+        line_height_factor: 1.2,
+        approx_char_width: 12.0,
+    };
+    let line_metrics = options.line_metrics(&FixedMetrics, "12px sans-serif");
     let needs_clip = layout_text_into(
         &FixedMetrics,
+        line_metrics,
         "12px sans-serif",
         "one two",
-        TextLayoutOptions {
-            bounds,
-            clip: bounds,
-            font_size_px: 12.0,
-            horizontal: TextAlign::Start,
-            vertical: TextVerticalAlign::Top,
-            wrap: true,
-            horizontal_padding: 4.0,
-            vertical_inset: 4.0,
-            line_height_factor: 1.2,
-            approx_char_width: 12.0,
-        },
+        options,
         &mut lines,
     );
 

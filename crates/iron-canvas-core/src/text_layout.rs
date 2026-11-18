@@ -96,6 +96,21 @@ pub struct TextLayoutOptions {
     pub approx_char_width: f64,
 }
 
+impl TextLayoutOptions {
+    /// Resolve the line box for `font_css` once.
+    ///
+    /// Reuse the result for [`layout_text_into`] and for a later
+    /// [`TextLineMetrics::block_height`] call. Do not resolve it again.
+    pub fn line_metrics(&self, metrics: &dyn TextMetrics, font_css: &str) -> TextLineMetrics {
+        TextLineMetrics::resolve(
+            metrics,
+            font_css,
+            self.font_size_px,
+            self.line_height_factor,
+        )
+    }
+}
+
 /// Lay out text into reusable storage and report whether clipping is required.
 ///
 /// Newline-separated paragraphs are always retained. When wrapping is enabled,
@@ -103,9 +118,13 @@ pub struct TextLayoutOptions {
 /// clusters. Spaces remain in the output. Protected punctuation and nonbreaking
 /// glue can form a group wider than the available width; the caller clips it.
 ///
+/// Resolve `line_metrics` with [`TextLayoutOptions::line_metrics`] before this
+/// call. The caller can reuse the same value for height calculations.
+///
 /// Existing line strings in `out` reuse their storage on later calls.
 pub fn layout_text_into(
     metrics: &dyn TextMetrics,
+    line_metrics: TextLineMetrics,
     font_css: &str,
     text: &str,
     options: TextLayoutOptions,
@@ -121,14 +140,8 @@ pub fn layout_text_into(
         options.approx_char_width,
         out,
     );
-    let metrics = TextLineMetrics::resolve(
-        metrics,
-        font_css,
-        options.font_size_px,
-        options.line_height_factor,
-    );
-    position_lines(out, options, metrics);
-    lines_escape_clip(out, usable_w, options.clip, metrics.height)
+    position_lines(out, options, line_metrics);
+    lines_escape_clip(out, usable_w, options.clip, line_metrics.height)
 }
 
 fn position_lines(lines: &mut [TextLine], options: TextLayoutOptions, metrics: TextLineMetrics) {
@@ -392,10 +405,21 @@ mod tests {
         }
     }
 
+    fn run_layout(
+        metrics: &dyn TextMetrics,
+        font_css: &str,
+        text: &str,
+        options: TextLayoutOptions,
+        lines: &mut Vec<TextLine>,
+    ) -> bool {
+        let line_metrics = options.line_metrics(metrics, font_css);
+        layout_text_into(metrics, line_metrics, font_css, text, options, lines)
+    }
+
     #[test]
     fn wraps_words_and_preserves_explicit_newlines() {
         let mut lines = Vec::new();
-        let clipped = layout_text_into(
+        let clipped = run_layout(
             &FixedMetrics,
             "12px sans-serif",
             "one two\nthree",
@@ -454,7 +478,7 @@ mod tests {
     #[test]
     fn wraps_a_long_word_between_graphemes() {
         let mut lines = Vec::new();
-        let clipped = layout_text_into(
+        let clipped = run_layout(
             &FixedMetrics,
             "12px sans-serif",
             "unbroken",
@@ -610,7 +634,7 @@ mod tests {
             (TextVerticalAlign::Bottom, 26.0),
         ] {
             let mut lines = Vec::new();
-            assert!(!layout_text_into(
+            assert!(!run_layout(
                 &metrics,
                 "12px test",
                 "a\nb",
@@ -669,7 +693,7 @@ mod tests {
         };
         let mut lines = Vec::new();
         let options = options(TextVerticalAlign::Top);
-        layout_text_into(&metrics, "font", "one two", options, &mut lines);
+        run_layout(&metrics, "font", "one two", options, &mut lines);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].width, 28.0);
         assert_eq!(lines[0].center_y, 12.0);
@@ -677,7 +701,7 @@ mod tests {
         // The font name stays the same after the host supplies new measurements.
         metrics.width.set(10.0);
         metrics.ascent.set(20.0);
-        layout_text_into(&metrics, "font", "one two", options, &mut lines);
+        run_layout(&metrics, "font", "one two", options, &mut lines);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].text, "one ");
         assert_eq!(lines[0].width, 40.0);
@@ -695,7 +719,7 @@ mod tests {
         layout.clip = layout.bounds;
         layout.horizontal = TextAlign::Center;
         let mut lines = Vec::new();
-        layout_text_into(&FixedMetrics, "12px sans-serif", "one", layout, &mut lines);
+        run_layout(&FixedMetrics, "12px sans-serif", "one", layout, &mut lines);
 
         assert_eq!(lines[0].center_x, 50.5);
         assert_eq!(lines[0].center_y, 30.5);
@@ -707,7 +731,7 @@ mod tests {
         layout.bounds.width = 100;
         layout.clip.top_left.x = 30;
         layout.clip.width = 20;
-        let clipped = layout_text_into(
+        let clipped = run_layout(
             &FixedMetrics,
             "12px sans-serif",
             "one",
@@ -722,7 +746,7 @@ mod tests {
     fn reuses_line_string_allocations_when_line_count_shrinks() {
         let mut lines = Vec::new();
         let options = options(TextVerticalAlign::Top);
-        layout_text_into(
+        run_layout(
             &FixedMetrics,
             "12px sans-serif",
             "one two three",
@@ -730,7 +754,7 @@ mod tests {
             &mut lines,
         );
         let capacity = lines[0].text.capacity();
-        layout_text_into(&FixedMetrics, "12px sans-serif", "x", options, &mut lines);
+        run_layout(&FixedMetrics, "12px sans-serif", "x", options, &mut lines);
 
         assert_eq!(lines.len(), 1);
         assert!(lines[0].text.capacity() >= capacity);
@@ -741,7 +765,7 @@ mod tests {
         let mut layout = options(TextVerticalAlign::Bottom);
         layout.bounds.height = 20;
         layout.clip.height = 10;
-        let clipped = layout_text_into(
+        let clipped = run_layout(
             &FixedMetrics,
             "12px sans-serif",
             "one\ntwo",
