@@ -12,6 +12,13 @@ pub(super) struct CellTextPaint<'a> {
     pub(super) reserved_left: i32,
     pub(super) spill_clip: Option<PixelRect>,
     pub(super) has_link: bool,
+    pub(super) cached: Option<&'a CachedTextLayout>,
+}
+
+/// Layout measured by the spill planner and reused by the text pass.
+pub(super) struct CachedTextLayout {
+    pub(super) layout: Layout,
+    pub(super) lines: Vec<TextLine>,
 }
 
 pub(super) fn compile_text(
@@ -27,6 +34,7 @@ pub(super) fn compile_text(
         reserved_left,
         spill_clip,
         has_link,
+        cached,
     } = input;
     let style = &record.extended.style;
     let kind = record.kind;
@@ -51,13 +59,31 @@ pub(super) fn compile_text(
     if f64::from(rect.width) <= 2.0 * CELL_PADDING && spill_clip.is_none() {
         return;
     }
-    let Layout {
-        css,
-        horizontal,
-        size,
-        metrics,
-        overflows,
-    } = layout(measurements, style, kind, text, rect, lines);
+    // The planner measured the full cell rectangle. A reserved indicator
+    // narrows the layout, so it must lay out again.
+    let cached = cached.filter(|_| reserved == 0);
+    let measured;
+    let (css, horizontal, size, metrics, overflows, lines) = match cached {
+        Some(cached) => (
+            cached.layout.css.as_str(),
+            cached.layout.horizontal,
+            cached.layout.size,
+            cached.layout.metrics,
+            cached.layout.overflows,
+            cached.lines.as_slice(),
+        ),
+        None => {
+            measured = layout(measurements, style, kind, text, rect, lines);
+            (
+                measured.css.as_str(),
+                measured.horizontal,
+                measured.size,
+                measured.metrics,
+                measured.overflows,
+                lines.as_slice(),
+            )
+        }
+    };
     let font = &style.font;
     let resolved = workbook.resolve_color(&font.color);
     // IronCalc keeps the hyperlink theme slot private. It is OOXML slot 10.
@@ -87,7 +113,7 @@ pub(super) fn compile_text(
         out.fill_text(
             &line.text,
             PointF::new(x, line.center_y + metrics.baseline_offset),
-            &css,
+            css,
             color,
             horizontal,
             metrics.baseline,

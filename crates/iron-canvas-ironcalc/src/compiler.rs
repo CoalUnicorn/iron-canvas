@@ -454,6 +454,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
         merged: bool,
         spill_clip: Option<PixelRect>,
         hide_left_grid: bool,
+        cached: Option<&text::CachedTextLayout>,
     ) -> Result<(), WorksheetCompileError> {
         if !placement.bounds.is_valid() {
             return Err(self.error(
@@ -509,6 +510,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
                 placement,
                 spill_clip,
                 cf: &cf,
+                cached,
             },
             &mut passes[4],
             &mut self.lines,
@@ -526,6 +528,7 @@ struct TextPaint<'a, 'w, 'm> {
     placement: CellPlacement,
     spill_clip: Option<PixelRect>,
     cf: &'a cf::CfDecorationPaint,
+    cached: Option<&'a text::CachedTextLayout>,
 }
 
 /// Emit text without cell backgrounds. Offscreen sources use this path
@@ -539,6 +542,7 @@ fn paint_text(input: TextPaint<'_, '_, '_>, out: &mut SceneBuilder, lines: &mut 
         placement,
         spill_clip,
         cf,
+        cached,
     } = input;
     let rect = placement.bounds;
     if !cf.hides_value() {
@@ -558,6 +562,7 @@ fn paint_text(input: TextPaint<'_, '_, '_>, out: &mut SceneBuilder, lines: &mut 
                 reserved_left: cf.reserved_left(rect),
                 spill_clip,
                 has_link: link.is_some(),
+                cached,
             },
             metrics,
             lines,

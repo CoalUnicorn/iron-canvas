@@ -45,6 +45,9 @@ struct Block {
     kinds: Vec<CellKind>,
     /// Whether `read` already counted each cell.
     seen: Vec<bool>,
+    /// Whether each block row has a text-kind cell. Spill planning uses this
+    /// flag to reject rows that cannot hold an eligible source.
+    text_rows: Vec<bool>,
 }
 
 /// Accepted blocks for one preparation attempt.
@@ -70,6 +73,24 @@ impl Blocks {
             return Some((index, offset));
         }
         None
+    }
+
+    /// Return whether any accepted block row holds a text-kind cell.
+    /// `None` means no block covers the row, so the caller must read the
+    /// visible cells. Hidden column gaps can split one row across blocks; the
+    /// flags are combined.
+    pub(super) fn row_has_text(&self, row: i32) -> Option<bool> {
+        let mut covered = false;
+        let mut has_text = false;
+        for block in &self.blocks {
+            let offset = row - block.rect.row;
+            if offset < 0 || offset >= block.rect.height {
+                continue;
+            }
+            covered = true;
+            has_text |= block.text_rows[offset as usize];
+        }
+        covered.then_some(has_text)
     }
 
     /// Mark one cell as read. Return true on the first read.
@@ -184,6 +205,12 @@ pub(super) fn fetch(
                 kinds[offset] = CellKind::from_engine(&value.get_type());
             }
         }
+        let mut text_rows = vec![false; rect.height as usize];
+        for (offset, slot) in text_at.iter().enumerate() {
+            if slot.is_some() && kinds[offset] == CellKind::Text {
+                text_rows[offset / rect.width as usize] = true;
+            }
+        }
         blocks.push(Block {
             rect,
             block,
@@ -191,6 +218,7 @@ pub(super) fn fetch(
             occupied,
             kinds,
             seen: vec![false; cells],
+            text_rows,
         });
     }
     Ok(Blocks { blocks })

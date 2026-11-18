@@ -3,6 +3,7 @@
 use super::*;
 use iron_canvas_core::{Axis, scene_geometry::AxisCell};
 use ironcalc_base::types::{Cell, HorizontalAlignment, Worksheet};
+use std::collections::HashMap;
 
 /// Stored cell kind and occupancy from an already resolved worksheet.
 pub(super) fn occupied_kind_in(sheet: &Worksheet, cell: CellCoord) -> Option<CellType> {
@@ -23,33 +24,138 @@ pub(super) struct SpillSource {
     pub clip: PixelRect,
     ink_left: f64,
     ink_right: f64,
+    /// Index of the measured text in [`SpillPlan::texts`].
+    text: usize,
+}
+
+/// One text layout measured while planning, kept for the paint pass.
+pub(super) struct PlannedText {
+    coordinate: CellCoord,
+    cached: text::CachedTextLayout,
 }
 
 #[derive(Default)]
 pub(super) struct SpillPlan {
     pub sources: Vec<SpillSource>,
+    texts: Vec<PlannedText>,
 }
 
 impl SpillPlan {
-    pub fn clip(&self, cell: CellCoord) -> Option<PixelRect> {
-        self.sources
-            .iter()
-            .find(|source| source.placement.coordinate == cell)
-            .map(|source| source.clip)
+    /// Measured text for one source.
+    pub(super) fn source_text(&self, source: &SpillSource) -> &text::CachedTextLayout {
+        &self.texts[source.text].cached
     }
 
-    pub fn hides_grid(&self, x: i32) -> bool {
-        self.sources
-            .iter()
-            .any(|source| source.ink_left < f64::from(x) && f64::from(x) < source.ink_right)
+    /// Visit sources and text in the ascending column order of one row.
+    pub fn cursor(&self) -> SpillCursor<'_> {
+        SpillCursor {
+            sources: &self.sources,
+            texts: &self.texts,
+            source: 0,
+            ink: 0,
+            text: 0,
+        }
     }
 }
 
-fn merged(cell: CellCoord, merges: &[MergedCell]) -> bool {
-    merges.iter().any(|merge| {
-        (merge.row..=merge.last_row()).contains(&cell.row)
-            && (merge.column..=merge.last_column()).contains(&cell.col)
-    })
+/// Ordered lookup for one painted row.
+///
+/// Sources use one source per column and paint visits columns in order.
+/// Conflicting spills are removed before paint, so the remaining ink intervals
+/// are disjoint and ordered. Both cursors advance and never restart.
+pub(super) struct SpillCursor<'a> {
+    sources: &'a [SpillSource],
+    texts: &'a [PlannedText],
+    source: usize,
+    ink: usize,
+    text: usize,
+}
+
+impl<'a> SpillCursor<'a> {
+    pub fn clip(&mut self, column: i32) -> Option<PixelRect> {
+        while self
+            .sources
+            .get(self.source)
+            .is_some_and(|source| source.placement.coordinate.col < column)
+        {
+            self.source += 1;
+        }
+        self.sources
+            .get(self.source)
+            .filter(|source| source.placement.coordinate.col == column)
+            .map(|source| source.clip)
+    }
+
+    pub fn hides_grid(&mut self, x: i32) -> bool {
+        let x = f64::from(x);
+        while self
+            .sources
+            .get(self.ink)
+            .is_some_and(|source| source.ink_right <= x)
+        {
+            self.ink += 1;
+        }
+        self.sources
+            .get(self.ink)
+            .is_some_and(|source| source.ink_left < x && x < source.ink_right)
+    }
+
+    pub fn text(&mut self, column: i32) -> Option<&'a text::CachedTextLayout> {
+        while self
+            .texts
+            .get(self.text)
+            .is_some_and(|text| text.coordinate.col < column)
+        {
+            self.text += 1;
+        }
+        self.texts
+            .get(self.text)
+            .filter(|text| text.coordinate.col == column)
+            .map(|text| &text.cached)
+    }
+}
+
+/// Merge column intervals for each visible row.
+///
+/// Spill checks run once per cell against this row slice instead of scanning
+/// the whole viewport merge list.
+#[derive(Default)]
+pub(super) struct MergeRows {
+    rows: HashMap<i32, Vec<(i32, i32)>>,
+}
+
+impl MergeRows {
+    pub(super) fn new(merges: &[MergedCell], bounds: Option<GridRange>) -> Self {
+        let Some(bounds) = bounds else {
+            return Self::default();
+        };
+        let mut rows: HashMap<i32, Vec<(i32, i32)>> = HashMap::new();
+        for merge in merges {
+            let first = merge.row.max(bounds.first.row);
+            let last = merge.last_row().min(bounds.last.row);
+            if first > last {
+                continue;
+            }
+            let interval = (merge.column, merge.last_column());
+            for row in first..=last {
+                rows.entry(row).or_default().push(interval);
+            }
+        }
+        for spans in rows.values_mut() {
+            spans.sort_unstable();
+        }
+        Self { rows }
+    }
+
+    pub(super) fn row(&self, row: i32) -> &[(i32, i32)] {
+        self.rows.get(&row).map_or(&[], Vec::as_slice)
+    }
+}
+
+fn merged(cell: CellCoord, merges: &[(i32, i32)]) -> bool {
+    merges
+        .iter()
+        .any(|&(first, last)| (first..=last).contains(&cell.col))
 }
 
 fn graphics(record: CellView<'_>) -> bool {
@@ -79,7 +185,7 @@ fn eligible(record: CellView<'_>) -> bool {
             })
 }
 
-fn blocker(sources: &CellSources, cell: CellCoord, merges: &[MergedCell]) -> bool {
+fn blocker(sources: &CellSources, cell: CellCoord, merges: &[(i32, i32)]) -> bool {
     let view = sources.view(cell).expect("spill cells are read");
     // Fills and borders paint before text. They do not occupy an empty
     // cell. Resolved borders can also come from the row above or below;
@@ -96,24 +202,21 @@ impl Attempt<'_, '_> {
         edge: &AxisCell,
         direction: i32,
         limits: (i32, i32),
-        merges: &[MergedCell],
+        merges: &[(i32, i32)],
     ) -> Result<Vec<AxisCell>, WorksheetCompileError> {
-        if blocker(
-            &self.sources,
-            CellCoord {
-                row: row.index,
-                col: edge.index,
-            },
-            merges,
-        ) {
+        let edge_cell = CellCoord {
+            row: row.index,
+            col: edge.index,
+        };
+        // The planner no longer reads the whole row first. Read the edge cell
+        // before `blocker` inspects it.
+        self.read(edge_cell)?;
+        if blocker(&self.sources, edge_cell, merges) {
             return Ok(Vec::new());
         }
         let mut cells = Vec::new();
         let mut previous = *edge;
-        let sheet = self.worksheet(CellCoord {
-            row: row.index,
-            col: edge.index,
-        })?;
+        let sheet = self.worksheet(edge_cell)?;
         for _ in 0..COLUMN_LIMIT {
             let index = previous.index + direction;
             if !(limits.0..=limits.1).contains(&index) {
@@ -171,44 +274,128 @@ impl Attempt<'_, '_> {
         Ok(Vec::new())
     }
 
-    /// Resolve each row before paint. Hidden-index gaps are hard boundaries.
-    /// Full cell records are shared with ordinary paint and merge composition.
-    pub(super) fn plan_spill(
+    /// Return whether the row can hold a spill source. Blocks answer this
+    /// without reading cells. The fallback reads the visible cells once.
+    fn row_has_text(
         &mut self,
-        row: &AxisCell,
+        row: i32,
         visible: &[AxisCell],
-        pane_clip: PixelRect,
-        limits: (i32, i32),
-        merges: &[MergedCell],
-    ) -> Result<SpillPlan, WorksheetCompileError> {
-        let (Some(first), Some(last)) = (visible.first(), visible.last()) else {
-            return Ok(SpillPlan::default());
-        };
-        // Read visible cells before checking the pane edges. Paint uses these
-        // same records after the spill boundaries are known.
+    ) -> Result<bool, WorksheetCompileError> {
+        if let Some(has_text) = self.sources.blocks.row_has_text(row) {
+            return Ok(has_text);
+        }
         let mut has_text = false;
         for column in visible {
             let coordinate = CellCoord {
-                row: row.index,
+                row,
                 col: column.index,
             };
             self.read(coordinate)?;
             has_text |= !self
                 .sources
                 .view(coordinate)
-                .expect("spill cell is read")
+                .expect("visible cell is read")
                 .value
                 .is_empty();
         }
+        Ok(has_text)
+    }
+
+    /// Expand one overflowing text over its unoccupied neighbors and clip the
+    /// result to the pane. Return the clip bounds and the visible ink span.
+    fn source_clip(
+        &self,
+        index: usize,
+        (ink_left, ink_right): (f64, f64),
+        columns: &[AxisCell],
+        row: &AxisCell,
+        pane_clip: PixelRect,
+        merges: &[(i32, i32)],
+    ) -> Option<(i32, i32, f64, f64)> {
+        let mut left = index;
+        let mut right = index;
+        while left > 0 && index - left < COLUMN_LIMIT && ink_left < f64::from(columns[left].start) {
+            let next = &columns[left - 1];
+            if next.index + 1 != columns[left].index
+                || blocker(
+                    &self.sources,
+                    CellCoord {
+                        row: row.index,
+                        col: next.index,
+                    },
+                    merges,
+                )
+            {
+                break;
+            }
+            left -= 1;
+        }
+        while right + 1 < columns.len()
+            && right - index < COLUMN_LIMIT
+            && ink_right > f64::from(columns[right].start + columns[right].extent)
+        {
+            let next = &columns[right + 1];
+            if next.index != columns[right].index + 1
+                || blocker(
+                    &self.sources,
+                    CellCoord {
+                        row: row.index,
+                        col: next.index,
+                    },
+                    merges,
+                )
+            {
+                break;
+            }
+            right += 1;
+        }
+        if left == index && right == index {
+            return None;
+        }
+        let x1 = columns[left].start.max(pane_clip.left());
+        let x2 = (columns[right].start + columns[right].extent).min(pane_clip.right());
+        if x1 >= x2 || ink_right <= f64::from(x1) || ink_left >= f64::from(x2) {
+            return None;
+        }
+        Some((
+            x1,
+            x2,
+            ink_left.max(f64::from(x1)),
+            ink_right.min(f64::from(x2)),
+        ))
+    }
+
+    /// Resolve each row before paint. Hidden-index gaps are hard boundaries.
+    /// The measured text is kept for the paint pass, so one row pays one
+    /// layout per eligible cell.
+    pub(super) fn plan_spill(
+        &mut self,
+        row: &AxisCell,
+        visible: &[AxisCell],
+        pane_clip: PixelRect,
+        limits: (i32, i32),
+        merges: &[(i32, i32)],
+    ) -> Result<SpillPlan, WorksheetCompileError> {
+        let (Some(first), Some(last)) = (visible.first(), visible.last()) else {
+            return Ok(SpillPlan::default());
+        };
         let left = self.outside_source(row, first, -1, limits, merges)?;
         let right = self.outside_source(row, last, 1, limits, merges)?;
-        if left.is_empty() && right.is_empty() && !has_text {
+        // Both blocked edges admit no offscreen source. A block row without a
+        // text-kind cell cannot supply one either, so skip the row layouts.
+        let has_text = if left.is_empty() && right.is_empty() {
+            self.row_has_text(row.index, visible)?
+        } else {
+            true
+        };
+        if !has_text {
             return Ok(SpillPlan::default());
         }
         let mut columns = left;
         columns.extend_from_slice(visible);
         columns.extend(right);
-        // Offscreen sources and intervening cells use the same read path.
+        // Neighbor blockers read cells before and after the current column,
+        // so read the whole span before any layout.
         for column in &columns {
             self.read(CellCoord {
                 row: row.index,
@@ -217,6 +404,7 @@ impl Attempt<'_, '_> {
         }
 
         let mut plan = SpillPlan::default();
+        let mut visible_at = 0;
         for (index, column) in columns.iter().enumerate() {
             let coordinate = CellCoord {
                 row: row.index,
@@ -226,6 +414,15 @@ impl Attempt<'_, '_> {
             if !eligible(view) || merged(coordinate, merges) || row.extent < 10 {
                 continue;
             }
+            while visible
+                .get(visible_at)
+                .is_some_and(|cell| cell.index < column.index)
+            {
+                visible_at += 1;
+            }
+            let is_visible = visible
+                .get(visible_at)
+                .is_some_and(|cell| cell.index == column.index);
             let rect = PixelRect {
                 top_left: iron_canvas_core::Point {
                     x: column.start,
@@ -242,86 +439,65 @@ impl Attempt<'_, '_> {
                 rect,
                 &mut self.lines,
             );
-            if !layout.overflows {
-                continue;
-            }
-            let ink_left = self
-                .lines
-                .iter()
-                .map(|line| line.center_x - line.width / 2.0)
-                .fold(f64::INFINITY, f64::min);
-            let ink_right = self
-                .lines
-                .iter()
-                .map(|line| line.center_x + line.width / 2.0)
-                .fold(f64::NEG_INFINITY, f64::max);
-            if !ink_left.is_finite() || !ink_right.is_finite() {
-                continue;
-            }
-            let mut left = index;
-            let mut right = index;
-            while left > 0
-                && index - left < COLUMN_LIMIT
-                && ink_left < f64::from(columns[left].start)
-            {
-                let next = &columns[left - 1];
-                if next.index + 1 != columns[left].index
-                    || blocker(
-                        &self.sources,
-                        CellCoord {
-                            row: row.index,
-                            col: next.index,
-                        },
+            let source = if layout.overflows {
+                let ink_left = self
+                    .lines
+                    .iter()
+                    .map(|line| line.center_x - line.width / 2.0)
+                    .fold(f64::INFINITY, f64::min);
+                let ink_right = self
+                    .lines
+                    .iter()
+                    .map(|line| line.center_x + line.width / 2.0)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if !ink_left.is_finite() || !ink_right.is_finite() {
+                    None
+                } else {
+                    self.source_clip(
+                        index,
+                        (ink_left, ink_right),
+                        &columns,
+                        row,
+                        pane_clip,
                         merges,
                     )
-                {
-                    break;
                 }
-                left -= 1;
-            }
-            while right + 1 < columns.len()
-                && right - index < COLUMN_LIMIT
-                && ink_right > f64::from(columns[right].start + columns[right].extent)
-            {
-                let next = &columns[right + 1];
-                if next.index != columns[right].index + 1
-                    || blocker(
-                        &self.sources,
-                        CellCoord {
-                            row: row.index,
-                            col: next.index,
-                        },
-                        merges,
-                    )
-                {
-                    break;
-                }
-                right += 1;
-            }
-            if left == index && right == index {
-                continue;
-            }
-            let x1 = columns[left].start.max(pane_clip.left());
-            let x2 = (columns[right].start + columns[right].extent).min(pane_clip.right());
-            if x1 >= x2 || ink_right <= f64::from(x1) || ink_left >= f64::from(x2) {
-                continue;
-            }
-            plan.sources.push(SpillSource {
-                placement: CellPlacement {
+            } else {
+                None
+            };
+
+            // Keep the layout for paint. Offscreen cells that reach the pane
+            // are sources; other offscreen cells are never painted.
+            let needs_text = is_visible || source.is_some();
+            let text_index = plan.texts.len();
+            if needs_text {
+                plan.texts.push(PlannedText {
                     coordinate,
-                    bounds: rect,
-                },
-                clip: PixelRect {
-                    top_left: iron_canvas_core::Point {
-                        x: x1,
-                        y: rect.top(),
+                    cached: text::CachedTextLayout {
+                        layout,
+                        lines: std::mem::take(&mut self.lines),
                     },
-                    width: x2 - x1,
-                    height: rect.height,
-                },
-                ink_left: ink_left.max(f64::from(x1)),
-                ink_right: ink_right.min(f64::from(x2)),
-            });
+                });
+            }
+            if let Some((x1, x2, ink_left, ink_right)) = source {
+                plan.sources.push(SpillSource {
+                    placement: CellPlacement {
+                        coordinate,
+                        bounds: rect,
+                    },
+                    clip: PixelRect {
+                        top_left: iron_canvas_core::Point {
+                            x: x1,
+                            y: rect.top(),
+                        },
+                        width: x2 - x1,
+                        height: rect.height,
+                    },
+                    ink_left,
+                    ink_right,
+                    text: text_index,
+                });
+            }
         }
         // Occupied cells separate sources, so only adjacent spill intervals can
         // meet. Disable both competing spills before emitting any paint.

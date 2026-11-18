@@ -412,6 +412,28 @@ fn competing_spills_stay_in_their_source_cells() {
 }
 
 #[test]
+fn textless_rows_skip_spill_only_when_both_edges_block() {
+    let mut model = model();
+    // Column 3 is the left pane edge; 150 px show columns C, D, E.
+    model.set_user_input(0, 1, 3, "42").unwrap();
+    model.set_user_input(0, 1, 1, TEXT).unwrap();
+    let frame = prepare_at(&model, 1, 3, 150, 120);
+    assert!(text_paint(&frame, TEXT).is_empty());
+
+    // A reachable source beyond the open right edge still spills.
+    model.set_user_input(0, 1, 7, TEXT).unwrap();
+    style(&mut model, 1, 7, "alignment.horizontal", "right");
+    let frame = prepare_at(&model, 1, 3, 150, 120);
+    let paint = text_paint(&frame, TEXT);
+    assert_eq!(paint.len(), 1);
+
+    // Block the right edge too. The offscreen source cannot reach the pane.
+    model.set_user_input(0, 1, 5, "42").unwrap();
+    let frame = prepare_at(&model, 1, 3, 150, 120);
+    assert!(text_paint(&frame, TEXT).is_empty());
+}
+
+#[test]
 fn sources_outside_both_viewport_edges_reach_visible_empty_cells() {
     for (col, alignment, anchor) in [(1, "left", 2), (6, "right", 2)] {
         let mut model = model();

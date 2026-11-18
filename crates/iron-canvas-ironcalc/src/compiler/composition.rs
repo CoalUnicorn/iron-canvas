@@ -337,6 +337,7 @@ fn paint_cells(
         .map(|p| p.rows.len() * p.columns.len())
         .sum();
     let clips = geometry.panes.len() * 2;
+    let merge_rows = spill::MergeRows::new(merges, geometry.cell_bounds());
     let mut passes = std::array::from_fn(|index| {
         SceneBuilder::with_capacity(match index {
             2 => cell_count * 2 + clips,
@@ -359,7 +360,14 @@ fn paint_cells(
             } else {
                 (frozen.cols + 1, LAST_COLUMN)
             };
-            let spill = attempt.plan_spill(row, &pane.columns, pane.clip, limits, merges)?;
+            let spill = attempt.plan_spill(
+                row,
+                &pane.columns,
+                pane.clip,
+                limits,
+                merge_rows.row(row.index),
+            )?;
+            let mut cursor = spill.cursor();
             for col in pane.columns.iter() {
                 let cell = CellPlacement {
                     coordinate: CellCoord {
@@ -368,13 +376,10 @@ fn paint_cells(
                     },
                     bounds: cell_rect(row, col),
                 };
-                attempt.paint(
-                    cell,
-                    &mut passes,
-                    false,
-                    spill.clip(cell.coordinate),
-                    spill.hides_grid(col.start),
-                )?;
+                let clip = cursor.clip(col.index);
+                let hide_left_grid = cursor.hides_grid(col.start);
+                let cached = cursor.text(col.index);
+                attempt.paint(cell, &mut passes, false, clip, hide_left_grid, cached)?;
             }
             for source in &spill.sources {
                 if pane
@@ -397,6 +402,7 @@ fn paint_cells(
                             placement: source.placement,
                             spill_clip: Some(source.clip),
                             cf: &cf,
+                            cached: Some(spill.source_text(source)),
                         },
                         &mut passes[4],
                         &mut attempt.lines,
@@ -462,6 +468,7 @@ fn paint_merges(
                 true,
                 None,
                 false,
+                None,
             )?;
             let show_merge_grid = attempt.show_grid && {
                 let view = attempt
