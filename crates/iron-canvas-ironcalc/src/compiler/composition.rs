@@ -407,6 +407,7 @@ fn paint_cells(
                         &mut passes[4],
                         &mut attempt.lines,
                         &mut attempt.fonts,
+                        &mut attempt.colors,
                     );
                 }
             }
@@ -477,14 +478,14 @@ fn paint_merges(
                     .view(range.first)
                     .expect("merge anchor is read");
                 attempt
-                    .context
-                    .workbook
-                    .resolve_color(&view.extended.style.fill.color)
+                    .colors
+                    .resolve(attempt.context.workbook, &view.extended.style.fill.color)
                     .is_empty()
             };
             paint_merge_borders(
                 &attempt.sources,
                 attempt.context,
+                &mut attempt.colors,
                 pane,
                 range,
                 show_merge_grid,
@@ -504,6 +505,7 @@ fn paint_merges(
 fn paint_merge_borders(
     sources: &CellSources,
     context: WorksheetContext<'_, '_>,
+    colors: &mut ResolvedColors,
     pane: &GridPane,
     range: GridRange,
     show_merge_grid: bool,
@@ -546,6 +548,7 @@ fn paint_merge_borders(
                 &mut border_side[0],
                 &mut grid_side[2],
                 context,
+                colors,
                 &border,
                 rect,
                 borders::GridEdges::default(),

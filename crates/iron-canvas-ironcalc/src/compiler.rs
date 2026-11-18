@@ -29,9 +29,9 @@ use ironcalc_base::{
     UserModel,
     cf_types::ExtendedStyle,
     links::CellLinkView,
-    types::{CellType, MergedCell, Worksheet},
+    types::{CellType, Color, MergedCell, Worksheet},
 };
-use std::{collections::HashMap, fmt};
+use std::{collections::HashMap, fmt, rc::Rc};
 
 /// Borrowed inputs for one worksheet compilation.
 /// The host retains ownership of the workbook and theme.
@@ -305,6 +305,39 @@ impl CellSources {
     }
 }
 
+/// Cap for the linear color search. A workbook with more distinct colors
+/// stops caching, so no cell scans a large list.
+const MAX_CACHED_COLORS: usize = 64;
+
+/// Resolved CSS colors for one preparation.
+///
+/// The workbook theme and the color values are fixed while a preparation
+/// runs. A workbook uses a small palette, so a linear scan is cheaper than
+/// hashing a color for every cell.
+#[derive(Default)]
+struct ResolvedColors {
+    entries: Vec<(Color, Rc<str>)>,
+}
+
+impl ResolvedColors {
+    fn resolve(&mut self, workbook: &UserModel<'_>, color: &Color) -> Rc<str> {
+        if let Some((_, resolved)) = self.entries.iter().find(|(cached, _)| cached == color) {
+            return Rc::clone(resolved);
+        }
+        // `Rgb` resolves to its own string and `None` to an empty string.
+        // Build the shared value directly and avoid a temporary `String`.
+        let resolved: Rc<str> = match color {
+            Color::Rgb(value) => Rc::from(value.as_str()),
+            Color::None => Rc::from(""),
+            Color::Theme(..) => Rc::from(workbook.resolve_color(color)),
+        };
+        if self.entries.len() < MAX_CACHED_COLORS {
+            self.entries.push((color.clone(), Rc::clone(&resolved)));
+        }
+        resolved
+    }
+}
+
 // Keep reads, metadata, and layout state only for this operation. Text spill
 // and merge paint need cells that ordinary paint also reads. No state outlives
 // a completed preparation.
@@ -320,6 +353,7 @@ struct Attempt<'w, 'm> {
     links: Vec<CellLinkView>,
     lines: Vec<iron_canvas_core::text_layout::TextLine>,
     fonts: text::FontCssCache,
+    colors: ResolvedColors,
 }
 impl<'w, 'm> Attempt<'w, 'm> {
     fn new(
@@ -352,6 +386,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             links: Vec::new(),
             lines: Vec::new(),
             fonts: text::FontCssCache::default(),
+            colors: ResolvedColors::default(),
         })
     }
     fn error(
@@ -473,16 +508,16 @@ impl<'w, 'm> Attempt<'w, 'm> {
             .expect("read created a cell source");
         let rect = placement.bounds;
         let style = &view.extended.style;
-        let fill = context.workbook.resolve_color(&style.fill.color);
+        let fill = self.colors.resolve(context.workbook, &style.fill.color);
         // A merge covers earlier cell content. An ordinary empty fill leaves
         // the sheet background unchanged, including its transparency.
         if merged || !fill.is_empty() {
             passes[0].rect_fill(
                 rect,
                 if fill.is_empty() {
-                    &context.theme.cell_bg
+                    context.theme.cell_bg.as_ref()
                 } else {
-                    &fill
+                    fill.as_ref()
                 },
             );
         }
@@ -495,6 +530,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
                 &mut border_side[0],
                 &mut grid_side[2],
                 context,
+                &mut self.colors,
                 &style.border,
                 rect,
                 borders::GridEdges {
@@ -517,6 +553,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             &mut passes[4],
             &mut self.lines,
             &mut self.fonts,
+            &mut self.colors,
         );
         Ok(())
     }
@@ -541,6 +578,7 @@ fn paint_text(
     out: &mut SceneBuilder,
     lines: &mut Vec<TextLine>,
     fonts: &mut text::FontCssCache,
+    colors: &mut ResolvedColors,
 ) {
     let TextPaint {
         view,
@@ -575,6 +613,7 @@ fn paint_text(
             metrics,
             lines,
             fonts,
+            colors,
         );
     }
 }

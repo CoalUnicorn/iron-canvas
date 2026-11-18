@@ -1,5 +1,5 @@
 //! Spreadsheet text policy. Generic layout stays in core.
-use super::{CellKind, CellView, WorksheetContext};
+use super::{CellKind, CellView, ResolvedColors, WorksheetContext};
 use iron_canvas_core::painter::TextMetrics;
 use iron_canvas_core::painter::{TextAlign, TextBaseline};
 use iron_canvas_core::scene::SceneBuilder;
@@ -86,6 +86,7 @@ pub(super) fn compile_text(
     measurements: &dyn TextMetrics,
     lines: &mut Vec<TextLine>,
     fonts: &mut FontCssCache,
+    colors: &mut ResolvedColors,
 ) {
     let CellTextPaint {
         record,
@@ -144,18 +145,18 @@ pub(super) fn compile_text(
         }
     };
     let font = &style.font;
-    let resolved = workbook.resolve_color(&font.color);
+    let resolved = colors.resolve(workbook, &font.color);
     // IronCalc keeps the hyperlink theme slot private. It is OOXML slot 10.
     let link_color =
-        has_link.then(|| workbook.resolve_color(&ironcalc_base::types::Color::Theme(10, 0.0)));
+        has_link.then(|| colors.resolve(workbook, &ironcalc_base::types::Color::Theme(10, 0.0)));
     let color = if matches!(kind, CellKind::ErrorValue) {
-        &theme.error_text_color
+        theme.error_text_color.as_ref()
     } else if let Some(color) = link_color.as_deref().filter(|color| !color.is_empty()) {
         color
     } else if font.color.is_none() {
-        &theme.default_text_color
+        theme.default_text_color.as_ref()
     } else {
-        resolved.as_str()
+        resolved.as_ref()
     };
     // Keep the source anchor. Only the resolved clip can extend into neighbors.
     out.push_clip(if overflows {

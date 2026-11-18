@@ -1,5 +1,5 @@
 //! Border lowering. Dash styles keep the baseline's solid-stroke policy.
-use super::WorksheetContext;
+use super::{ResolvedColors, WorksheetContext};
 use iron_canvas_core::{PixelRect, Side, scene::SceneBuilder};
 use ironcalc_base::types::{Border, BorderStyle as B};
 
@@ -52,6 +52,7 @@ pub(super) fn compile_borders(
     out: &mut SceneBuilder,
     grid: &mut SceneBuilder,
     context: WorksheetContext<'_, '_>,
+    colors: &mut ResolvedColors,
     border: &Border,
     rect: PixelRect,
     grid_edges: GridEdges,
@@ -66,11 +67,11 @@ pub(super) fn compile_borders(
         (Side::Bottom, &border.bottom),
     ] {
         if let Some(item) = item {
-            let color = workbook.resolve_color(&item.color);
+            let color = colors.resolve(workbook, &item.color);
             let color = if color.is_empty() {
-                &theme.grid_color
+                theme.grid_color.as_ref()
             } else {
-                color.as_str()
+                color.as_ref()
             };
             let rule = match item.style {
                 B::Medium | B::MediumDashed | B::MediumDashDot | B::MediumDashDotDot => {
@@ -108,6 +109,7 @@ mod tests {
         };
         let mut explicit = SceneBuilder::default();
         let mut grid = SceneBuilder::default();
+        let mut colors = ResolvedColors::default();
         compile_borders(
             &mut explicit,
             &mut grid,
@@ -116,6 +118,7 @@ mod tests {
                 sheet: crate::SheetIndex::new(0),
                 theme: &CanvasTheme::light(),
             },
+            &mut colors,
             &border,
             PixelRect {
                 top_left: Point { x: 10, y: 10 },
