@@ -48,45 +48,63 @@ impl Rule {
     }
 }
 
-pub(super) fn compile_borders(
-    out: &mut SceneBuilder,
-    grid: &mut SceneBuilder,
-    context: WorksheetContext<'_, '_>,
-    colors: &mut ResolvedColors,
-    border: &Border,
-    rect: PixelRect,
-    grid_edges: GridEdges,
-) {
-    let WorksheetContext {
-        workbook, theme, ..
-    } = context;
-    for (side, item) in [
-        (Side::Left, &border.left),
-        (Side::Top, &border.top),
-        (Side::Right, &border.right),
-        (Side::Bottom, &border.bottom),
-    ] {
-        if let Some(item) = item {
-            let color = colors.resolve(workbook, &item.color);
-            let color = if color.is_empty() {
-                theme.grid_color.as_ref()
-            } else {
-                color.as_ref()
-            };
-            let rule = match item.style {
-                B::Medium | B::MediumDashed | B::MediumDashDot | B::MediumDashDotDot => {
-                    Rule::Single(2)
+/// Lowering of one engine border record into scene strokes.
+pub(super) trait BorderPaint {
+    /// Emit explicit edges to `out` and unresolved edges to `grid`.
+    fn paint(
+        &self,
+        out: &mut SceneBuilder,
+        grid: &mut SceneBuilder,
+        context: WorksheetContext<'_, '_>,
+        colors: &mut ResolvedColors,
+        rect: PixelRect,
+        grid_edges: GridEdges,
+    );
+}
+
+impl BorderPaint for Border {
+    fn paint(
+        &self,
+        out: &mut SceneBuilder,
+        grid: &mut SceneBuilder,
+        context: WorksheetContext<'_, '_>,
+        colors: &mut ResolvedColors,
+        rect: PixelRect,
+        grid_edges: GridEdges,
+    ) {
+        let WorksheetContext {
+            workbook, theme, ..
+        } = context;
+        for (side, item) in [
+            (Side::Left, &self.left),
+            (Side::Top, &self.top),
+            (Side::Right, &self.right),
+            (Side::Bottom, &self.bottom),
+        ] {
+            if let Some(item) = item {
+                let color = colors.resolve(workbook, &item.color);
+                let color = if color.is_empty() {
+                    theme.grid_color.as_ref()
+                } else {
+                    color.as_ref()
+                };
+                let rule = match item.style {
+                    B::Medium | B::MediumDashed | B::MediumDashDot | B::MediumDashDotDot => {
+                        Rule::Single(2)
+                    }
+                    B::Thick => Rule::Single(3),
+                    B::Double => Rule::Double,
+                    B::Thin | B::Dotted | B::SlantDashDot => Rule::Single(1),
+                };
+                let line = side.line(rect).extend(rule.miter_extend());
+                for &offset in rule.cross_offsets() {
+                    out.stroke_line(line.offset_cross(offset), color, rule.width());
                 }
-                B::Thick => Rule::Single(3),
-                B::Double => Rule::Double,
-                B::Thin | B::Dotted | B::SlantDashDot => Rule::Single(1),
-            };
-            let line = side.line(rect).extend(rule.miter_extend());
-            for &offset in rule.cross_offsets() {
-                out.stroke_line(line.offset_cross(offset), color, rule.width());
+            } else if (side == Side::Top && grid_edges.top)
+                || (side == Side::Left && grid_edges.left)
+            {
+                grid.stroke_line(side.line(rect), &theme.grid_color, 1.0);
             }
-        } else if (side == Side::Top && grid_edges.top) || (side == Side::Left && grid_edges.left) {
-            grid.stroke_line(side.line(rect), &theme.grid_color, 1.0);
         }
     }
 }
@@ -110,7 +128,7 @@ mod tests {
         let mut explicit = SceneBuilder::default();
         let mut grid = SceneBuilder::default();
         let mut colors = ResolvedColors::default();
-        compile_borders(
+        border.paint(
             &mut explicit,
             &mut grid,
             WorksheetContext {
@@ -119,7 +137,6 @@ mod tests {
                 theme: &CanvasTheme::light(),
             },
             &mut colors,
-            &border,
             PixelRect {
                 top_left: Point { x: 10, y: 10 },
                 width: 80,

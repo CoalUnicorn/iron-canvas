@@ -1,5 +1,6 @@
 use super::*;
 use crate::MergeRange;
+use borders::BorderPaint;
 use iron_canvas_core::{
     Axis, Point, Side,
     geometry::path::PointF,
@@ -598,12 +599,11 @@ impl Attempt<'_, '_> {
                     ..Default::default()
                 };
                 let rect = PixelRect::from_axis(row, col);
-                borders::compile_borders(
+                border.paint(
                     &mut passes.border,
                     &mut passes.grid,
                     self.context,
                     &mut self.colors,
-                    &border,
                     rect,
                     borders::GridEdges::default(),
                 );

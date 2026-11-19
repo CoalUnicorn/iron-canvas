@@ -17,6 +17,7 @@ pub(crate) use text::font_css;
 pub use cf::{CfDataBarPaint, CfDecorationPaint, CfIconPaint, CfRatingPaint};
 
 use crate::{LAST_COLUMN, LAST_ROW, MergeRange, SheetIndex};
+use borders::BorderPaint;
 pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
@@ -583,12 +584,11 @@ impl<'w, 'm> Attempt<'w, 'm> {
         if !merged {
             // Explicit edges paint in the border pass; fallback edges use the
             // grid pass.
-            borders::compile_borders(
+            style.border.paint(
                 &mut passes.border,
                 &mut passes.grid,
                 context,
                 &mut self.colors,
-                &style.border,
                 rect,
                 borders::GridEdges {
                     top: self.show_grid && fill.is_empty(),
