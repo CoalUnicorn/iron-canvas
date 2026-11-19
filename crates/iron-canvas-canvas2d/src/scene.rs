@@ -59,7 +59,7 @@ impl Canvas2dSceneBackend {
 
     /// Draw a complete scene into a detached canvas of the target size.
     fn draw_scene(&self, scene: &GridScene) -> Result<HtmlCanvasElement, JsValue> {
-        let (width, height) = self.metrics.size().to_logical_extent();
+        let (width, height) = self.metrics.logical_extent();
         if scene.clip
             != (PixelRect {
                 top_left: Point { x: 0, y: 0 },

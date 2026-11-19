@@ -3,6 +3,8 @@ name = "iron-canvas-wasm"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+description = "Iron Canvas WebAssembly workbook renderer"
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -11,15 +13,23 @@ crate-type = ["cdylib", "rlib"]
 wasm-opt = false
 
 [dependencies]
+iron-canvas = { path = "../../crates/iron-canvas" }
 iron-canvas-canvas2d = { path = "../../crates/iron-canvas-canvas2d" }
 iron-canvas-core = { path = "../../crates/iron-canvas-core" }
-serde.workspace = true
-serde-wasm-bindgen = "0.6"
+iron-canvas-ironcalc = { path = "../../crates/iron-canvas-ironcalc" }
+ironcalc = { workspace = true }
+ironcalc_base = { workspace = true }
+self_cell = { workspace = true }
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+web-sys = { version = "0.3", features = [
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "Window",
+] }
 
-[dev-dependencies]
-serde_json.workspace = true
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.70"
 
 [lints]
 workspace = true

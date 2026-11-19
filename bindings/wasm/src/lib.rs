@@ -1,586 +1,402 @@
-use iron_canvas_canvas2d::Canvas2dSceneBackend;
-use iron_canvas_core::{
-    CanvasMetrics, CanvasSize, Line, PixelRect, Point, Span,
-    geometry::path::{ArcSpec, Path, PathCmd, PointF},
-    painter::{LineCap, LineJoin, StrokeStyle, TextAlign, TextBaseline},
-    scene::{GridScene, RenderBackend, SceneBuilder},
+//! WebAssembly binding that renders an IronCalc workbook to an HTML canvas.
+//!
+//! The binding packs the IronCalc engine and the Iron Canvas renderer into one
+//! module. JavaScript callers edit a [`Model`] and pass it to
+//! [`WorksheetRenderer::render`]. The renderer borrows the model, so the cells
+//! and the drawn frame always use the same workbook state.
+
+use iron_canvas::{
+    CanvasSession, OverlayState, RenderOutcome, RenderRequest, RevisionToken, SelectionSnapshot,
+    SheetRef,
 };
-use serde::Deserialize;
+use iron_canvas_canvas2d::Canvas2dSceneBackend;
+use iron_canvas_core::{CanvasMetrics, CanvasSize, CanvasTheme, CellCoord};
+use iron_canvas_ironcalc::{SheetIndex, WorksheetViewport};
+use ironcalc_base::UserModel;
+use self_cell::self_cell;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+/// Strings that the engine borrows for the workbook lifetime.
+struct ModelStrings {
+    name: String,
+    locale: String,
+    timezone: String,
+    language: String,
+}
+
+self_cell!(
+    struct OwnedModel {
+        owner: Box<ModelStrings>,
+
+        #[covariant]
+        dependent: UserModel,
+    }
+);
+
+/// A workbook owned by the WebAssembly module.
 #[wasm_bindgen]
-pub struct CanvasRenderer {
-    canvas: HtmlCanvasElement,
-    metrics: CanvasMetrics,
-    backend: Canvas2dSceneBackend,
+pub struct Model {
+    inner: OwnedModel,
 }
 
 #[wasm_bindgen]
-impl CanvasRenderer {
+impl Model {
     #[wasm_bindgen(constructor)]
-    pub fn new(canvas: HtmlCanvasElement) -> Result<CanvasRenderer, JsValue> {
-        let metrics = metrics_for(0.0, 0.0, 1.0)?;
-        let backend = Canvas2dSceneBackend::new(canvas.clone(), metrics)?;
-        Ok(CanvasRenderer {
-            canvas,
-            metrics,
-            backend,
+    pub fn new(name: &str, locale: &str, timezone: &str, language: &str) -> Result<Model, JsValue> {
+        let strings = Box::new(ModelStrings {
+            name: name.to_owned(),
+            locale: locale.to_owned(),
+            timezone: timezone.to_owned(),
+            language: language.to_owned(),
+        });
+        let inner = OwnedModel::try_new(strings, |strings| {
+            UserModel::new_empty(
+                &strings.name,
+                &strings.locale,
+                &strings.timezone,
+                &strings.language,
+            )
         })
+        .map_err(|error| JsValue::from_str(&error))?;
+        Ok(Self { inner })
     }
 
-    #[wasm_bindgen(js_name = resize)]
+    /// Load a workbook from the bytes of an `.xlsx` file.
+    #[wasm_bindgen(js_name = "fromXlsx")]
+    pub fn from_xlsx(
+        bytes: &[u8],
+        name: &str,
+        locale: &str,
+        timezone: &str,
+        language: &str,
+    ) -> Result<Model, JsValue> {
+        let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, locale, timezone)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let strings = Box::new(ModelStrings {
+            name: name.to_owned(),
+            locale: locale.to_owned(),
+            timezone: timezone.to_owned(),
+            language: language.to_owned(),
+        });
+        let inner = OwnedModel::try_new(strings, |strings| {
+            let model = ironcalc_base::Model::from_workbook(workbook, &strings.language)?;
+            Ok::<_, String>(UserModel::from_model(model))
+        })
+        .map_err(|error| JsValue::from_str(&error))?;
+        Ok(Self { inner })
+    }
+
+    #[wasm_bindgen(js_name = "setUserInput")]
+    pub fn set_user_input(
+        &mut self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+        value: &str,
+    ) -> Result<(), JsValue> {
+        self.inner
+            .with_dependent_mut(|_owner, inner| inner.set_user_input(sheet, row, column, value))
+            .map_err(|error| JsValue::from_str(&error))
+    }
+
+    /// Add a sheet and select it.
+    #[wasm_bindgen(js_name = "newSheet")]
+    pub fn new_sheet(&mut self) -> Result<(), JsValue> {
+        self.inner
+            .with_dependent_mut(|_owner, inner| inner.new_sheet())
+            .map_err(|error| JsValue::from_str(&error))
+    }
+
+    #[wasm_bindgen(js_name = "selectedSheet")]
+    pub fn selected_sheet(&self) -> u32 {
+        self.inner.borrow_dependent().get_selected_sheet()
+    }
+
+    #[wasm_bindgen(js_name = "setSelectedSheet")]
+    pub fn set_selected_sheet(&mut self, sheet: u32) -> Result<(), JsValue> {
+        self.inner
+            .with_dependent_mut(|_owner, inner| inner.set_selected_sheet(sheet))
+            .map_err(|error| JsValue::from_str(&error))
+    }
+
+    #[wasm_bindgen(js_name = "name")]
+    pub fn name(&self) -> String {
+        self.inner.borrow_dependent().get_name()
+    }
+
+    #[wasm_bindgen(js_name = "sheetCount")]
+    pub fn sheet_count(&self) -> usize {
+        self.inner
+            .borrow_dependent()
+            .get_worksheets_properties()
+            .len()
+    }
+
+    #[wasm_bindgen(js_name = "sheetName")]
+    pub fn sheet_name(&self, index: usize) -> Result<String, JsValue> {
+        let properties = self.inner.borrow_dependent().get_worksheets_properties();
+        let sheet = properties
+            .get(index)
+            .ok_or_else(|| JsValue::from_str(&format!("Invalid sheet index: {index}")))?;
+        Ok(sheet.name.clone())
+    }
+
+    #[wasm_bindgen(js_name = "sheetIsVisible")]
+    pub fn sheet_is_visible(&self, index: usize) -> Result<bool, JsValue> {
+        let properties = self.inner.borrow_dependent().get_worksheets_properties();
+        let sheet = properties
+            .get(index)
+            .ok_or_else(|| JsValue::from_str(&format!("Invalid sheet index: {index}")))?;
+        Ok(sheet.state == "visible")
+    }
+
+    #[wasm_bindgen(js_name = "topRow")]
+    pub fn top_row(&self) -> i32 {
+        self.inner.borrow_dependent().get_selected_view().top_row
+    }
+
+    #[wasm_bindgen(js_name = "leftColumn")]
+    pub fn left_column(&self) -> i32 {
+        self.inner
+            .borrow_dependent()
+            .get_selected_view()
+            .left_column
+    }
+
+    #[wasm_bindgen(js_name = "setTopLeftVisibleCell")]
+    pub fn set_top_left_visible_cell(&mut self, row: i32, column: i32) -> Result<(), JsValue> {
+        self.inner
+            .with_dependent_mut(|_owner, inner| inner.set_top_left_visible_cell(row, column))
+            .map_err(|error| JsValue::from_str(&error))
+    }
+}
+
+impl Model {
+    fn user_model(&self) -> &UserModel<'_> {
+        self.inner.borrow_dependent()
+    }
+}
+
+/// Draw one worksheet of a [`Model`] into an HTML canvas.
+#[wasm_bindgen]
+pub struct WorksheetRenderer {
+    metrics: CanvasMetrics,
+    session: CanvasSession<Canvas2dSceneBackend>,
+}
+
+#[wasm_bindgen]
+impl WorksheetRenderer {
+    #[wasm_bindgen(constructor)]
+    pub fn new(canvas: HtmlCanvasElement) -> Result<WorksheetRenderer, JsValue> {
+        let metrics = CanvasMetrics::new(CanvasSize { w: 0.0, h: 0.0 }, 1.0)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let session = CanvasSession::new(Canvas2dSceneBackend::new(canvas, metrics)?);
+        Ok(Self { metrics, session })
+    }
+
     pub fn resize(&mut self, width: f64, height: f64, dpr: f64) -> Result<(), JsValue> {
-        let metrics = metrics_for(width, height, dpr)?;
+        let metrics = CanvasMetrics::new(
+            CanvasSize {
+                w: width,
+                h: height,
+            },
+            dpr,
+        )
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
         if metrics != self.metrics {
-            self.backend = Canvas2dSceneBackend::new(self.canvas.clone(), metrics)?;
+            // The new backend clears the target. Drop the frame queries for the old target.
+            let canvas = self.session.backend().canvas().clone();
+            self.session = CanvasSession::new(Canvas2dSceneBackend::new(canvas, metrics)?);
             self.metrics = metrics;
         }
         Ok(())
     }
 
-    #[wasm_bindgen(js_name = renderScene)]
-    pub fn render_scene(&mut self, value: JsValue) -> Result<(), JsValue> {
-        let dto: SceneDto = serde_wasm_bindgen::from_value(value)
-            .map_err(|error| JsValue::from_str(&format!("invalid Iron Canvas scene: {error}")))?;
-        let scene = dto
-            .into_scene()
-            .map_err(|error| JsValue::from_str(&error))?;
-        self.render_grid_scene(&scene)
+    #[wasm_bindgen(js_name = "fontsChanged")]
+    pub fn fonts_changed(&mut self) {
+        self.session.invalidate_grid();
+    }
+
+    /// Draw the current view. Change the ID for a new model and the revision
+    /// for a change to the workbook contents.
+    pub fn render(
+        &mut self,
+        model: &Model,
+        workbook_id: u64,
+        revision: u64,
+    ) -> Result<(), JsValue> {
+        self.draw(
+            model,
+            RevisionToken {
+                workbook_id,
+                revision,
+            },
+        )
+        .map(|_| ())
     }
 }
 
-impl CanvasRenderer {
-    /// Render a typed Iron Canvas scene. This Rust entry point also lets
-    /// application-specific hosts reuse the Canvas2D renderer without
-    /// routing internal scene data through the JavaScript DTO.
-    pub fn render_grid_scene(&mut self, scene: &GridScene) -> Result<(), JsValue> {
-        let staged = self.backend.stage_frame(scene)?;
-        self.backend.commit_frame(staged)
-    }
-}
+impl WorksheetRenderer {
+    fn draw(
+        &mut self,
+        model: &Model,
+        revision: RevisionToken,
+    ) -> Result<Option<RenderOutcome>, JsValue> {
+        let (width, height) = self.metrics.logical_extent();
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
 
-fn metrics_for(width: f64, height: f64, dpr: f64) -> Result<CanvasMetrics, JsValue> {
-    CanvasMetrics::new(
-        CanvasSize {
-            w: width,
-            h: height,
-        },
-        dpr,
-    )
-    .map_err(|error| JsValue::from_str(&error.to_string()))
-}
+        let workbook = model.user_model();
+        let view = workbook.get_selected_view();
+        let sheet = SheetIndex::new(view.sheet);
+        let selection = SelectionSnapshot::for_active_cell(
+            SheetRef::new(revision.workbook_id, sheet),
+            revision.revision,
+            CellCoord {
+                row: view.row,
+                col: view.column,
+            },
+        )
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SceneDto {
-    clip: RectDto,
-    passes: Vec<Vec<PrimitiveDto>>,
-}
-
-impl SceneDto {
-    fn into_scene(self) -> Result<GridScene, String> {
-        let clip = self.clip.into_rect()?;
-        let mut clip_depth = 0usize;
-        let mut passes = Vec::with_capacity(self.passes.len());
-
-        for commands in self.passes {
-            let mut builder = SceneBuilder::with_capacity(commands.len());
-            for command in commands {
-                match command {
-                    PrimitiveDto::RectFill { rect, color } => {
-                        builder.rect_fill(rect.into_rect()?, &color);
-                    }
-                    PrimitiveDto::Gradient { rect, from, to } => {
-                        builder.rect_fill_hgradient(rect.into_rect()?, &from, &to);
-                    }
-                    PrimitiveDto::FillPath { path, color } => {
-                        let path = into_path(path)?;
-                        builder.fill_path(&Path::new(&path), &color);
-                    }
-                    PrimitiveDto::StrokePath { path, color, style } => {
-                        let path = into_path(path)?;
-                        let dash = style.dash;
-                        let stroke = StrokeStyle {
-                            width: style.width,
-                            cap: style.cap.into(),
-                            join: style.join.into(),
-                            miter_limit: style.miter_limit,
-                            dash: &dash,
-                        };
-                        if !stroke.is_valid() {
-                            return Err("invalid stroke style".into());
-                        }
-                        builder.stroke_path(&Path::new(&path), &color, &stroke);
-                    }
-                    PrimitiveDto::Circle {
-                        cx,
-                        cy,
-                        radius,
-                        color,
-                    } => {
-                        if !cx.is_finite()
-                            || !cy.is_finite()
-                            || !radius.is_finite()
-                            || radius <= 0.0
-                        {
-                            return Err(
-                                "circle coordinates must be finite and radius positive".into()
-                            );
-                        }
-                        builder.fill_circle(cx, cy, radius, &color);
-                    }
-                    PrimitiveDto::Line { line, color, width } => {
-                        if !width.is_finite() || width <= 0.0 {
-                            return Err("line width must be finite and positive".into());
-                        }
-                        builder.stroke_line(line.into_line()?, &color, width);
-                    }
-                    PrimitiveDto::TextLine {
-                        x1,
-                        x2,
-                        y,
-                        color,
+        self.session
+            .render(
+                workbook,
+                &RenderRequest {
+                    sheet,
+                    revision,
+                    viewport: WorksheetViewport::aligned(
+                        CellCoord {
+                            row: view.top_row,
+                            col: view.left_column,
+                        },
                         width,
-                    } => {
-                        if !x1.is_finite()
-                            || !x2.is_finite()
-                            || !y.is_finite()
-                            || !width.is_finite()
-                            || width <= 0.0
-                            || x1 > x2
-                        {
-                            return Err(
-                                "text line coordinates must be finite and width positive".into()
-                            );
-                        }
-                        builder.stroke_text_hline(x1, x2, y, &color, width);
-                    }
-                    PrimitiveDto::Clip { rect } => {
-                        builder.push_clip(rect.into_rect()?);
-                        clip_depth += 1;
-                    }
-                    PrimitiveDto::EndClip => {
-                        if clip_depth == 0 {
-                            return Err("scene contains an unmatched endClip command".into());
-                        }
-                        builder.pop_clip();
-                        clip_depth -= 1;
-                    }
-                    PrimitiveDto::Text {
-                        text,
-                        x,
-                        y,
-                        font_css,
-                        color,
-                        align,
-                        baseline,
-                    } => {
-                        if !x.is_finite() || !y.is_finite() {
-                            return Err("text coordinates must be finite".into());
-                        }
-                        builder.fill_text(
-                            &text,
-                            PointF::new(x, y),
-                            &font_css,
-                            &color,
-                            align.into(),
-                            baseline.into(),
-                        );
-                    }
-                }
-            }
-            passes.push(builder.finish());
-        }
-
-        if clip_depth != 0 {
-            return Err("scene contains an unmatched clip command".into());
-        }
-
-        Ok(GridScene { clip, passes })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RectDto {
-    left: i32,
-    top: i32,
-    width: i32,
-    height: i32,
-}
-
-impl RectDto {
-    fn into_rect(self) -> Result<PixelRect, String> {
-        if self.width < 0
-            || self.height < 0
-            || self.left.checked_add(self.width).is_none()
-            || self.top.checked_add(self.height).is_none()
-        {
-            return Err("rect dimensions must be non-negative and fit i32".into());
-        }
-        Ok(PixelRect {
-            top_left: Point {
-                x: self.left,
-                y: self.top,
-            },
-            width: self.width,
-            height: self.height,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum PrimitiveDto {
-    RectFill {
-        rect: RectDto,
-        color: String,
-    },
-    Gradient {
-        rect: RectDto,
-        from: String,
-        to: String,
-    },
-    FillPath {
-        path: Vec<PathCommandDto>,
-        color: String,
-    },
-    StrokePath {
-        path: Vec<PathCommandDto>,
-        color: String,
-        style: StrokeDto,
-    },
-    Circle {
-        cx: f64,
-        cy: f64,
-        radius: f64,
-        color: String,
-    },
-    Line {
-        line: LineDto,
-        color: String,
-        width: f64,
-    },
-    TextLine {
-        x1: f64,
-        x2: f64,
-        y: f64,
-        color: String,
-        width: f64,
-    },
-    Clip {
-        rect: RectDto,
-    },
-    EndClip,
-    Text {
-        text: String,
-        x: f64,
-        y: f64,
-        font_css: String,
-        color: String,
-        align: TextAlignDto,
-        baseline: TextBaselineDto,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum PathCommandDto {
-    Move {
-        to: PointFDto,
-    },
-    Line {
-        to: PointFDto,
-    },
-    Quad {
-        control: PointFDto,
-        to: PointFDto,
-    },
-    Cubic {
-        control1: PointFDto,
-        control2: PointFDto,
-        to: PointFDto,
-    },
-    Arc {
-        center: PointFDto,
-        radius: f64,
-        start_angle: f64,
-        sweep_angle: f64,
-    },
-    Close,
-}
-
-impl PathCommandDto {
-    fn into_path_command(self) -> PathCmd {
-        match self {
-            Self::Move { to } => PathCmd::Move(to.into_point()),
-            Self::Line { to } => PathCmd::Line(to.into_point()),
-            Self::Quad { control, to } => PathCmd::Quad(control.into_point(), to.into_point()),
-            Self::Cubic {
-                control1,
-                control2,
-                to,
-            } => PathCmd::Cubic(
-                control1.into_point(),
-                control2.into_point(),
-                to.into_point(),
-            ),
-            Self::Arc {
-                center,
-                radius,
-                start_angle,
-                sweep_angle,
-            } => PathCmd::Arc(ArcSpec {
-                center: center.into_point(),
-                radius,
-                start_angle,
-                sweep_angle,
-            }),
-            Self::Close => PathCmd::Close,
-        }
-    }
-}
-
-fn into_path(path: Vec<PathCommandDto>) -> Result<Vec<PathCmd>, String> {
-    let path: Vec<_> = path
-        .into_iter()
-        .map(PathCommandDto::into_path_command)
-        .collect();
-    Path::new(&path)
-        .validate()
-        .map_err(|error| format!("invalid path: {error:?}"))?;
-    Ok(path)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PointFDto {
-    x: f64,
-    y: f64,
-}
-
-impl PointFDto {
-    fn into_point(self) -> PointF {
-        PointF::new(self.x, self.y)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum LineDto {
-    Horizontal { from: i32, to: i32, y: i32 },
-    Vertical { from: i32, to: i32, x: i32 },
-}
-
-impl LineDto {
-    fn into_line(self) -> Result<Line, String> {
-        match self {
-            Self::Horizontal { from, to, y } if from <= to => Ok(Line::H {
-                span: Span { from, to },
-                y,
-            }),
-            Self::Vertical { from, to, x } if from <= to => Ok(Line::V {
-                span: Span { from, to },
-                x,
-            }),
-            _ => Err("line span endpoints must be ordered".into()),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StrokeDto {
-    width: f64,
-    cap: LineCapDto,
-    join: LineJoinDto,
-    miter_limit: f64,
-    dash: Vec<f64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum LineCapDto {
-    Butt,
-    Round,
-    Square,
-}
-
-impl From<LineCapDto> for LineCap {
-    fn from(value: LineCapDto) -> Self {
-        match value {
-            LineCapDto::Butt => Self::Butt,
-            LineCapDto::Round => Self::Round,
-            LineCapDto::Square => Self::Square,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum LineJoinDto {
-    Miter,
-    Round,
-    Bevel,
-}
-
-impl From<LineJoinDto> for LineJoin {
-    fn from(value: LineJoinDto) -> Self {
-        match value {
-            LineJoinDto::Miter => Self::Miter,
-            LineJoinDto::Round => Self::Round,
-            LineJoinDto::Bevel => Self::Bevel,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum TextAlignDto {
-    Start,
-    Center,
-    End,
-}
-
-impl From<TextAlignDto> for TextAlign {
-    fn from(value: TextAlignDto) -> Self {
-        match value {
-            TextAlignDto::Start => Self::Start,
-            TextAlignDto::Center => Self::Center,
-            TextAlignDto::End => Self::End,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum TextBaselineDto {
-    Top,
-    Middle,
-    Bottom,
-    Alphabetic,
-}
-
-impl From<TextBaselineDto> for TextBaseline {
-    fn from(value: TextBaselineDto) -> Self {
-        match value {
-            TextBaselineDto::Top => Self::Top,
-            TextBaselineDto::Middle => Self::Middle,
-            TextBaselineDto::Bottom => Self::Bottom,
-            TextBaselineDto::Alphabetic => Self::Alphabetic,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::SceneDto;
-    use serde_json::json;
-
-    #[test]
-    fn builds_a_scene_from_canvas_tagged_primitives() {
-        let dto: SceneDto = serde_json::from_value(json!({
-            "clip": { "left": 0, "top": 0, "width": 120, "height": 40 },
-            "passes": [[
-                {
-                    "type": "rectFill",
-                    "rect": { "left": 0, "top": 0, "width": 120, "height": 40 },
-                    "color": "#ffffff"
+                        height,
+                    ),
+                    theme: CanvasTheme::light(),
+                    overlays: OverlayState {
+                        selection_snapshot: Some(selection),
+                        ..OverlayState::default()
+                    },
                 },
-                {
-                    "type": "text",
-                    "text": "Canvas",
-                    "x": 4.0,
-                    "y": 18.0,
-                    "fontCss": "12px sans-serif",
-                    "color": "#000000",
-                    "align": "start",
-                    "baseline": "alphabetic"
-                }
-            ]]
-        }))
-        .unwrap();
+            )
+            .map(Some)
+            .map_err(|error| JsValue::from_str(&format!("{error:?}")))
+    }
+}
 
-        let scene = dto.into_scene().unwrap();
-        assert_eq!(scene.clip.width, 120);
-        assert_eq!(scene.passes.len(), 1);
-        assert_eq!(scene.passes[0].len(), 2);
+#[cfg(all(test, target_arch = "wasm32"))]
+mod tests {
+    use super::*;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_test::*;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    const INITIAL: RevisionToken = RevisionToken {
+        workbook_id: 1,
+        revision: 0,
+    };
+
+    fn renderer() -> WorksheetRenderer {
+        let canvas = web_sys::window()
+            .unwrap()
+            .document()
+            .unwrap()
+            .create_element("canvas")
+            .unwrap()
+            .dyn_into()
+            .unwrap();
+        let mut renderer = WorksheetRenderer::new(canvas).unwrap();
+        renderer.resize(640.0, 400.0, 1.0).unwrap();
+        renderer
     }
 
-    #[test]
-    fn rejects_unbalanced_clip_commands() {
-        let dto: SceneDto = serde_json::from_value(json!({
-            "clip": { "left": 0, "top": 0, "width": 10, "height": 10 },
-            "passes": [[{ "type": "endClip" }]]
-        }))
-        .unwrap();
+    #[wasm_bindgen_test]
+    fn draws_the_same_model_that_ironcalc_edits() {
+        let mut renderer = renderer();
+        let mut model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        renderer.render(&model, 1, 0).unwrap();
+        let canvas = renderer.session.backend().canvas().clone();
+        let original = canvas.to_data_url().unwrap();
+        assert!(renderer.draw(&model, INITIAL).unwrap().unwrap().grid_reused);
 
-        assert!(dto.into_scene().unwrap_err().contains("unmatched endClip"));
-    }
+        model.set_user_input(0, 1, 1, "Edited").unwrap();
+        renderer.render(&model, 1, 1).unwrap();
+        assert_ne!(canvas.to_data_url().unwrap(), original);
 
-    #[test]
-    fn rejects_paths_that_do_not_start_a_subpath() {
-        let dto: SceneDto = serde_json::from_value(json!({
-            "clip": { "left": 0, "top": 0, "width": 10, "height": 10 },
-            "passes": [[{
-                "type": "fillPath",
-                "color": "#000000",
-                "path": [{ "type": "line", "to": { "x": 1.0, "y": 1.0 } }]
-            }]]
-        }))
-        .unwrap();
-
-        assert!(dto.into_scene().unwrap_err().contains("NoSubpath"));
-    }
-
-    #[test]
-    fn rejects_arc_paths_with_overflowing_endpoints() {
-        let dto: SceneDto = serde_json::from_value(json!({
-            "clip": { "left": 0, "top": 0, "width": 10, "height": 10 },
-            "passes": [[{
-                "type": "fillPath",
-                "color": "#000000",
-                "path": [
-                    { "type": "move", "to": { "x": 0.0, "y": 0.0 } },
-                    {
-                        "type": "arc",
-                        "center": { "x": 1.7e308, "y": 0.0 },
-                        "radius": 1.7e308,
-                        "startAngle": 0.0,
-                        "sweepAngle": 1.0
+        model.new_sheet().unwrap();
+        renderer.render(&model, 1, 2).unwrap();
+        assert_eq!(renderer.session.committed_frame().unwrap().sheet.get(), 1);
+        model.set_top_left_visible_cell(3, 2).unwrap();
+        assert!(
+            !renderer
+                .draw(
+                    &model,
+                    RevisionToken {
+                        workbook_id: 1,
+                        revision: 2,
                     }
-                ]
-            }]]
-        }))
-        .unwrap();
-
-        assert!(dto.into_scene().unwrap_err().contains("InvalidArc"));
+                )
+                .unwrap()
+                .unwrap()
+                .grid_reused
+        );
     }
 
-    #[test]
-    fn rejects_overflowing_rectangles() {
-        let dto: SceneDto = serde_json::from_value(json!({
-            "clip": {
-                "left": 2147483647,
-                "top": 0,
-                "width": 1,
-                "height": 1
-            },
-            "passes": []
-        }))
-        .unwrap();
+    #[wasm_bindgen_test]
+    fn renders_an_imported_model_with_a_new_identity() {
+        const XLSX: &[u8] =
+            include_bytes!("../../../crates/iron-canvas-ironcalc/tests/fixtures/cf_tests.xlsx");
+        let mut renderer = renderer();
+        let initial = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        renderer.render(&initial, 1, 0).unwrap();
+        let canvas = renderer.session.backend().canvas().clone();
+        let original = canvas.to_data_url().unwrap();
 
-        assert!(dto.into_scene().unwrap_err().contains("fit i32"));
+        let imported = Model::from_xlsx(XLSX, "Imported", "en", "UTC", "en").unwrap();
+        renderer.render(&imported, 2, 0).unwrap();
+        assert_ne!(canvas.to_data_url().unwrap(), original);
+    }
+
+    #[wasm_bindgen_test]
+    fn font_invalidation_and_failed_draw_preserve_the_committed_frame() {
+        let mut renderer = renderer();
+        let model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        renderer.render(&model, 1, 0).unwrap();
+        let canvas = renderer.session.backend().canvas().clone();
+        let pixels = canvas.to_data_url().unwrap();
+        let frame = renderer.session.committed_frame().cloned();
+        let metrics = renderer.metrics;
+
+        renderer.fonts_changed();
+        renderer.metrics = CanvasMetrics::new(CanvasSize { w: 320.0, h: 200.0 }, 1.0).unwrap();
+        assert!(renderer.render(&model, 1, 0).is_err());
+        assert_eq!(renderer.session.committed_frame(), frame.as_ref());
+        assert_eq!(canvas.to_data_url().unwrap(), pixels);
+
+        renderer.metrics = metrics;
+        assert!(!renderer.draw(&model, INITIAL).unwrap().unwrap().grid_reused);
+        assert!(renderer.draw(&model, INITIAL).unwrap().unwrap().grid_reused);
+    }
+
+    #[wasm_bindgen_test]
+    fn resize_draws_to_the_new_surface() {
+        let mut renderer = renderer();
+        let model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        renderer.render(&model, 1, 0).unwrap();
+        assert!(renderer.resize(-1.0, 200.0, 1.0).is_err());
+        assert!(renderer.session.committed_frame().is_some());
+
+        renderer.resize(320.0, 200.0, 1.25).unwrap();
+        let canvas = renderer.session.backend().canvas();
+        assert_eq!((canvas.width(), canvas.height()), (400, 250));
+        assert!(renderer.session.committed_frame().is_none());
+        renderer.render(&model, 1, 0).unwrap();
+        let frame = renderer.session.committed_frame().unwrap();
+        assert_eq!(frame.sequence, 1);
+        assert_eq!(frame.sheet.get(), model.selected_sheet());
     }
 }

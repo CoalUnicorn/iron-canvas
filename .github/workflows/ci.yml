@@ -90,4 +90,6 @@ jobs:
       - name: Run Canvas2D tests in Chrome
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
-        run: cargo +stable test -p iron-canvas --target wasm32-unknown-unknown --test cf_fixture_canvas2d --test painter_state_canvas2d --locked
+        run: |
+          cargo +stable test -p iron-canvas --target wasm32-unknown-unknown --test cf_fixture_canvas2d --test painter_state_canvas2d --locked
+          cargo +stable test -p iron-canvas-wasm --target wasm32-unknown-unknown --lib --locked

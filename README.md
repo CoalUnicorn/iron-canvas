@@ -14,9 +14,9 @@ cargo run -r --example linux_xlsx_viewer_gtk4 <file.xlsx>
 ```
 
 React workbook viewer.
-*Note:* Example includes wasm adapter for IronCalc to update workbook model view.  
 ```sh
 cd examples/react
+npm run build:wasm
 npm install
 npm run dev
 ```

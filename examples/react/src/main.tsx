@@ -1,12 +1,77 @@
 import { useEffect, useRef, useState } from "react";
-import type { ChangeEvent, WheelEvent } from "react";
+import type { ChangeEvent } from "react";
 import { createRoot } from "react-dom/client";
-import init, { Workbook } from "../wasm/pkg/iron_canvas_react_example.js";
+import init, { Model, WorksheetRenderer } from "iron-canvas-wasm";
 import "./style.css";
 
-interface SheetTab {
-  index: number;
-  name: string;
+const sampleName = "Example workbook";
+
+// XLSX worksheet bounds.
+const lastRow = 1_048_576;
+const lastColumn = 16_384;
+
+interface WorkbookHost {
+  model: Model;
+  renderer: WorksheetRenderer;
+  workbookId: bigint;
+  revision: bigint;
+}
+
+function sampleWorkbook() {
+  const model = new Model(sampleName, "en", "UTC", "en");
+  try {
+    const rows = [
+      ["Quarter", "Revenue", "Status"],
+      ["Q1", "128", "On track"],
+      ["Q2", "146", "On track"],
+      ["Q3", "139", "Review"],
+      ["Q4", "171", "On track"],
+    ];
+    rows.forEach((row, r) => {
+      row.forEach((value, c) => model.setUserInput(0, r + 1, c + 1, value));
+    });
+    model.newSheet();
+    model.setUserInput(1, 1, 1, "Load an .xlsx workbook to view its sheets.");
+    model.setSelectedSheet(0);
+    return model;
+  } catch (error) {
+    model.free();
+    throw error;
+  }
+}
+
+function readWorkbook(model: Model) {
+  const sheets: { index: number; name: string }[] = [];
+  for (let index = 0; index < model.sheetCount(); index += 1) {
+    if (model.sheetIsVisible(index)) sheets.push({ index, name: model.sheetName(index) });
+  }
+  return { sheets, selectedSheet: model.selectedSheet(), name: model.name() };
+}
+
+function drawWorkbook(host: WorkbookHost) {
+  host.renderer.render(host.model, host.workbookId, host.revision);
+}
+
+function scrollWorkbook(host: WorkbookHost, event: WheelEvent) {
+  event.preventDefault();
+
+  const scale = event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? 20 : 1 / 24;
+  const step = (delta: number) =>
+    delta === 0
+      ? 0
+      : Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) * scale));
+  const verticalDelta = step(event.deltaY);
+  const horizontalDelta = step(event.deltaX);
+  const rowDelta = event.shiftKey ? 0 : verticalDelta;
+  const columnDelta = event.shiftKey ? verticalDelta || horizontalDelta : horizontalDelta;
+
+  const topRow = host.model.topRow();
+  const leftColumn = host.model.leftColumn();
+  const row = Math.max(1, Math.min(lastRow, topRow + rowDelta));
+  const column = Math.max(1, Math.min(lastColumn, leftColumn + columnDelta));
+  if (row === topRow && column === leftColumn) return;
+  host.model.setTopLeftVisibleCell(row, column);
+  drawWorkbook(host);
 }
 
 function messageFromError(error: unknown): string {
@@ -16,62 +81,91 @@ function messageFromError(error: unknown): string {
 function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const workbookRef = useRef<Workbook | null>(null);
-  const [ready, setReady] = useState(false);
+  const hostRef = useRef<WorkbookHost | null>(null);
   const [loading, setLoading] = useState(false);
-  const [sheets, setSheets] = useState<SheetTab[]>([]);
-  const [selectedSheet, setSelectedSheet] = useState(0);
-  const [workbookName, setWorkbookName] = useState("Example workbook");
+  const [workbookState, setWorkbookState] = useState<ReturnType<typeof readWorkbook> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const ready = workbookState !== null;
+  const { name: workbookName, selectedSheet, sheets } = workbookState ?? {
+    name: sampleName,
+    selectedSheet: 0,
+    sheets: [],
+  };
 
-  const refreshWorkbook = (workbook: Workbook) => {
-    setSheets(workbook.getSheets());
-    setSelectedSheet(workbook.selectedSheet());
-    setWorkbookName(workbook.workbookName());
+  const changeWorkbook = (host: WorkbookHost, change: () => void) => {
+    try {
+      change();
+      setWorkbookState(readWorkbook(host.model));
+      drawWorkbook(host);
+      setError(null);
+    } catch (workbookError) {
+      setError(messageFromError(workbookError));
+    }
   };
 
   useEffect(() => {
     let cancelled = false;
-    let observer: ResizeObserver | undefined;
-    let onWindowResize: (() => void) | undefined;
-    let onFontsLoaded: (() => void) | undefined;
+    let renderer: WorksheetRenderer | undefined;
+    let cleanupCanvas: (() => void) | undefined;
 
     const start = async () => {
       try {
         await init();
-        if (cancelled || !canvasRef.current) return;
-
         const canvas = canvasRef.current;
-        const workbook = new Workbook(canvas);
-        workbookRef.current = workbook;
-        refreshWorkbook(workbook);
+        if (cancelled || !canvas) return;
+
+        renderer = new WorksheetRenderer(canvas);
+        const host: WorkbookHost = {
+          model: sampleWorkbook(),
+          renderer,
+          workbookId: 1n,
+          revision: 0n,
+        };
+        hostRef.current = host;
+        setWorkbookState(readWorkbook(host.model));
 
         const resizeCanvas = () => {
+          if (cancelled) return;
           try {
             const { width, height } = canvas.getBoundingClientRect();
-            if (width > 0 && height > 0) {
-              workbook.resize(width, height, window.devicePixelRatio || 1);
-            }
+            host.renderer.resize(width, height, window.devicePixelRatio || 1);
+            drawWorkbook(host);
           } catch (resizeError) {
             setError(messageFromError(resizeError));
           }
         };
-
-        observer = new ResizeObserver(resizeCanvas);
-        observer.observe(canvas);
-        onWindowResize = resizeCanvas;
-        window.addEventListener("resize", resizeCanvas);
-        onFontsLoaded = () => {
+        const onFontsLoaded = () => {
+          if (cancelled) return;
           try {
-            workbook.fontsChanged();
+            host.renderer.fontsChanged();
+            drawWorkbook(host);
           } catch (fontError) {
             setError(messageFromError(fontError));
           }
         };
+        const onWheel = (event: WheelEvent) => {
+          try {
+            scrollWorkbook(host, event);
+            setError(null);
+          } catch (scrollError) {
+            setError(messageFromError(scrollError));
+          }
+        };
+
+        const observer = new ResizeObserver(resizeCanvas);
+        observer.observe(canvas);
+        window.addEventListener("resize", resizeCanvas);
         document.fonts.addEventListener("loadingdone", onFontsLoaded);
         document.fonts.addEventListener("loadingerror", onFontsLoaded);
+        canvas.addEventListener("wheel", onWheel, { passive: false });
+        cleanupCanvas = () => {
+          observer.disconnect();
+          window.removeEventListener("resize", resizeCanvas);
+          document.fonts.removeEventListener("loadingdone", onFontsLoaded);
+          document.fonts.removeEventListener("loadingerror", onFontsLoaded);
+          canvas.removeEventListener("wheel", onWheel);
+        };
         resizeCanvas();
-        setReady(true);
       } catch (initializationError) {
         setError(messageFromError(initializationError));
       }
@@ -80,84 +174,66 @@ function App() {
     void start();
     return () => {
       cancelled = true;
-      observer?.disconnect();
-      if (onWindowResize) window.removeEventListener("resize", onWindowResize);
-      if (onFontsLoaded) {
-        document.fonts.removeEventListener("loadingdone", onFontsLoaded);
-        document.fonts.removeEventListener("loadingerror", onFontsLoaded);
-      }
-      workbookRef.current = null;
+      cleanupCanvas?.();
+      const host = hostRef.current;
+      hostRef.current = null;
+      host?.model.free();
+      renderer?.free();
     };
   }, []);
 
   const openWorkbook = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
     const file = input.files?.[0];
-    if (!file || !workbookRef.current) return;
+    const host = hostRef.current;
+    if (!file || !host) return;
 
     setError(null);
     setLoading(true);
+    let imported: Model | undefined;
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const workbook = workbookRef.current;
-      workbook.loadXlsx(bytes, file.name);
-      refreshWorkbook(workbook);
+      if (hostRef.current !== host) return;
+
+      imported = Model.fromXlsx(bytes, file.name, "en", "UTC", "en");
+      const state = readWorkbook(imported);
+      const firstVisible = state.sheets[0];
+      if (!firstVisible) throw new Error("Workbook has no visible sheets.");
+      imported.setSelectedSheet(firstVisible.index);
+
+      const previous = host.model;
+      host.model = imported;
+      host.workbookId += 1n;
+      host.revision = 0n;
+      imported = undefined;
+      previous.free();
+
+      setWorkbookState({ ...state, selectedSheet: firstVisible.index });
+      drawWorkbook(host);
     } catch (loadError) {
-      setError(messageFromError(loadError));
+      if (hostRef.current === host) setError(messageFromError(loadError));
     } finally {
-      setLoading(false);
-      input.value = "";
+      imported?.free();
+      if (hostRef.current === host) {
+        setLoading(false);
+        input.value = "";
+      }
     }
   };
 
   const selectSheet = (index: number) => {
-    const workbook = workbookRef.current;
-    if (!workbook) return;
-
-    try {
-      workbook.selectSheet(index);
-      setSelectedSheet(workbook.selectedSheet());
-      setError(null);
-    } catch (selectionError) {
-      setError(messageFromError(selectionError));
-    }
+    const host = hostRef.current;
+    if (!host) return;
+    changeWorkbook(host, () => host.model.setSelectedSheet(index));
   };
 
   const addSheet = () => {
-    const workbook = workbookRef.current;
-    if (!workbook) return;
-
-    try {
-      workbook.addSheet();
-      refreshWorkbook(workbook);
-      setError(null);
-    } catch (sheetError) {
-      setError(messageFromError(sheetError));
-    }
-  };
-
-  const scrollGrid = (event: WheelEvent<HTMLCanvasElement>) => {
-    event.preventDefault();
-    const workbook = workbookRef.current;
-    if (!workbook) return;
-
-    const scale = event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? 20 : 1 / 24;
-    const step = (delta: number) =>
-      delta === 0
-        ? 0
-        : Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) * scale));
-    const verticalDelta = step(event.deltaY);
-    const horizontalDelta = step(event.deltaX);
-    const rowDelta = event.shiftKey ? 0 : verticalDelta;
-    const columnDelta = event.shiftKey ? verticalDelta || horizontalDelta : horizontalDelta;
-
-    if (rowDelta === 0 && columnDelta === 0) return;
-    try {
-      workbook.scrollBy(rowDelta, columnDelta);
-      setError(null);
-    } catch (scrollError) {
-      setError(messageFromError(scrollError));
-    }
+    const host = hostRef.current;
+    if (!host) return;
+    changeWorkbook(host, () => {
+      host.model.newSheet();
+      host.revision += 1n;
+    });
   };
 
   return (
@@ -205,7 +281,6 @@ function App() {
         <canvas
           ref={canvasRef}
           aria-label={`${workbookName} worksheet`}
-          onWheel={scrollGrid}
         />
       </section>
 
