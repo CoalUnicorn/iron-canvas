@@ -133,16 +133,16 @@ impl CfDecorationPaint {
         if self.hides_value() {
             return 0;
         }
-        let Some((slot_left, _, size)) = icon_slot(rect) else {
+        let Some(slot) = Slot::inside(rect) else {
             return 0;
         };
-        let offset = slot_left - rect.left();
+        let offset = slot.left - rect.left();
         let count = self.glyph_count();
         if count == 0 {
             0
         } else {
             offset
-                .saturating_add(count.saturating_mul(size))
+                .saturating_add(count.saturating_mul(slot.size))
                 .min(rect.width)
         }
     }
@@ -162,45 +162,29 @@ impl CfDecorationPaint {
     /// Paint every present decoration over the already-filled cell `rect`,
     /// purely in `Painter` primitives. The renderer owns CF geometry so the
     /// backend stays primitive-only: data bars become a solid or gradient
-    /// rects; icons and ratings become path and circle primitives.
+    /// rect; icons and ratings become path and circle primitives.
     pub(crate) fn paint(&self, painter: &mut SceneBuilder, rect: PixelRect) {
         // Background to foreground: the bar must not cover the glyphs.
         if let Some(bar) = &self.data_bar {
-            paint_data_bar(painter, rect, bar);
+            bar.paint(painter, rect);
         }
-        let Some((mut left, top, size)) = icon_slot(rect) else {
+        let Some(mut slot) = Slot::inside(rect) else {
             return;
         };
         let inner = rect.inset(CF_INSET, CF_INSET);
-        let needs_clip =
-            left.saturating_add(self.glyph_count().saturating_mul(size)) > inner.right();
+        let needs_clip = slot
+            .left
+            .saturating_add(self.glyph_count().saturating_mul(slot.size))
+            > inner.right();
         if needs_clip {
             painter.push_clip(inner);
         }
         if let Some(icon) = &self.icon {
-            paint_glyph(painter, icon.glyph.clone(), left, top, size, &icon.color);
-            left = left.saturating_add(size);
+            icon.paint(painter, slot);
+            slot.left = slot.left.saturating_add(slot.size);
         }
         if let Some(rating) = &self.rating {
-            match &rating.style {
-                Icon::Circle => {
-                    if left < inner.right()
-                        && let Some(fraction) = circle_rating_fraction(rating.count, rating.max)
-                    {
-                        paint_circle_rating(painter, left, top, size, fraction, &rating.color);
-                    }
-                }
-                glyph => {
-                    let def = rating_def(glyph.clone());
-                    for i in 0..count_as_i32(rating.count) {
-                        let glyph_left = left.saturating_add(i.saturating_mul(size));
-                        if glyph_left >= inner.right() {
-                            break;
-                        }
-                        paint_def(painter, &def, glyph_left, top, size, &rating.color);
-                    }
-                }
-            }
+            rating.paint(painter, slot, inner.right());
         }
         if needs_clip {
             painter.pop_clip();
@@ -223,6 +207,58 @@ const ICON_LEFT_MARGIN: i32 = 3;
 /// How far the gradient's axis-side stop is lightened toward white. Excel's
 /// gradient data bars run the same hue from the tip to the axis.
 const GRADIENT_LIGHTEN: f64 = 0.6;
+
+/// Vertical padding of a data bar inside its inner rect, as a fraction of the
+/// inner height.
+const BAR_VERTICAL_PAD_FACTOR: f64 = 0.15;
+
+/// Minimum vertical padding of a data bar, in pixels.
+const BAR_MIN_VERTICAL_PAD: i32 = 2;
+
+/// Radius of a circle rating as a fraction of its slot size.
+const CIRCLE_RADIUS_FACTOR: f64 = 0.42;
+
+/// Stroke width of a circle rating outline as a fraction of its slot size.
+const CIRCLE_STROKE_FACTOR: f64 = 0.06;
+
+/// Pixel box for one conditional-formatting glyph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Slot {
+    left: i32,
+    top: i32,
+    size: i32,
+}
+
+impl Slot {
+    /// The icon/rating slot inside `rect`, or `None` when the cell is too
+    /// small to hold one.
+    fn inside(rect: PixelRect) -> Option<Self> {
+        let inner = inner_rect(rect)?;
+        let size = CF_ICON_AREA_WIDTH.min(inner.height);
+        (size > 0).then_some(Self {
+            left: inner.left().saturating_add(ICON_LEFT_MARGIN),
+            top: inner.top().saturating_add((inner.height - size) / 2),
+            size,
+        })
+    }
+
+    /// The same slot shifted right by `index` glyph widths.
+    fn nth(self, index: i32) -> Self {
+        Self {
+            left: self.left.saturating_add(index.saturating_mul(self.size)),
+            ..self
+        }
+    }
+}
+
+/// Inner area of a CF decoration rect, or `None` when the inset leaves no room.
+fn inner_rect(rect: PixelRect) -> Option<PixelRect> {
+    if rect.width <= 2 * CF_INSET || rect.height <= 2 * CF_INSET {
+        return None;
+    }
+    let inner = rect.inset(CF_INSET, CF_INSET);
+    (inner.width > 0 && inner.height > 0).then_some(inner)
+}
 
 fn light_color(color: &str) -> Rc<str> {
     let hex = color.trim_start_matches('#');
@@ -250,126 +286,106 @@ fn count_as_i32(count: u32) -> i32 {
     i32::try_from(count).unwrap_or(i32::MAX)
 }
 
-/// The icon/rating slot inside `rect`: `(left, top, size)` in pixels, or
-/// `None` when the cell is too small to hold one.
-fn icon_slot(rect: PixelRect) -> Option<(i32, i32, i32)> {
-    if rect.width <= 2 * CF_INSET || rect.height <= 2 * CF_INSET {
-        return None;
-    }
-    let inner = rect.inset(CF_INSET, CF_INSET);
-    if inner.width <= 0 || inner.height <= 0 {
-        return None;
-    }
-    let size = CF_ICON_AREA_WIDTH.min(inner.height);
-    if size <= 0 {
-        return None;
-    }
-    Some((
-        inner.left() + ICON_LEFT_MARGIN,
-        inner.top() + (inner.height - size) / 2,
-        size,
-    ))
-}
-
-/// Paint a data bar: a solid or horizontal-gradient rect spanning the zero
-/// axis and the value endpoint, colored by the endpoint's side of the axis.
-fn paint_data_bar(painter: &mut SceneBuilder, rect: PixelRect, bar: &CfDataBarPaint) {
-    if rect.width <= 2 * CF_INSET || rect.height <= 2 * CF_INSET {
-        return;
-    }
-    let inner = rect.inset(CF_INSET, CF_INSET);
-    if inner.width <= 0 || inner.height <= 0 {
-        return;
-    }
-    let pad_y = ((f64::from(inner.height) * 0.15).round() as i32).max(2);
-    let bar_height = inner.height - pad_y * 2;
-    if bar_height <= 0 {
-        return;
-    }
-    let width = f64::from(inner.width);
-    let axis_x = inner.left() + (bar.axis_position * width).round() as i32;
-    let value_x = inner.left() + (bar.value * width).round() as i32;
-    let positive_side = bar.value >= bar.axis_position;
-    let (left, right) = if positive_side {
-        (axis_x, value_x)
-    } else {
-        (value_x, axis_x)
-    };
-    let bar_width = right - left;
-    // Zero-length bar (including a zero value on a split axis): draw nothing.
-    if bar_width <= 0 {
-        return;
-    }
-    let bar_rect = PixelRect {
-        top_left: Point {
-            x: left,
-            y: inner.top() + pad_y,
-        },
-        width: bar_width,
-        height: bar_height,
-    };
-    if bar.is_gradient && bar_width > 1 {
-        // Axial side is lighter, the tip keeps the full color.
-        let (from, to): (&str, &str) = if positive_side {
-            (&bar.positive_light, &bar.positive)
-        } else {
-            (&bar.negative, &bar.negative_light)
+impl CfDataBarPaint {
+    /// Paint the bar: a solid or horizontal-gradient rect spanning the zero
+    /// axis and the value endpoint, colored by the endpoint's side of the axis.
+    fn paint(&self, painter: &mut SceneBuilder, rect: PixelRect) {
+        let Some(inner) = inner_rect(rect) else {
+            return;
         };
-        painter.rect_fill_hgradient(bar_rect, from, to);
-    } else {
-        let solid = if positive_side {
-            &bar.positive
+        let pad_y = ((f64::from(inner.height) * BAR_VERTICAL_PAD_FACTOR).round() as i32)
+            .max(BAR_MIN_VERTICAL_PAD);
+        let bar_height = inner.height - pad_y * 2;
+        if bar_height <= 0 {
+            return;
+        }
+        let width = f64::from(inner.width);
+        let axis_x = inner.left() + (self.axis_position * width).round() as i32;
+        let value_x = inner.left() + (self.value * width).round() as i32;
+        let positive_side = self.value >= self.axis_position;
+        let (left, right) = if positive_side {
+            (axis_x, value_x)
         } else {
-            &bar.negative
+            (value_x, axis_x)
         };
-        painter.rect_fill(bar_rect, solid);
+        let bar_width = right - left;
+        // Zero-length bar (including a zero value on a split axis): draw nothing.
+        if bar_width <= 0 {
+            return;
+        }
+        let bar_rect = PixelRect {
+            top_left: Point {
+                x: left,
+                y: inner.top() + pad_y,
+            },
+            width: bar_width,
+            height: bar_height,
+        };
+        if self.is_gradient && bar_width > 1 {
+            // Axial side is lighter, the tip keeps the full color.
+            let (from, to): (&str, &str) = if positive_side {
+                (&self.positive_light, &self.positive)
+            } else {
+                (&self.negative, &self.negative_light)
+            };
+            painter.rect_fill_hgradient(bar_rect, from, to);
+        } else {
+            let solid = if positive_side {
+                &self.positive
+            } else {
+                &self.negative
+            };
+            painter.rect_fill(bar_rect, solid);
+        }
     }
 }
 
-/// The shared unit-box definition for an icon glyph.
-///
-/// The exhaustive `Icon` dispatch lives here: it selects a definition
-/// from [`shape::cf`]. Icon geometry is backend-neutral vector work: no font,
-/// no glyph asset, no browser-only API.
-///
-/// Crate-visible for the glyph capacity tests.
-pub(crate) fn glyph_def(glyph: Icon) -> GlyphDef {
-    match glyph {
-        Icon::ArrowUp => cf::arrow(-FRAC_PI_2),
-        Icon::ArrowRight => cf::arrow(0.0),
-        Icon::ArrowDown => cf::arrow(FRAC_PI_2),
-        Icon::ArrowAngleUp => cf::arrow(-FRAC_PI_4),
-        Icon::ArrowAngleDown => cf::arrow(FRAC_PI_4),
-        Icon::Circle => cf::CIRCLE,
-        Icon::TriangleUp => cf::triangle(cf::TriangleStyle::Chevron, 0.0),
-        Icon::TriangleDown => cf::triangle(cf::TriangleStyle::Chevron, PI),
-        Icon::TriangleUpFilled => cf::triangle(cf::TriangleStyle::Filled, 0.0),
-        Icon::TriangleDownFilled => cf::triangle(cf::TriangleStyle::Filled, PI),
-        Icon::FlatRectangle => cf::FLAT_RECTANGLE,
-        Icon::Rhombus => cf::RHOMBUS,
-        Icon::Flag => cf::FLAG,
-        Icon::Check => cf::CHECK,
-        Icon::Cross => cf::CROSS,
-        Icon::Exclamation => cf::EXCLAMATION,
-        Icon::Star => cf::STAR,
-        Icon::Heart => cf::HEART,
-        Icon::ThumbsUp => cf::THUMBS_UP,
-        Icon::ThumbsDown => cf::THUMBS_DOWN,
+impl GlyphDef {
+    /// The shared unit-box definition for an icon glyph.
+    ///
+    /// The exhaustive `Icon` dispatch lives here: it selects a definition
+    /// from [`shape::cf`]. Icon geometry is backend-neutral vector work: no
+    /// font, no glyph asset, no browser-only API.
+    ///
+    /// Crate-visible for the glyph capacity tests.
+    pub(crate) fn for_icon(glyph: Icon) -> Self {
+        match glyph {
+            Icon::ArrowUp => cf::arrow(-FRAC_PI_2),
+            Icon::ArrowRight => cf::arrow(0.0),
+            Icon::ArrowDown => cf::arrow(FRAC_PI_2),
+            Icon::ArrowAngleUp => cf::arrow(-FRAC_PI_4),
+            Icon::ArrowAngleDown => cf::arrow(FRAC_PI_4),
+            Icon::Circle => cf::CIRCLE,
+            Icon::TriangleUp => cf::triangle(cf::TriangleStyle::Chevron, 0.0),
+            Icon::TriangleDown => cf::triangle(cf::TriangleStyle::Chevron, PI),
+            Icon::TriangleUpFilled => cf::triangle(cf::TriangleStyle::Filled, 0.0),
+            Icon::TriangleDownFilled => cf::triangle(cf::TriangleStyle::Filled, PI),
+            Icon::FlatRectangle => cf::FLAT_RECTANGLE,
+            Icon::Rhombus => cf::RHOMBUS,
+            Icon::Flag => cf::FLAG,
+            Icon::Check => cf::CHECK,
+            Icon::Cross => cf::CROSS,
+            Icon::Exclamation => cf::EXCLAMATION,
+            Icon::Star => cf::STAR,
+            Icon::Heart => cf::HEART,
+            Icon::ThumbsUp => cf::THUMBS_UP,
+            Icon::ThumbsDown => cf::THUMBS_DOWN,
+        }
     }
-}
 
-/// Rating glyph definition. Ratings reuse the icon definitions, except the
-/// flat bar: the renderer tiles one copy per rating point, so that glyph uses
-/// the padded `RATING_BAR` and neighbouring points stay separate.
-fn rating_def(glyph: Icon) -> GlyphDef {
-    match glyph {
-        Icon::FlatRectangle => cf::RATING_BAR,
-        other => glyph_def(other),
+    /// Rating glyph definition. Ratings reuse the icon definitions, except the
+    /// flat bar: the renderer tiles one copy per rating point, so that glyph
+    /// uses the padded `RATING_BAR` and neighbouring points stay separate.
+    fn for_rating(glyph: Icon) -> Self {
+        match glyph {
+            Icon::FlatRectangle => cf::RATING_BAR,
+            other => Self::for_icon(other),
+        }
     }
 }
 
 /// Every `Icon` variant the renderer lowers. The glyph capacity tests use this
-/// list, so the two cannot drift. `glyph_def` makes a new variant a build
+/// list, so the two cannot drift. `for_icon` makes a new variant a build
 /// error; this list makes the geometry checks see it.
 #[cfg(test)]
 pub(crate) const ALL_ICONS: [Icon; 20] = [
@@ -395,147 +411,161 @@ pub(crate) const ALL_ICONS: [Icon; 20] = [
     Icon::ThumbsDown,
 ];
 
-/// Map the engine's quarter-circle threshold count to a filled fraction.
-///
-/// IronCalc counts passed thresholds from zero. Counts zero and one select the
-/// lowest, empty-circle tier. Later tiers add one quarter, up to a full circle.
-fn circle_rating_fraction(count: u32, max: u32) -> Option<f64> {
-    if max == 0 {
-        return None;
+impl CfRatingPaint {
+    /// Map the engine's quarter-circle threshold count to a filled fraction.
+    ///
+    /// IronCalc counts passed thresholds from zero. Counts zero and one select
+    /// the lowest, empty-circle tier. Later tiers add one quarter, up to a full
+    /// circle.
+    fn fraction(&self) -> Option<f64> {
+        if self.max == 0 {
+            return None;
+        }
+        if self.max == 1 {
+            return Some(f64::from(self.count > 0));
+        }
+        let tier = self.count.saturating_sub(1).min(self.max - 1);
+        Some(f64::from(tier) / f64::from(self.max - 1))
     }
-    if max == 1 {
-        return Some(f64::from(count > 0));
-    }
-    let tier = count.saturating_sub(1).min(max - 1);
-    Some(f64::from(tier) / f64::from(max - 1))
-}
 
-/// Paint one circle rating as a filled sector inside a stroked circle.
-fn paint_circle_rating(
-    painter: &mut SceneBuilder,
-    left: i32,
-    top: i32,
-    size: i32,
-    fraction: f64,
-    color: &str,
-) {
-    if size <= 0 {
-        return;
+    /// Paint the rating starting at `slot` and stop before `right`.
+    fn paint(&self, painter: &mut SceneBuilder, slot: Slot, right: i32) {
+        match &self.style {
+            Icon::Circle => {
+                if slot.left < right
+                    && let Some(fraction) = self.fraction()
+                {
+                    self.paint_circle(painter, slot, fraction);
+                }
+            }
+            glyph => {
+                let def = GlyphDef::for_rating(glyph.clone());
+                for i in 0..count_as_i32(self.count) {
+                    let glyph_slot = slot.nth(i);
+                    if glyph_slot.left >= right {
+                        break;
+                    }
+                    def.paint(painter, glyph_slot, &self.color);
+                }
+            }
+        }
     }
-    let center = PointF::new(
-        f64::from(left) + f64::from(size) / 2.0,
-        f64::from(top) + f64::from(size) / 2.0,
-    );
-    let radius = f64::from(size) * 0.42;
-    let start_angle = -FRAC_PI_2;
-    let fill = color;
-    if fraction >= 1.0 {
-        painter.fill_circle(center.x, center.y, radius, fill);
-    } else if fraction > 0.0 {
-        let arc = ArcSpec::new(
-            center,
-            radius,
-            start_angle,
-            std::f64::consts::TAU * fraction,
+
+    /// Paint one circle rating as a filled sector inside a stroked circle.
+    fn paint_circle(&self, painter: &mut SceneBuilder, slot: Slot, fraction: f64) {
+        if slot.size <= 0 {
+            return;
+        }
+        let center = PointF::new(
+            f64::from(slot.left) + f64::from(slot.size) / 2.0,
+            f64::from(slot.top) + f64::from(slot.size) / 2.0,
         );
-        let start = arc.start_point();
-        let sector = [
-            PathCmd::Move(center),
-            PathCmd::Line(start),
-            PathCmd::Arc(arc),
+        let radius = f64::from(slot.size) * CIRCLE_RADIUS_FACTOR;
+        let start_angle = -FRAC_PI_2;
+        let fill = &self.color;
+        if fraction >= 1.0 {
+            painter.fill_circle(center.x, center.y, radius, fill);
+        } else if fraction > 0.0 {
+            let arc = ArcSpec::new(
+                center,
+                radius,
+                start_angle,
+                std::f64::consts::TAU * fraction,
+            );
+            let start = arc.start_point();
+            let sector = [
+                PathCmd::Move(center),
+                PathCmd::Line(start),
+                PathCmd::Arc(arc),
+                PathCmd::Close,
+            ];
+            painter.fill_path(&Path::new(&sector), fill);
+        }
+
+        let outline = ArcSpec::new(center, radius, 0.0, std::f64::consts::TAU);
+        let circle = [
+            PathCmd::Move(outline.start_point()),
+            PathCmd::Arc(outline),
             PathCmd::Close,
         ];
-        painter.fill_path(&Path::new(&sector), fill);
+        let style = StrokeStyle {
+            width: (f64::from(slot.size) * CIRCLE_STROKE_FACTOR).max(1.0),
+            cap: LineCap::Butt,
+            join: LineJoin::Round,
+            miter_limit: DEFAULT_MITER_LIMIT,
+            dash: &[],
+        };
+        painter.stroke_path(&Path::new(&circle), fill, &style);
     }
-
-    let outline = ArcSpec::new(center, radius, 0.0, std::f64::consts::TAU);
-    let circle = [
-        PathCmd::Move(outline.start_point()),
-        PathCmd::Arc(outline),
-        PathCmd::Close,
-    ];
-    let style = StrokeStyle {
-        width: (f64::from(size) * 0.06).max(1.0),
-        cap: LineCap::Butt,
-        join: LineJoin::Round,
-        miter_limit: DEFAULT_MITER_LIMIT,
-        dash: &[],
-    };
-    painter.stroke_path(&Path::new(&circle), fill, &style);
 }
 
-/// Paint one glyph into the `size`×`size` box at `(left, top)`.
-///
-/// The glyph box is square, so the uniform fit fills it. The definition's
-/// rotation turns the placed geometry around the box centre.
-fn paint_glyph(
-    painter: &mut SceneBuilder,
-    glyph: Icon,
-    left: i32,
-    top: i32,
-    size: i32,
-    color: &str,
-) {
-    let def = glyph_def(glyph);
-    paint_def(painter, &def, left, top, size, color);
+impl CfIconPaint {
+    /// Paint one glyph into the `size`×`size` box at `(left, top)`.
+    ///
+    /// The glyph box is square, so the uniform fit fills it. The definition's
+    /// rotation turns the placed geometry around the box centre.
+    fn paint(&self, painter: &mut SceneBuilder, slot: Slot) {
+        GlyphDef::for_icon(self.glyph.clone()).paint(painter, slot, &self.color);
+    }
 }
 
-/// Place `def` into the `size`×`size` box at `(left, top)` and paint each part.
-fn paint_def(
-    painter: &mut SceneBuilder,
-    def: &GlyphDef,
-    left: i32,
-    top: i32,
-    size: i32,
-    color: &str,
-) {
-    if size <= 0 {
-        return;
-    }
-    let size = f64::from(size);
-    let Some(place) = Placement::fit(f64::from(left), f64::from(top), size, size, def.rotation)
-    else {
-        return;
-    };
-    // One bounded stack buffer, reused by every part: no per-glyph `Vec`.
-    let mut buf = [PathCmd::Close; cf::MAX_PART_CMDS];
-    for part in def.parts {
-        match part {
-            GlyphPart::Poly(vertices) => {
-                let Some(n) = place.emit_poly(vertices, &mut buf) else {
-                    debug_assert!(false, "a glyph part exceeds MAX_PART_CMDS");
-                    continue;
-                };
-                painter.fill_path(&Path::new(&buf[..n]), color);
-            }
-            GlyphPart::Segment { from, to, half } => {
-                let a = place.point(PointF::new(from.0, from.1));
-                let b = place.point(PointF::new(to.0, to.1));
-                if (b.x - a.x).hypot(b.y - a.y) <= f64::EPSILON {
-                    continue;
+impl GlyphDef {
+    /// Place this definition into the `size`×`size` box at `(left, top)` and
+    /// paint each part.
+    fn paint(&self, painter: &mut SceneBuilder, slot: Slot, color: &str) {
+        if slot.size <= 0 {
+            return;
+        }
+        let size = f64::from(slot.size);
+        let Some(place) = Placement::fit(
+            f64::from(slot.left),
+            f64::from(slot.top),
+            size,
+            size,
+            self.rotation,
+        ) else {
+            return;
+        };
+        // One bounded stack buffer, reused by every part: no per-glyph `Vec`.
+        let mut buf = [PathCmd::Close; cf::MAX_PART_CMDS];
+        for part in self.parts {
+            match part {
+                GlyphPart::Poly(vertices) => {
+                    let Some(n) = place.emit_poly(vertices, &mut buf) else {
+                        debug_assert!(false, "a glyph part exceeds MAX_PART_CMDS");
+                        continue;
+                    };
+                    painter.fill_path(&Path::new(&buf[..n]), color);
                 }
-                buf[0] = PathCmd::Move(a);
-                buf[1] = PathCmd::Line(b);
-                let style = StrokeStyle {
-                    width: 2.0 * place.length(*half),
-                    cap: LineCap::Butt,
-                    join: LineJoin::Miter,
-                    miter_limit: DEFAULT_MITER_LIMIT,
-                    dash: &[],
-                };
-                painter.stroke_path(&Path::new(&buf[..2]), color, &style);
-            }
-            GlyphPart::Circle { radius } => {
-                let c = place.point(PointF::new(0.5, 0.5));
-                painter.fill_circle(c.x, c.y, place.length(*radius), color);
-            }
-            GlyphPart::Star { inner } => {
-                let vertices = star_vertices(*inner);
-                let Some(n) = place.emit_poly(&vertices, &mut buf) else {
-                    debug_assert!(false, "the star exceeds MAX_PART_CMDS");
-                    continue;
-                };
-                painter.fill_path(&Path::new(&buf[..n]), color);
+                GlyphPart::Segment { from, to, half } => {
+                    let a = place.point(PointF::new(from.0, from.1));
+                    let b = place.point(PointF::new(to.0, to.1));
+                    if (b.x - a.x).hypot(b.y - a.y) <= f64::EPSILON {
+                        continue;
+                    }
+                    buf[0] = PathCmd::Move(a);
+                    buf[1] = PathCmd::Line(b);
+                    let style = StrokeStyle {
+                        width: 2.0 * place.length(*half),
+                        cap: LineCap::Butt,
+                        join: LineJoin::Miter,
+                        miter_limit: DEFAULT_MITER_LIMIT,
+                        dash: &[],
+                    };
+                    painter.stroke_path(&Path::new(&buf[..2]), color, &style);
+                }
+                GlyphPart::Circle { radius } => {
+                    let c = place.point(PointF::new(0.5, 0.5));
+                    painter.fill_circle(c.x, c.y, place.length(*radius), color);
+                }
+                GlyphPart::Star { inner } => {
+                    let vertices = star_vertices(*inner);
+                    let Some(n) = place.emit_poly(&vertices, &mut buf) else {
+                        debug_assert!(false, "the star exceeds MAX_PART_CMDS");
+                        continue;
+                    };
+                    painter.fill_path(&Path::new(&buf[..n]), color);
+                }
             }
         }
     }
@@ -558,6 +588,16 @@ mod tests {
     }
     fn model() -> UserModel<'static> {
         UserModel::new_empty("cf", "en", "UTC", "en").unwrap()
+    }
+    fn fraction(count: u32, max: u32) -> Option<f64> {
+        CfRatingPaint {
+            style: Icon::Circle,
+            color: String::new(),
+            count,
+            max,
+            show_value: true,
+        }
+        .fraction()
     }
     fn extended() -> ExtendedStyle {
         ExtendedStyle {
@@ -710,9 +750,9 @@ mod tests {
     }
     #[test]
     fn circle_rating_uses_threshold_quarters() {
-        assert_eq!(circle_rating_fraction(1, 5), Some(0.0));
-        assert_eq!(circle_rating_fraction(2, 5), Some(0.25));
-        assert_eq!(circle_rating_fraction(5, 5), Some(1.0));
-        assert_eq!(circle_rating_fraction(2, 0), None);
+        assert_eq!(fraction(1, 5), Some(0.0));
+        assert_eq!(fraction(2, 5), Some(0.25));
+        assert_eq!(fraction(5, 5), Some(1.0));
+        assert_eq!(fraction(2, 0), None);
     }
 }

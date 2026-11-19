@@ -252,7 +252,7 @@ pub const THUMBS_DOWN: GlyphDef = GlyphDef {
 fn all_glyphs() -> Vec<GlyphDef> {
     let mut defs: Vec<GlyphDef> = super::cf::ALL_ICONS
         .into_iter()
-        .map(super::cf::glyph_def)
+        .map(GlyphDef::for_icon)
         .collect();
     defs.push(RATING_BAR);
     defs
