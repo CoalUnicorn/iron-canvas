@@ -13,53 +13,35 @@ use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{CanvasMetrics, CanvasSize, CanvasTheme, CellCoord};
 use iron_canvas_ironcalc::{SheetIndex, WorksheetViewport};
 use ironcalc_base::UserModel;
-use self_cell::self_cell;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
-
-/// Strings that the engine borrows for the workbook lifetime.
-struct ModelStrings {
-    name: String,
-    locale: String,
-    timezone: String,
-    language: String,
-}
-
-self_cell!(
-    struct OwnedModel {
-        owner: Box<ModelStrings>,
-
-        #[covariant]
-        dependent: UserModel,
-    }
-);
 
 /// A workbook owned by the WebAssembly module.
 #[wasm_bindgen]
 pub struct Model {
-    inner: OwnedModel,
+    inner: UserModel<'static>,
 }
 
 #[wasm_bindgen]
 impl Model {
     #[wasm_bindgen(constructor)]
     pub fn new(name: &str, locale: &str, timezone: &str, language: &str) -> Result<Model, JsValue> {
-        let strings = Box::new(ModelStrings {
-            name: name.to_owned(),
-            locale: locale.to_owned(),
-            timezone: timezone.to_owned(),
-            language: language.to_owned(),
-        });
-        let inner = OwnedModel::try_new(strings, |strings| {
-            UserModel::new_empty(
-                &strings.name,
-                &strings.locale,
-                &strings.timezone,
-                &strings.language,
-            )
+        // The engine borrows the language from its static tables. Pass the
+        // static language ID and set the remaining owned settings after
+        // construction, so the model never borrows a JavaScript string.
+        let mut model =
+            ironcalc_base::Model::new_empty("", "en", "UTC", static_language(language)?)
+                .map_err(|error| JsValue::from_str(&error))?;
+        model.workbook.name = name.to_owned();
+        model
+            .set_locale(locale)
+            .map_err(|error| JsValue::from_str(&error))?;
+        model
+            .set_timezone(timezone)
+            .map_err(|error| JsValue::from_str(&error))?;
+        Ok(Self {
+            inner: UserModel::from_model(model),
         })
-        .map_err(|error| JsValue::from_str(&error))?;
-        Ok(Self { inner })
     }
 
     /// Load a workbook from the bytes of an `.xlsx` file.
@@ -73,18 +55,11 @@ impl Model {
     ) -> Result<Model, JsValue> {
         let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, locale, timezone)
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        let strings = Box::new(ModelStrings {
-            name: name.to_owned(),
-            locale: locale.to_owned(),
-            timezone: timezone.to_owned(),
-            language: language.to_owned(),
-        });
-        let inner = OwnedModel::try_new(strings, |strings| {
-            let model = ironcalc_base::Model::from_workbook(workbook, &strings.language)?;
-            Ok::<_, String>(UserModel::from_model(model))
+        let model = ironcalc_base::Model::from_workbook(workbook, static_language(language)?)
+            .map_err(|error| JsValue::from_str(&error))?;
+        Ok(Self {
+            inner: UserModel::from_model(model),
         })
-        .map_err(|error| JsValue::from_str(&error))?;
-        Ok(Self { inner })
     }
 
     #[wasm_bindgen(js_name = "setUserInput")]
@@ -96,7 +71,7 @@ impl Model {
         value: &str,
     ) -> Result<(), JsValue> {
         self.inner
-            .with_dependent_mut(|_owner, inner| inner.set_user_input(sheet, row, column, value))
+            .set_user_input(sheet, row, column, value)
             .map_err(|error| JsValue::from_str(&error))
     }
 
@@ -104,38 +79,35 @@ impl Model {
     #[wasm_bindgen(js_name = "newSheet")]
     pub fn new_sheet(&mut self) -> Result<(), JsValue> {
         self.inner
-            .with_dependent_mut(|_owner, inner| inner.new_sheet())
+            .new_sheet()
             .map_err(|error| JsValue::from_str(&error))
     }
 
     #[wasm_bindgen(js_name = "selectedSheet")]
     pub fn selected_sheet(&self) -> u32 {
-        self.inner.borrow_dependent().get_selected_sheet()
+        self.inner.get_selected_sheet()
     }
 
     #[wasm_bindgen(js_name = "setSelectedSheet")]
     pub fn set_selected_sheet(&mut self, sheet: u32) -> Result<(), JsValue> {
         self.inner
-            .with_dependent_mut(|_owner, inner| inner.set_selected_sheet(sheet))
+            .set_selected_sheet(sheet)
             .map_err(|error| JsValue::from_str(&error))
     }
 
     #[wasm_bindgen(js_name = "name")]
     pub fn name(&self) -> String {
-        self.inner.borrow_dependent().get_name()
+        self.inner.get_name()
     }
 
     #[wasm_bindgen(js_name = "sheetCount")]
     pub fn sheet_count(&self) -> usize {
-        self.inner
-            .borrow_dependent()
-            .get_worksheets_properties()
-            .len()
+        self.inner.get_worksheets_properties().len()
     }
 
     #[wasm_bindgen(js_name = "sheetName")]
     pub fn sheet_name(&self, index: usize) -> Result<String, JsValue> {
-        let properties = self.inner.borrow_dependent().get_worksheets_properties();
+        let properties = self.inner.get_worksheets_properties();
         let sheet = properties
             .get(index)
             .ok_or_else(|| JsValue::from_str(&format!("Invalid sheet index: {index}")))?;
@@ -144,7 +116,7 @@ impl Model {
 
     #[wasm_bindgen(js_name = "sheetIsVisible")]
     pub fn sheet_is_visible(&self, index: usize) -> Result<bool, JsValue> {
-        let properties = self.inner.borrow_dependent().get_worksheets_properties();
+        let properties = self.inner.get_worksheets_properties();
         let sheet = properties
             .get(index)
             .ok_or_else(|| JsValue::from_str(&format!("Invalid sheet index: {index}")))?;
@@ -153,28 +125,25 @@ impl Model {
 
     #[wasm_bindgen(js_name = "topRow")]
     pub fn top_row(&self) -> i32 {
-        self.inner.borrow_dependent().get_selected_view().top_row
+        self.inner.get_selected_view().top_row
     }
 
     #[wasm_bindgen(js_name = "leftColumn")]
     pub fn left_column(&self) -> i32 {
-        self.inner
-            .borrow_dependent()
-            .get_selected_view()
-            .left_column
+        self.inner.get_selected_view().left_column
     }
 
     #[wasm_bindgen(js_name = "setTopLeftVisibleCell")]
     pub fn set_top_left_visible_cell(&mut self, row: i32, column: i32) -> Result<(), JsValue> {
         self.inner
-            .with_dependent_mut(|_owner, inner| inner.set_top_left_visible_cell(row, column))
+            .set_top_left_visible_cell(row, column)
             .map_err(|error| JsValue::from_str(&error))
     }
 }
 
 impl Model {
-    fn user_model(&self) -> &UserModel<'_> {
-        self.inner.borrow_dependent()
+    fn user_model(&self) -> &UserModel<'static> {
+        &self.inner
     }
 }
 
@@ -285,6 +254,12 @@ impl WorksheetRenderer {
             .map(Some)
             .map_err(|error| JsValue::from_str(&format!("{error:?}")))
     }
+}
+
+fn static_language(language: &str) -> Result<&'static str, JsValue> {
+    let language = ironcalc_base::language::get_language(language)
+        .map_err(|error| JsValue::from_str(&error))?;
+    Ok(language.code.as_str())
 }
 
 #[cfg(all(test, target_arch = "wasm32"))]

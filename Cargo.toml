@@ -12,7 +12,6 @@ license = "MIT OR Apache-2.0"
 ironcalc_base = { version = "0.9.1", git = "https://github.com/ironcalc/IronCalc", rev = "b063c523df47413fbb26070545912485d9116e80" }
 ironcalc = { version = "0.9.1", git = "https://github.com/ironcalc/IronCalc", rev = "b063c523df47413fbb26070545912485d9116e80" }
 serde = { version = "1", features = ["derive"] }
-self_cell = "1.3"
 ttf-parser = "0.25.1"
 base64 = "0.22"
 

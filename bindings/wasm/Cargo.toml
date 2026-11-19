@@ -19,7 +19,6 @@ iron-canvas-core = { path = "../../crates/iron-canvas-core" }
 iron-canvas-ironcalc = { path = "../../crates/iron-canvas-ironcalc" }
 ironcalc = { workspace = true }
 ironcalc_base = { workspace = true }
-self_cell = { workspace = true }
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = [
     "Document",
