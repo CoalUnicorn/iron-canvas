@@ -1,12 +1,12 @@
 //! Merge-cell ranges, metadata filtering, geometry, and painting.
 
-use super::borders::{BorderPaint, GridEdges};
+use super::borders::paint_border_stroke;
 use super::*;
 use iron_canvas_core::{
     Axis, Point, Side,
     scene_geometry::{AxisCell, GridPane, GridRange},
 };
-use ironcalc_base::types::{Border, MergedCell};
+use ironcalc_base::types::MergedCell;
 use std::{collections::HashMap, ops::RangeInclusive};
 
 /// Logical grid range of an engine merged-cell record.
@@ -245,54 +245,67 @@ impl Attempt<'_, '_> {
         show_merge_grid: bool,
         passes: &mut ScenePasses,
     ) {
-        // IronCalc stores the border on each perimeter cell. Reuse the
-        // views fetched by the ordinary pass, including partial edges.
-        for row in pane.rows.iter() {
-            if !(range.first.row..=range.last.row).contains(&row.index) {
-                continue;
-            }
-            for col in pane.columns.iter() {
-                if !(range.first.col..=range.last.col).contains(&col.index) {
-                    continue;
-                }
+        let first_row = pane.rows.partition_point(|row| row.index < range.first.row);
+        let end_row = pane.rows.partition_point(|row| row.index <= range.last.row);
+        let first_col = pane
+            .columns
+            .partition_point(|col| col.index < range.first.col);
+        let end_col = pane
+            .columns
+            .partition_point(|col| col.index <= range.last.col);
+        let columns = &pane.columns[first_col..end_col];
+
+        // An interior row can supply only its left and right perimeter cells.
+        // A single-column merge supplies one cell with both edges.
+        let left = columns
+            .first()
+            .filter(|col| col.index == range.first.col)
+            .map_or(&[][..], std::slice::from_ref);
+        let right = columns
+            .last()
+            .filter(|col| col.index == range.last.col && col.index != range.first.col)
+            .map_or(&[][..], std::slice::from_ref);
+
+        for row in &pane.rows[first_row..end_row] {
+            let top = row.index == range.first.row;
+            let bottom = row.index == range.last.row;
+            let perimeter_columns = if top || bottom {
+                [columns, &[]]
+            } else {
+                [left, right]
+            };
+            for col in perimeter_columns.into_iter().flatten() {
                 let coord = CellCoord {
                     row: row.index,
                     col: col.index,
                 };
                 let view = self.sources.view(coord).expect("merge perimeter is read");
-                let b = &view.extended.style.border;
-                let border = Border {
-                    left: (coord.col == range.first.col)
-                        .then(|| b.left.clone())
-                        .flatten(),
-                    right: (coord.col == range.last.col)
-                        .then(|| b.right.clone())
-                        .flatten(),
-                    top: (coord.row == range.first.row)
-                        .then(|| b.top.clone())
-                        .flatten(),
-                    bottom: (coord.row == range.last.row)
-                        .then(|| b.bottom.clone())
-                        .flatten(),
-                    ..Default::default()
-                };
+                let border = &view.extended.style.border;
                 let rect = PixelRect::from_axis(row, col);
-                border.paint(
-                    &mut passes.border,
-                    &mut passes.grid,
-                    self.context,
-                    &mut self.colors,
-                    rect,
-                    GridEdges::default(),
-                );
+                let on_left = col.index == range.first.col;
+                let on_right = col.index == range.last.col;
+                let edges = [
+                    (Side::Left, on_left, border.left.as_ref()),
+                    (Side::Top, top, border.top.as_ref()),
+                    (Side::Right, on_right, border.right.as_ref()),
+                    (Side::Bottom, bottom, border.bottom.as_ref()),
+                ];
+                for (side, on_perimeter, item) in edges {
+                    if let (true, Some(item)) = (on_perimeter, item) {
+                        paint_border_stroke(
+                            &mut passes.border,
+                            self.context,
+                            &mut self.colors,
+                            side.line(rect),
+                            item,
+                        );
+                    }
+                }
                 if show_merge_grid {
-                    for (edge, side, item) in [
-                        (coord.col == range.first.col, Side::Left, &border.left),
-                        (coord.col == range.last.col, Side::Right, &border.right),
-                        (coord.row == range.first.row, Side::Top, &border.top),
-                        (coord.row == range.last.row, Side::Bottom, &border.bottom),
-                    ] {
-                        if edge && item.is_none() {
+                    // Keep the grid pass in its existing left, right, top, bottom order.
+                    let [left, top, right, bottom] = edges;
+                    for (side, on_perimeter, item) in [left, right, top, bottom] {
+                        if on_perimeter && item.is_none() {
                             passes.grid.stroke_line(
                                 side.line(rect),
                                 &self.context.theme.grid_color,

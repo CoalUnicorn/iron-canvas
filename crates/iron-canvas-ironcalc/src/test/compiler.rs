@@ -3,10 +3,13 @@ use crate::test_utils::{
 };
 use crate::{CellPlacement, PreparedWorksheet, SheetIndex};
 use iron_canvas_core::{
-    CanvasTheme, CellCoord, PixelRect, Point, scene::Primitive, scene_geometry::GridRange,
+    CanvasTheme, CellCoord, PixelRect, Point, Side, scene::Primitive, scene_geometry::GridRange,
 };
 use ironcalc_base::expressions::types::Area;
-use ironcalc_base::{UserModel, types::Link};
+use ironcalc_base::{
+    UserModel,
+    types::{BorderItem, BorderStyle, Color, Link},
+};
 
 /// Compile a viewport tall enough for the metadata cases.
 fn prepared(workbook: &UserModel<'_>) -> PreparedWorksheet {
@@ -441,6 +444,65 @@ fn prepared_worksheet_reports_the_engine_merged_list() {
 
     workbook.unmerge_cells(&area).expect("unmerge must succeed");
     assert!(prepared(&workbook).data.merges.is_empty());
+}
+
+#[test]
+fn merged_cell_paints_perimeter_strokes_and_missing_edge_gridlines_in_order() {
+    let mut workbook = UserModel::new_empty("merge borders", "en", "UTC", "en").unwrap();
+    let edge = Some(BorderItem {
+        style: BorderStyle::Thin,
+        color: Color::Rgb("#123456".into()),
+    });
+    let mut anchor = workbook.get_cell_style(0, 2, 2).unwrap();
+    anchor.border.left = edge.clone();
+    anchor.border.bottom = edge;
+    workbook.set_selected_cell(2, 2).unwrap();
+    workbook.on_paste_styles(&[vec![anchor]]).unwrap();
+    // IronCalc puts the anchor's borders on the merge perimeter.
+    workbook
+        .merge_cells(&Area {
+            sheet: 0,
+            row: 2,
+            column: 2,
+            width: 3,
+            height: 3,
+        })
+        .unwrap();
+
+    let frame = prepared(&workbook);
+    let passes = &frame.scene.passes;
+    let lines = |pass: usize| {
+        passes[pass]
+            .iter()
+            .filter_map(|op| match op {
+                Primitive::Line { line, .. } => Some(*line),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let line = |row, col, side: Side| side.line(frame.data.geometry.cell_rect(row, col).unwrap());
+    assert_eq!(
+        lines(passes.len() - 2),
+        [
+            line(2, 2, Side::Left),
+            line(3, 2, Side::Left),
+            line(4, 2, Side::Left),
+            line(4, 2, Side::Bottom),
+            line(4, 3, Side::Bottom),
+            line(4, 4, Side::Bottom),
+        ]
+    );
+    assert_eq!(
+        lines(passes.len() - 3),
+        [
+            line(2, 2, Side::Top),
+            line(2, 3, Side::Top),
+            line(2, 4, Side::Right),
+            line(2, 4, Side::Top),
+            line(3, 4, Side::Right),
+            line(4, 4, Side::Right),
+        ]
+    );
 }
 
 /// Both link kinds look like links: hyperlink color and an underline.
