@@ -24,17 +24,24 @@ pub const LAST_ROW: i32 = 1_048_576;
 /// Highest valid worksheet column index. See [`LAST_ROW`].
 pub const LAST_COLUMN: i32 = 16_384;
 
-/// Range of a merged-cell record, from its first cell to its last cell.
-pub fn merge_range(merge: MergedCell) -> GridRange {
-    GridRange {
-        first: CellCoord {
-            row: merge.row,
-            col: merge.column,
-        },
-        last: CellCoord {
-            row: merge.last_row(),
-            col: merge.last_column(),
-        },
+/// Logical grid range of an engine merged-cell record.
+pub trait MergeRange {
+    /// Convert the record to a grid range.
+    fn range(self) -> GridRange;
+}
+
+impl MergeRange for MergedCell {
+    fn range(self) -> GridRange {
+        GridRange {
+            first: CellCoord {
+                row: self.row,
+                col: self.column,
+            },
+            last: CellCoord {
+                row: self.last_row(),
+                col: self.last_column(),
+            },
+        }
     }
 }
 

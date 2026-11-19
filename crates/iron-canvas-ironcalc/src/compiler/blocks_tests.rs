@@ -1,5 +1,6 @@
 //! Bounded block planning, validation, and read equivalence.
 
+use super::spill::WorksheetCells;
 use super::*;
 use crate::test_utils::Metrics;
 use iron_canvas_core::scene_geometry::{AxisBand, AxisCell, GridGeometry, sample_bands};
@@ -219,7 +220,7 @@ fn block_reads_match_direct_engine_getters() {
                 model.get_formatted_cell_value(0, row, column).unwrap(),
                 "text at ({row}, {column})"
             );
-            let stored = spill::occupied_kind_in(sheet, cell);
+            let stored = sheet.occupied_kind(cell);
             assert_eq!(
                 view.occupied,
                 stored.is_some(),

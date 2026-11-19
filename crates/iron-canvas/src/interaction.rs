@@ -7,9 +7,8 @@ use iron_canvas_core::{
 };
 pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
 use iron_canvas_ironcalc::{
-    SheetIndex, WorksheetViewport,
+    MergeRange, SheetIndex, WorksheetViewport,
     autofit::{self, AutoFitError},
-    merge_range,
 };
 use ironcalc_base::{UserModel, links::CellLinkView, types::MergedCell};
 
@@ -117,7 +116,7 @@ impl<B: RenderBackend> CanvasSession<B> {
                 first: physical,
                 last: physical,
             },
-            merge_range,
+            |merge| merge.range(),
         );
         let fragment = geometry
             .fragments(range)
@@ -287,7 +286,7 @@ impl<B: RenderBackend> CanvasSession<B> {
                             first: cell.anchor,
                             last: cell.anchor,
                         },
-                        merge_range,
+                        |merge| merge.range(),
                     ),
                 )
             }

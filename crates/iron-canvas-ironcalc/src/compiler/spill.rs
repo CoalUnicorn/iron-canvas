@@ -1,19 +1,27 @@
 //! Bounded worksheet text spill. Geometry and paint remain separate.
 
 use super::*;
+use crate::MergeRange;
 use iron_canvas_core::{Axis, scene_geometry::AxisCell};
 use ironcalc_base::types::{Cell, HorizontalAlignment, Worksheet};
 use std::collections::HashMap;
 
-/// Stored cell kind and occupancy from an already resolved worksheet.
-pub(super) fn occupied_kind_in(sheet: &Worksheet, cell: CellCoord) -> Option<CellType> {
-    sheet.cell(cell.row, cell.col).and_then(|value| {
-        if matches!(value.as_ref(), Cell::EmptyCell { .. }) {
-            None
-        } else {
-            Some(value.get_type())
-        }
-    })
+/// Stored-cell facts from an engine worksheet.
+pub(super) trait WorksheetCells {
+    /// Stored kind of `cell`, or `None` for an empty cell.
+    fn occupied_kind(&self, cell: CellCoord) -> Option<CellType>;
+}
+
+impl WorksheetCells for Worksheet {
+    fn occupied_kind(&self, cell: CellCoord) -> Option<CellType> {
+        self.cell(cell.row, cell.col).and_then(|value| {
+            if matches!(value.as_ref(), Cell::EmptyCell { .. }) {
+                None
+            } else {
+                Some(value.get_type())
+            }
+        })
+    }
 }
 
 /// Maximum logical column distance for a source or a neighbor search.
@@ -115,13 +123,40 @@ impl<'a> SpillCursor<'a> {
     }
 }
 
+/// Column span of one merge on one visible row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ColumnSpan {
+    first: i32,
+    last: i32,
+}
+
+impl ColumnSpan {
+    fn contains(self, column: i32) -> bool {
+        (self.first..=self.last).contains(&column)
+    }
+}
+
+/// Merged column spans on one visible row, sorted by first column.
+#[derive(Default)]
+pub(super) struct MergedColumns {
+    spans: Vec<ColumnSpan>,
+}
+
+impl MergedColumns {
+    /// Whether `column` lies inside any merge on this row.
+    fn contains(&self, column: i32) -> bool {
+        self.spans.iter().any(|span| span.contains(column))
+    }
+}
+
 /// Merge column intervals for each visible row.
 ///
 /// Spill checks run once per cell against this row slice instead of scanning
 /// the whole viewport merge list.
 #[derive(Default)]
 pub(super) struct MergeRows {
-    rows: HashMap<i32, Vec<(i32, i32)>>,
+    rows: HashMap<i32, MergedColumns>,
+    empty: MergedColumns,
 }
 
 impl MergeRows {
@@ -129,71 +164,76 @@ impl MergeRows {
         let Some(bounds) = bounds else {
             return Self::default();
         };
-        let mut rows: HashMap<i32, Vec<(i32, i32)>> = HashMap::new();
+        let mut rows: HashMap<i32, MergedColumns> = HashMap::new();
         for merge in merges {
-            let first = merge.row.max(bounds.first.row);
-            let last = merge.last_row().min(bounds.last.row);
+            let range = merge.range();
+            let first = range.first.row.max(bounds.first.row);
+            let last = range.last.row.min(bounds.last.row);
             if first > last {
                 continue;
             }
-            let interval = (merge.column, merge.last_column());
+            let span = ColumnSpan {
+                first: range.first.col,
+                last: range.last.col,
+            };
             for row in first..=last {
-                rows.entry(row).or_default().push(interval);
+                rows.entry(row).or_default().spans.push(span);
             }
         }
-        for spans in rows.values_mut() {
-            spans.sort_unstable();
+        for columns in rows.values_mut() {
+            columns.spans.sort_unstable_by_key(|span| span.first);
         }
-        Self { rows }
+        Self {
+            rows,
+            empty: MergedColumns::default(),
+        }
     }
 
-    pub(super) fn row(&self, row: i32) -> &[(i32, i32)] {
-        self.rows.get(&row).map_or(&[], Vec::as_slice)
+    pub(super) fn row(&self, row: i32) -> &MergedColumns {
+        self.rows.get(&row).unwrap_or(&self.empty)
     }
 }
 
-fn merged(cell: CellCoord, merges: &[(i32, i32)]) -> bool {
-    merges
-        .iter()
-        .any(|&(first, last)| (first..=last).contains(&cell.col))
-}
+impl CellView<'_> {
+    /// Whether the view paints a graphic that occupies its bounds.
+    fn has_graphics(self) -> bool {
+        self.extended.icon.is_some()
+            || self.extended.data_bar.is_some()
+            || self.extended.rating.is_some()
+    }
 
-fn graphics(record: CellView<'_>) -> bool {
-    record.extended.icon.is_some()
-        || record.extended.data_bar.is_some()
-        || record.extended.rating.is_some()
-}
-
-fn eligible(record: CellView<'_>) -> bool {
-    matches!(record.kind, CellKind::Text)
-        && !record.value.is_empty()
-        && !graphics(record)
-        && record
-            .extended
-            .style
-            .alignment
-            .as_ref()
-            .is_none_or(|alignment| {
-                !alignment.wrap_text
-                    && matches!(
-                        alignment.horizontal,
-                        HorizontalAlignment::General
-                            | HorizontalAlignment::Left
-                            | HorizontalAlignment::Right
-                            | HorizontalAlignment::Center
-                    )
-            })
+    /// Whether the view can supply horizontal spill text.
+    fn can_spill(self) -> bool {
+        matches!(self.kind, CellKind::Text)
+            && !self.value.is_empty()
+            && !self.has_graphics()
+            && self
+                .extended
+                .style
+                .alignment
+                .as_ref()
+                .is_none_or(|alignment| {
+                    !alignment.wrap_text
+                        && matches!(
+                            alignment.horizontal,
+                            HorizontalAlignment::General
+                                | HorizontalAlignment::Left
+                                | HorizontalAlignment::Right
+                                | HorizontalAlignment::Center
+                        )
+                })
+    }
 }
 
 impl Attempt<'_, '_> {
     /// Whether a cell blocks horizontal text spill. Fills and borders paint
     /// before text, so they do not occupy an empty cell. A merged cell and a
     /// graphic do block the text.
-    fn blocker(&self, cell: CellCoord, merges: &[(i32, i32)]) -> bool {
+    fn blocker(&self, cell: CellCoord, merges: &MergedColumns) -> bool {
         let view = self.sources.view(cell).expect("spill cells are read");
         // Fill and border prerequisites are resolved elsewhere. Only the
         // occupancy, merge, and graphic facts can stop text from spilling.
-        merged(cell, merges) || view.occupied || graphics(view)
+        merges.contains(cell.col) || view.occupied || view.has_graphics()
     }
 
     /// Find the nearest occupied cell outside one pane edge. Only an eligible
@@ -204,7 +244,7 @@ impl Attempt<'_, '_> {
         edge: &AxisCell,
         direction: i32,
         limits: (i32, i32),
-        merges: &[(i32, i32)],
+        merges: &MergedColumns,
     ) -> Result<Vec<AxisCell>, WorksheetCompileError> {
         let edge_cell = CellCoord {
             row: row.index,
@@ -228,7 +268,7 @@ impl Attempt<'_, '_> {
                 row: row.index,
                 col: index,
             };
-            if merged(coordinate, merges) {
+            if merges.contains(coordinate.col) {
                 break;
             }
             let width = self
@@ -252,11 +292,16 @@ impl Attempt<'_, '_> {
                 extent: width,
             };
             cells.push(column);
-            match occupied_kind_in(sheet, coordinate) {
+            match sheet.occupied_kind(coordinate) {
                 None => previous = column,
                 Some(CellType::Text) => {
                     self.read(coordinate)?;
-                    if eligible(self.sources.view(coordinate).expect("spill cell is read")) {
+                    if self
+                        .sources
+                        .view(coordinate)
+                        .expect("spill cell is read")
+                        .can_spill()
+                    {
                         if direction < 0 {
                             cells.reverse();
                         }
@@ -306,7 +351,7 @@ impl Attempt<'_, '_> {
         columns: &[AxisCell],
         row: &AxisCell,
         pane_clip: PixelRect,
-        merges: &[(i32, i32)],
+        merges: &MergedColumns,
     ) -> Option<(i32, i32, f64, f64)> {
         let mut left = index;
         let mut right = index;
@@ -368,7 +413,7 @@ impl Attempt<'_, '_> {
         visible: &[AxisCell],
         pane_clip: PixelRect,
         limits: (i32, i32),
-        merges: &[(i32, i32)],
+        merges: &MergedColumns,
     ) -> Result<SpillPlan, WorksheetCompileError> {
         let (Some(first), Some(last)) = (visible.first(), visible.last()) else {
             return Ok(SpillPlan::default());
@@ -405,7 +450,7 @@ impl Attempt<'_, '_> {
                 col: column.index,
             };
             let view = self.sources.view(coordinate).expect("spill cell is read");
-            if !eligible(view) || merged(coordinate, merges) || row.extent < 10 {
+            if !view.can_spill() || merges.contains(coordinate.col) || row.extent < 10 {
                 continue;
             }
             while visible

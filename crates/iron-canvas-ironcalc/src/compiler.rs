@@ -16,7 +16,7 @@ pub(crate) use text::font_css;
 
 pub use cf::{CfDataBarPaint, CfDecorationPaint, CfIconPaint, CfRatingPaint};
 
-use crate::{LAST_COLUMN, LAST_ROW, SheetIndex, merge_range};
+use crate::{LAST_COLUMN, LAST_ROW, MergeRange, SheetIndex};
 pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
@@ -31,6 +31,7 @@ use ironcalc_base::{
     links::CellLinkView,
     types::{CellType, Color, MergedCell, Worksheet},
 };
+use spill::WorksheetCells;
 use std::{collections::HashMap, fmt, rc::Rc};
 
 /// Borrowed inputs for one worksheet compilation.
@@ -153,7 +154,7 @@ impl WorksheetQueryData {
                     first: cell,
                     last: cell,
                 },
-                merge_range,
+                |merge| merge.range(),
             )
     }
 }
@@ -524,7 +525,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
         // Display text cannot identify empty cells: formulas and number formats
         // can hide occupied values. One stored-cell read gives kind and occupancy.
         let sheet = self.worksheet(cell)?;
-        let stored = spill::occupied_kind_in(sheet, cell);
+        let stored = sheet.occupied_kind(cell);
         let occupied = stored.is_some();
         let kind = stored
             .as_ref()

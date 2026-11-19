@@ -1,5 +1,5 @@
 use super::*;
-use crate::merge_range;
+use crate::MergeRange;
 use iron_canvas_core::{
     Axis, Point, Side,
     geometry::path::PointF,
@@ -176,7 +176,7 @@ impl Attempt<'_, '_> {
                     "invalid merge bounds".into(),
                 ));
             }
-            if bounds.intersects(merge_range(*merge)) {
+            if bounds.intersects(merge.range()) {
                 merges.push(*merge);
             }
         }
@@ -513,7 +513,7 @@ impl Attempt<'_, '_> {
         // Merges cover the completed ordinary-cell passes. Each pane uses the
         // same logical merge rectangle, translated by that pane's axis samples.
         for merge in merges.iter() {
-            let range = merge_range(*merge);
+            let range = merge.range();
             for fragment in geometry.fragments(range) {
                 let pane = &geometry.panes[fragment.pane];
                 let row = pane
