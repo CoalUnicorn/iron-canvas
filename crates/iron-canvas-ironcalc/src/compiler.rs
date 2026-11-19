@@ -10,20 +10,22 @@ mod cells_tests;
 mod cf;
 mod composition;
 mod glyphs;
+mod merge;
 mod spill;
 mod text;
+pub use merge::MergeRange;
 pub(crate) use text::font_css;
 
 pub use cf::{CfDataBarPaint, CfDecorationPaint, CfIconPaint, CfRatingPaint};
 
-use crate::{LAST_COLUMN, LAST_ROW, MergeRange, SheetIndex};
+use crate::{LAST_COLUMN, LAST_ROW, SheetIndex};
 use borders::BorderPaint;
 pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
     painter::TextMetrics,
     scene::{GridScene, Primitive, SceneBuilder},
-    scene_geometry::{GridGeometry, GridRange},
+    scene_geometry::GridGeometry,
     text_layout::TextLine,
 };
 use ironcalc_base::{
@@ -142,21 +144,6 @@ impl WorksheetQueryData {
                 })
             })
         })
-    }
-
-    /// Range of the merged cell that contains `cell`, or the cell itself.
-    pub fn logical_range(&self, cell: CellCoord) -> GridRange {
-        self.merges
-            .iter()
-            .find(|merge| merge.contains(cell.row, cell.col))
-            .copied()
-            .map_or(
-                GridRange {
-                    first: cell,
-                    last: cell,
-                },
-                |merge| merge.range(),
-            )
     }
 }
 

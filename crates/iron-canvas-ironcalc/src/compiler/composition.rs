@@ -1,13 +1,12 @@
+use super::merge::MergeRows;
 use super::*;
-use crate::MergeRange;
-use borders::BorderPaint;
 use iron_canvas_core::{
     Axis, Point, Side,
     geometry::path::PointF,
     painter::{TextAlign, TextBaseline},
-    scene_geometry::{AxisCell, AxisError, GridGeometry, GridPane, GridRange, sample_bands},
+    scene_geometry::{AxisError, GridGeometry, GridRange, sample_bands},
 };
-use ironcalc_base::{expressions::utils::number_to_column, types::Border};
+use ironcalc_base::expressions::utils::number_to_column;
 use std::collections::HashSet;
 
 /// Height of the column-header strip, in logical pixels.
@@ -141,49 +140,6 @@ impl Attempt<'_, '_> {
         })
     }
 
-    /// Copy the merges that reach the visible cells. The engine list is
-    /// borrowed, so no offscreen merge is cloned. Every merge is validated
-    /// before the filter uses its end cells.
-    fn read_merges(
-        &self,
-        bounds: Option<GridRange>,
-    ) -> Result<Vec<MergedCell>, WorksheetCompileError> {
-        let Some(bounds) = bounds else {
-            return Ok(Vec::new());
-        };
-        let first = self.viewport.scroll.first_cell;
-        let worksheet = self.worksheet(first)?;
-        let mut merges = Vec::new();
-        for merge in &worksheet.merged_cells {
-            if merge.row < 1
-                || merge.column < 1
-                || merge.width < 1
-                || merge.height < 1
-                || merge
-                    .row
-                    .checked_add(merge.height - 1)
-                    .is_none_or(|v| v > LAST_ROW)
-                || merge
-                    .column
-                    .checked_add(merge.width - 1)
-                    .is_none_or(|v| v > LAST_COLUMN)
-            {
-                return Err(self.error(
-                    CellCoord {
-                        row: merge.row,
-                        col: merge.column,
-                    },
-                    CellReadOperation::Merges,
-                    "invalid merge bounds".into(),
-                ));
-            }
-            if bounds.intersects(merge.range()) {
-                merges.push(*merge);
-            }
-        }
-        Ok(merges)
-    }
-
     /// Read links after geometry. Keep links on visible cells, reachable
     /// spill sources, and retained merge anchors. Other links cannot paint.
     fn read_links(
@@ -232,43 +188,6 @@ impl Attempt<'_, '_> {
         let value = value.round() as i32;
         dimensions.insert(index, value);
         Ok(f64::from(value))
-    }
-
-    /// Sum rounded extents over `first..end`, with overflow checks.
-    fn extent_sum(&mut self, axis: Axis, first: i32, end: i32) -> Result<i32, String> {
-        let mut total = 0_i32;
-        for i in first..end {
-            total = total
-                .checked_add(self.extent(axis, i)? as i32)
-                .ok_or("merge extent overflow")?;
-        }
-        Ok(total)
-    }
-
-    /// Full logical rectangle of a merge, relative to its anchor sample.
-    fn logical_rect(
-        &mut self,
-        merge: MergedCell,
-        row: &AxisCell,
-        col: &AxisCell,
-    ) -> Result<PixelRect, String> {
-        let x = col
-            .start
-            .checked_sub(self.extent_sum(Axis::Column, merge.column, col.index)?)
-            .ok_or("merge position overflow")?;
-        let y = row
-            .start
-            .checked_sub(self.extent_sum(Axis::Row, merge.row, row.index)?)
-            .ok_or("merge position overflow")?;
-        let rect = PixelRect {
-            top_left: Point { x, y },
-            width: self.extent_sum(Axis::Column, merge.column, merge.column + merge.width)?,
-            height: self.extent_sum(Axis::Row, merge.row, merge.row + merge.height)?,
-        };
-        if !rect.is_valid() {
-            return Err("merge rectangle overflow".into());
-        }
-        Ok(rect)
     }
 
     /// Validate a submitted axis origin against the live dimensions.
@@ -423,7 +342,7 @@ impl Attempt<'_, '_> {
             .map(|p| p.rows.len() * p.columns.len())
             .sum();
         let clips = geometry.panes.len() * 2;
-        let merge_rows = spill::MergeRows::new(merges, geometry.cell_bounds());
+        let merge_rows = MergeRows::new(merges, geometry.cell_bounds());
         let mut passes = ScenePasses::with_capacity(cell_count, clips);
         passes
             .fill
@@ -503,128 +422,6 @@ impl Attempt<'_, '_> {
             clip: geometry.bounds,
             passes: passes.finish(),
         })
-    }
-
-    fn paint_merges(
-        &mut self,
-        geometry: &GridGeometry,
-        merges: &[MergedCell],
-        scene: &mut GridScene,
-    ) -> Result<(), WorksheetCompileError> {
-        // Merges cover the completed ordinary-cell passes. Each pane uses the
-        // same logical merge rectangle, translated by that pane's axis samples.
-        for merge in merges.iter() {
-            let range = merge.range();
-            for fragment in geometry.fragments(range) {
-                let pane = &geometry.panes[fragment.pane];
-                let row = pane
-                    .rows
-                    .iter()
-                    .find(|r| r.index == fragment.range.first.row)
-                    .expect("fragment row belongs to pane");
-                let col = pane
-                    .columns
-                    .iter()
-                    .find(|c| c.index == fragment.range.first.col)
-                    .expect("fragment column belongs to pane");
-                let logical = self
-                    .logical_rect(*merge, row, col)
-                    .map_err(|e| self.error(range.first, CellReadOperation::Merges, e))?;
-                let mut merged_passes = ScenePasses::default();
-                merged_passes.push_clip(pane.clip);
-                self.paint(
-                    CellPlacement {
-                        coordinate: range.first,
-                        bounds: logical,
-                    },
-                    &mut merged_passes,
-                    true,
-                    None,
-                    false,
-                    None,
-                )?;
-                let show_merge_grid = self.show_grid && {
-                    let view = self
-                        .sources
-                        .view(range.first)
-                        .expect("merge anchor is read");
-                    self.colors
-                        .resolve(self.context.workbook, &view.extended.style.fill.color)
-                        .is_empty()
-                };
-                self.paint_merge_borders(pane, range, show_merge_grid, &mut merged_passes);
-                merged_passes.pop_clip();
-                scene.passes.extend(merged_passes.finish());
-            }
-        }
-        Ok(())
-    }
-
-    fn paint_merge_borders(
-        &mut self,
-        pane: &GridPane,
-        range: GridRange,
-        show_merge_grid: bool,
-        passes: &mut ScenePasses,
-    ) {
-        // IronCalc stores the border on each perimeter cell. Reuse the
-        // views fetched by the ordinary pass, including partial edges.
-        for row in pane.rows.iter() {
-            if !(range.first.row..=range.last.row).contains(&row.index) {
-                continue;
-            }
-            for col in pane.columns.iter() {
-                if !(range.first.col..=range.last.col).contains(&col.index) {
-                    continue;
-                }
-                let coord = CellCoord {
-                    row: row.index,
-                    col: col.index,
-                };
-                let view = self.sources.view(coord).expect("merge perimeter is read");
-                let b = &view.extended.style.border;
-                let border = Border {
-                    left: (coord.col == range.first.col)
-                        .then(|| b.left.clone())
-                        .flatten(),
-                    right: (coord.col == range.last.col)
-                        .then(|| b.right.clone())
-                        .flatten(),
-                    top: (coord.row == range.first.row)
-                        .then(|| b.top.clone())
-                        .flatten(),
-                    bottom: (coord.row == range.last.row)
-                        .then(|| b.bottom.clone())
-                        .flatten(),
-                    ..Default::default()
-                };
-                let rect = PixelRect::from_axis(row, col);
-                border.paint(
-                    &mut passes.border,
-                    &mut passes.grid,
-                    self.context,
-                    &mut self.colors,
-                    rect,
-                    borders::GridEdges::default(),
-                );
-                if show_merge_grid {
-                    for (edge, side, item) in [
-                        (coord.col == range.first.col, Side::Left, &border.left),
-                        (coord.col == range.last.col, Side::Right, &border.right),
-                        (coord.row == range.first.row, Side::Top, &border.top),
-                        (coord.row == range.last.row, Side::Bottom, &border.bottom),
-                    ] {
-                        if edge && item.is_none() {
-                            passes.grid.stroke_line(
-                                side.line(rect),
-                                &self.context.theme.grid_color,
-                                1.0,
-                            );
-                        }
-                    }
-                }
-            }
-        }
     }
 
     fn paint_headers_and_separators(&self, out: &mut SceneBuilder, geometry: &GridGeometry) {

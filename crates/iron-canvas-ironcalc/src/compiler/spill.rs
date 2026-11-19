@@ -1,10 +1,9 @@
 //! Bounded worksheet text spill. Geometry and paint remain separate.
 
+use super::merge::MergedColumns;
 use super::*;
-use crate::MergeRange;
 use iron_canvas_core::{Axis, scene_geometry::AxisCell};
 use ironcalc_base::types::{Cell, HorizontalAlignment, Worksheet};
-use std::collections::HashMap;
 
 /// Stored-cell facts from an engine worksheet.
 pub(super) trait WorksheetCells {
@@ -120,77 +119,6 @@ impl<'a> SpillCursor<'a> {
             .get(self.text)
             .filter(|text| text.coordinate.col == column)
             .map(|text| &text.cached)
-    }
-}
-
-/// Column span of one merge on one visible row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ColumnSpan {
-    first: i32,
-    last: i32,
-}
-
-impl ColumnSpan {
-    fn contains(self, column: i32) -> bool {
-        (self.first..=self.last).contains(&column)
-    }
-}
-
-/// Merged column spans on one visible row, sorted by first column.
-#[derive(Default)]
-pub(super) struct MergedColumns {
-    spans: Vec<ColumnSpan>,
-}
-
-impl MergedColumns {
-    /// Whether `column` lies inside any merge on this row.
-    fn contains(&self, column: i32) -> bool {
-        self.spans.iter().any(|span| span.contains(column))
-    }
-}
-
-/// Merge column intervals for each visible row.
-///
-/// Spill checks run once per cell against this row slice instead of scanning
-/// the whole viewport merge list.
-#[derive(Default)]
-pub(super) struct MergeRows {
-    rows: HashMap<i32, MergedColumns>,
-    empty: MergedColumns,
-}
-
-impl MergeRows {
-    pub(super) fn new(merges: &[MergedCell], bounds: Option<GridRange>) -> Self {
-        let Some(bounds) = bounds else {
-            return Self::default();
-        };
-        let mut rows: HashMap<i32, MergedColumns> = HashMap::new();
-        for merge in merges {
-            let range = merge.range();
-            let first = range.first.row.max(bounds.first.row);
-            let last = range.last.row.min(bounds.last.row);
-            if first > last {
-                continue;
-            }
-            let span = ColumnSpan {
-                first: range.first.col,
-                last: range.last.col,
-            };
-            for row in first..=last {
-                rows.entry(row).or_default().spans.push(span);
-            }
-        }
-        for columns in rows.values_mut() {
-            columns.spans.sort_unstable_by_key(|span| span.first);
-        }
-        Self {
-            rows,
-            empty: MergedColumns::default(),
-        }
-    }
-
-    pub(super) fn row(&self, row: i32) -> &MergedColumns {
-        self.rows.get(&row).unwrap_or(&self.empty)
     }
 }
 
