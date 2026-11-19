@@ -3,7 +3,7 @@
 
 use std::{env, hint::black_box, time::Instant};
 
-use iron_canvas_ironcalc::{Axis, SheetIndex, WorksheetAxes, get_column_sizes, get_row_sizes};
+use iron_canvas_ironcalc::{Axis, AxisSizes, SheetIndex, WorksheetAxes};
 use ironcalc::import::load_from_xlsx;
 use ironcalc_base::UserModel;
 
@@ -22,8 +22,12 @@ fn main() {
         for iteration in 0..110 {
             let start = Instant::now();
             black_box(match axis {
-                Axis::Row => get_row_sizes(black_box(&model), SheetIndex::new(0)),
-                Axis::Column => get_column_sizes(black_box(&model), SheetIndex::new(0)),
+                Axis::Row => {
+                    AxisSizes::from_model(black_box(&model), SheetIndex::new(0), Axis::Row)
+                }
+                Axis::Column => {
+                    AxisSizes::from_model(black_box(&model), SheetIndex::new(0), Axis::Column)
+                }
             })
             .unwrap();
             if iteration >= 10 {

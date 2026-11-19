@@ -38,10 +38,7 @@ pub fn merge_range(merge: MergedCell) -> GridRange {
     }
 }
 
-pub use axis_sizes::{
-    Axis, AxisRun, AxisSizeError, AxisSizes, SizeRun, WorksheetAxes, get_column_sizes,
-    get_row_sizes,
-};
+pub use axis_sizes::{Axis, AxisRun, AxisSizeError, AxisSizes, SizeRun, WorksheetAxes};
 
 pub use compiler::{
     CellPlacement, CellReadOperation, CfDataBarPaint, CfDecorationPaint, CfIconPaint,

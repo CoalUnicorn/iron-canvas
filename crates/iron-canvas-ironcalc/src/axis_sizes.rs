@@ -58,13 +58,13 @@ impl AxisSizes {
     /// Round and join sizes into contiguous runs with checked prefix sums.
     /// Keep the engine error context for invalid records and sizes.
     pub fn to_run_axis(&self, last_index: i32) -> Result<RunAxis, AxisSizeError> {
-        let default_extent = rounded_extent(self.default_size, 0)?;
+        let default_extent = Self::rounded_extent(self.default_size, 0)?;
         let mut runs = Vec::with_capacity(self.runs.len());
         for (record, run) in self.runs.iter().enumerate() {
             runs.push(ExtentRun {
                 first: run.first,
                 last: run.last,
-                extent: rounded_extent(run.size, record)?,
+                extent: Self::rounded_extent(run.size, record)?,
             });
         }
         // Core owns run order, bounds, and prefix-sum validation. Map its
@@ -86,6 +86,162 @@ impl AxisSizes {
                 AxisSizeError::Limit
             }
         })
+    }
+
+    /// Resolve one axis from the current model with the individual getter rules.
+    pub fn from_model(
+        workbook: &UserModel<'_>,
+        sheet: crate::SheetIndex,
+        axis: Axis,
+    ) -> Result<Self, AxisSizeError> {
+        Self::read(Self::worksheet(workbook, sheet)?, axis)
+    }
+
+    /// Borrow the worksheet that the engine names, or report the missing sheet.
+    fn worksheet<'a>(
+        workbook: &'a UserModel<'_>,
+        sheet: crate::SheetIndex,
+    ) -> Result<&'a Worksheet, AxisSizeError> {
+        workbook
+            .get_model()
+            .workbook
+            .worksheet(sheet.get())
+            .map_err(|_| AxisSizeError::Sheet { sheet })
+    }
+
+    fn validate_size(record: usize, size: f64) -> Result<(), AxisSizeError> {
+        if !size.is_finite() || size < 0.0 || size.round() > f64::from(i32::MAX) {
+            return Err(AxisSizeError::InvalidSize { record, size });
+        }
+        Ok(())
+    }
+
+    fn rounded_extent(size: f64, record: usize) -> Result<i32, AxisSizeError> {
+        Self::validate_size(record, size)?;
+        Ok(size.round() as i32)
+    }
+
+    fn read(sheet: &Worksheet, axis: Axis) -> Result<Self, AxisSizeError> {
+        let (count, default_size, last_index) = match axis {
+            Axis::Row => (sheet.rows.len(), DEFAULT_ROW_HEIGHT, LAST_ROW),
+            Axis::Column => (sheet.cols.len(), DEFAULT_COLUMN_WIDTH, LAST_COLUMN),
+        };
+        if count > CONSTRUCTION_LIMIT {
+            return Err(AxisSizeError::Limit);
+        }
+        let mut records = Vec::with_capacity(count);
+        match axis {
+            Axis::Row => {
+                for row in &sheet.rows {
+                    records.push(SizeRun {
+                        first: row.r,
+                        last: row.r,
+                        size: if row.hidden {
+                            0.0
+                        } else {
+                            row.height * ROW_HEIGHT_FACTOR
+                        },
+                    });
+                }
+            }
+            Axis::Column => {
+                for column in &sheet.cols {
+                    records.push(SizeRun {
+                        first: column.min,
+                        last: column.max,
+                        size: if column.hidden {
+                            0.0
+                        } else if column.custom_width {
+                            column.width * COLUMN_WIDTH_FACTOR
+                        } else {
+                            DEFAULT_COLUMN_WIDTH
+                        },
+                    });
+                }
+            }
+        }
+        Self::resolve(default_size, last_index, &records)
+    }
+
+    fn resolve(
+        default_size: f64,
+        last_index: i32,
+        records: &[SizeRun],
+    ) -> Result<Self, AxisSizeError> {
+        if records.len() > CONSTRUCTION_LIMIT {
+            return Err(AxisSizeError::Limit);
+        }
+        Self::validate_size(0, default_size)?;
+        let capacity = records.len().checked_mul(2).ok_or(AxisSizeError::Limit)?;
+        let mut boundaries = Vec::with_capacity(capacity);
+        for (record, run) in records.iter().enumerate() {
+            if !(1..=last_index).contains(&run.first)
+                || !(run.first..=last_index).contains(&run.last)
+            {
+                return Err(AxisSizeError::InvalidRecord {
+                    record,
+                    first: run.first,
+                    last: run.last,
+                });
+            }
+            // Validate every record. An earlier record can hide its size, but it
+            // cannot make an invalid stored record acceptable to this operation.
+            Self::validate_size(record, run.size)?;
+            boundaries.push(Boundary {
+                index: run.first,
+                record,
+                enters: true,
+            });
+            boundaries.push(Boundary {
+                index: run.last.checked_add(1).ok_or(AxisSizeError::Limit)?,
+                record,
+                enters: false,
+            });
+        }
+        boundaries.sort_unstable_by_key(|boundary| boundary.index);
+
+        // The lowest source index wins while its range is active. Keep default
+        // records active too: they hide later custom sizes in the engine getters.
+        let mut active = BTreeSet::<usize>::new();
+        let mut runs: Vec<SizeRun> = Vec::new();
+        let mut first = 1;
+        let mut next = 0;
+        while next < boundaries.len() {
+            let index = boundaries[next].index;
+            if first < index
+                && let Some(&record) = active.first()
+            {
+                let size = records[record].size;
+                if size != default_size {
+                    let last = index.checked_sub(1).ok_or(AxisSizeError::Limit)?;
+                    if let Some(run) = runs.last_mut()
+                        && run.last.checked_add(1) == Some(first)
+                        && run.size == size
+                    {
+                        run.last = last;
+                    } else {
+                        if runs.len() >= CONSTRUCTION_LIMIT {
+                            return Err(AxisSizeError::Limit);
+                        }
+                        runs.push(SizeRun { first, last, size });
+                    }
+                }
+            }
+
+            // Apply all changes at this boundary before the next interval. Their
+            // order at one boundary does not change the active source records.
+            while next < boundaries.len() && boundaries[next].index == index {
+                let boundary = &boundaries[next];
+                if boundary.enters {
+                    active.insert(boundary.record);
+                } else {
+                    active.remove(&boundary.record);
+                }
+                next += 1;
+            }
+            first = index;
+        }
+        Ok(Self { default_size, runs })
     }
 }
 
@@ -126,170 +282,10 @@ impl std::fmt::Display for AxisSizeError {
 
 impl std::error::Error for AxisSizeError {}
 
-fn worksheet<'a>(
-    workbook: &'a UserModel<'_>,
-    sheet: crate::SheetIndex,
-) -> Result<&'a Worksheet, AxisSizeError> {
-    workbook
-        .get_model()
-        .workbook
-        .worksheet(sheet.get())
-        .map_err(|_| AxisSizeError::Sheet { sheet })
-}
-
-fn validate_size(record: usize, size: f64) -> Result<(), AxisSizeError> {
-    if !size.is_finite() || size < 0.0 || size.round() > f64::from(i32::MAX) {
-        return Err(AxisSizeError::InvalidSize { record, size });
-    }
-    Ok(())
-}
-
-fn rounded_extent(size: f64, record: usize) -> Result<i32, AxisSizeError> {
-    validate_size(record, size)?;
-    Ok(size.round() as i32)
-}
-
-/// Resolve row sizes with the individual getter rules.
-pub fn get_row_sizes(
-    workbook: &UserModel<'_>,
-    sheet: crate::SheetIndex,
-) -> Result<AxisSizes, AxisSizeError> {
-    read_sizes(worksheet(workbook, sheet)?, Axis::Row)
-}
-
-/// Resolve column sizes with the individual getter rules.
-pub fn get_column_sizes(
-    workbook: &UserModel<'_>,
-    sheet: crate::SheetIndex,
-) -> Result<AxisSizes, AxisSizeError> {
-    read_sizes(worksheet(workbook, sheet)?, Axis::Column)
-}
-
-fn read_sizes(sheet: &Worksheet, axis: Axis) -> Result<AxisSizes, AxisSizeError> {
-    let (count, default_size, last_index) = match axis {
-        Axis::Row => (sheet.rows.len(), DEFAULT_ROW_HEIGHT, LAST_ROW),
-        Axis::Column => (sheet.cols.len(), DEFAULT_COLUMN_WIDTH, LAST_COLUMN),
-    };
-    if count > CONSTRUCTION_LIMIT {
-        return Err(AxisSizeError::Limit);
-    }
-    let mut records = Vec::with_capacity(count);
-    match axis {
-        Axis::Row => {
-            for row in &sheet.rows {
-                records.push(SizeRun {
-                    first: row.r,
-                    last: row.r,
-                    size: if row.hidden {
-                        0.0
-                    } else {
-                        row.height * ROW_HEIGHT_FACTOR
-                    },
-                });
-            }
-        }
-        Axis::Column => {
-            for column in &sheet.cols {
-                records.push(SizeRun {
-                    first: column.min,
-                    last: column.max,
-                    size: if column.hidden {
-                        0.0
-                    } else if column.custom_width {
-                        column.width * COLUMN_WIDTH_FACTOR
-                    } else {
-                        DEFAULT_COLUMN_WIDTH
-                    },
-                });
-            }
-        }
-    }
-    resolve_sizes(default_size, last_index, &records)
-}
-
 struct Boundary {
     index: i32,
     record: usize,
     enters: bool,
-}
-
-fn resolve_sizes(
-    default_size: f64,
-    last_index: i32,
-    records: &[SizeRun],
-) -> Result<AxisSizes, AxisSizeError> {
-    if records.len() > CONSTRUCTION_LIMIT {
-        return Err(AxisSizeError::Limit);
-    }
-    validate_size(0, default_size)?;
-    let capacity = records.len().checked_mul(2).ok_or(AxisSizeError::Limit)?;
-    let mut boundaries = Vec::with_capacity(capacity);
-    for (record, run) in records.iter().enumerate() {
-        if !(1..=last_index).contains(&run.first) || !(run.first..=last_index).contains(&run.last) {
-            return Err(AxisSizeError::InvalidRecord {
-                record,
-                first: run.first,
-                last: run.last,
-            });
-        }
-        // Validate every record. An earlier record can hide its size, but it
-        // cannot make an invalid stored record acceptable to this operation.
-        validate_size(record, run.size)?;
-        boundaries.push(Boundary {
-            index: run.first,
-            record,
-            enters: true,
-        });
-        boundaries.push(Boundary {
-            index: run.last.checked_add(1).ok_or(AxisSizeError::Limit)?,
-            record,
-            enters: false,
-        });
-    }
-    boundaries.sort_unstable_by_key(|boundary| boundary.index);
-
-    // The lowest source index wins while its range is active. Keep default
-    // records active too: they hide later custom sizes in the engine getters.
-    let mut active = BTreeSet::<usize>::new();
-    let mut runs: Vec<SizeRun> = Vec::new();
-    let mut first = 1;
-    let mut next = 0;
-    while next < boundaries.len() {
-        let index = boundaries[next].index;
-        if first < index
-            && let Some(&record) = active.first()
-        {
-            let size = records[record].size;
-            if size != default_size {
-                let last = index.checked_sub(1).ok_or(AxisSizeError::Limit)?;
-                if let Some(run) = runs.last_mut()
-                    && run.last.checked_add(1) == Some(first)
-                    && run.size == size
-                {
-                    run.last = last;
-                } else {
-                    if runs.len() >= CONSTRUCTION_LIMIT {
-                        return Err(AxisSizeError::Limit);
-                    }
-                    runs.push(SizeRun { first, last, size });
-                }
-            }
-        }
-
-        // Apply all changes at this boundary before the next interval. Their
-        // order at one boundary does not change the active source records.
-        while next < boundaries.len() && boundaries[next].index == index {
-            let boundary = &boundaries[next];
-            if boundary.enters {
-                active.insert(boundary.record);
-            } else {
-                active.remove(&boundary.record);
-            }
-            next += 1;
-        }
-        first = index;
-    }
-    Ok(AxisSizes { default_size, runs })
 }
 
 /// Rounded runs for both worksheet axes in the current operation.
@@ -305,8 +301,8 @@ impl WorksheetAxes {
         workbook: &UserModel<'_>,
         sheet: crate::SheetIndex,
     ) -> Result<Self, AxisSizeError> {
-        let rows = get_row_sizes(workbook, sheet)?;
-        let cols = get_column_sizes(workbook, sheet)?;
+        let rows = AxisSizes::from_model(workbook, sheet, Axis::Row)?;
+        let cols = AxisSizes::from_model(workbook, sheet, Axis::Column)?;
         Self::from_sizes(&rows, &cols)
     }
 
@@ -343,12 +339,23 @@ mod tests {
         AxisSizes { default_size, runs }
     }
 
+    fn get_row_sizes(model: &UserModel<'_>, sheet: SheetIndex) -> Result<AxisSizes, AxisSizeError> {
+        AxisSizes::from_model(model, sheet, Axis::Row)
+    }
+
+    fn get_column_sizes(
+        model: &UserModel<'_>,
+        sheet: SheetIndex,
+    ) -> Result<AxisSizes, AxisSizeError> {
+        AxisSizes::from_model(model, sheet, Axis::Column)
+    }
+
     fn resolve(default_size: f64, records: &[(i32, i32, f64)]) -> Vec<SizeRun> {
         let records: Vec<_> = records
             .iter()
             .map(|&(first, last, size)| row_run(first, last, size))
             .collect();
-        resolve_sizes(default_size, LAST_ROW, &records)
+        AxisSizes::resolve(default_size, LAST_ROW, &records)
             .unwrap()
             .runs
     }
@@ -734,7 +741,7 @@ mod tests {
             [row_run(1, LAST_ROW, 0.0)]
         );
         assert_eq!(
-            resolve_sizes(
+            AxisSizes::resolve(
                 DEFAULT_COLUMN_WIDTH,
                 LAST_COLUMN,
                 &[row_run(1, LAST_COLUMN, 180.0)]
@@ -749,7 +756,7 @@ mod tests {
     fn masked_records_still_require_valid_bounds_and_sizes() {
         for (first, last) in [(0, 1), (3, 2), (LAST_ROW, LAST_ROW + 1)] {
             assert_eq!(
-                resolve_sizes(
+                AxisSizes::resolve(
                     DEFAULT_ROW_HEIGHT,
                     LAST_ROW,
                     &[row_run(1, LAST_ROW, 20.0), row_run(first, last, 30.0)]
@@ -763,7 +770,7 @@ mod tests {
         }
         for size in [f64::NAN, f64::INFINITY, -1.0, f64::from(i32::MAX) + 1.0] {
             assert!(matches!(
-                resolve_sizes(
+                AxisSizes::resolve(
                     DEFAULT_ROW_HEIGHT,
                     LAST_ROW,
                     &[row_run(1, LAST_ROW, 20.0), row_run(1, 1, size)]
@@ -777,7 +784,7 @@ mod tests {
     fn record_count_is_bounded_before_resolution() {
         let records = vec![row_run(1, 1, 20.0); CONSTRUCTION_LIMIT + 1];
         assert_eq!(
-            resolve_sizes(DEFAULT_ROW_HEIGHT, LAST_ROW, &records),
+            AxisSizes::resolve(DEFAULT_ROW_HEIGHT, LAST_ROW, &records),
             Err(AxisSizeError::Limit)
         );
     }
