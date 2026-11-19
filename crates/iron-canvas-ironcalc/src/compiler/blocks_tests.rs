@@ -118,7 +118,7 @@ fn validation_rejects_an_inconsistent_block() {
         width: 2,
         height: 1,
     };
-    assert!(rect.validate(&block).is_err());
+    assert!(rect.validate_and_index_text(&block).is_err());
 }
 
 #[test]
@@ -216,20 +216,16 @@ fn block_reads_match_direct_engine_getters() {
                 "style at ({row}, {column})"
             );
             assert_eq!(
-                view.value,
+                view.display_text,
                 model.get_formatted_cell_value(0, row, column).unwrap(),
                 "text at ({row}, {column})"
             );
             let stored = sheet.occupied_kind(cell);
             assert_eq!(
-                view.occupied,
-                stored.is_some(),
-                "occupancy at ({row}, {column})"
+                view.stored_kind,
+                stored.as_ref(),
+                "kind at ({row}, {column})"
             );
-            let expected_kind = stored
-                .as_ref()
-                .map_or(CellKind::Number, CellKind::from_engine);
-            assert_eq!(view.kind, expected_kind);
         }
     }
     assert!(attempt.sources.records.is_empty());
@@ -256,9 +252,8 @@ fn cells_outside_blocks_use_direct_reads() {
     assert!(attempt.sources.view(cell).is_none());
     attempt.read(cell).unwrap();
     let view = attempt.sources.view(cell).expect("view");
-    assert_eq!(view.value, "outside");
-    assert!(view.occupied);
-    assert_eq!(view.kind, CellKind::Text);
+    assert_eq!(view.display_text, "outside");
+    assert_eq!(view.stored_kind, Some(&CellType::Text));
     assert_eq!(attempt.sources.records.len(), 1);
     assert_eq!(attempt.reads, 1);
 }

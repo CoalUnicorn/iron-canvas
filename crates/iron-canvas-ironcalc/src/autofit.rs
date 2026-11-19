@@ -10,7 +10,10 @@
 //! Font CSS is built with the same rule as [`crate::compiler`]'s text pass,
 //! so measured widths match painted widths.
 
-use crate::compiler::{CfDecorationPaint, font_css};
+use crate::{
+    axis_sizes::round_extent,
+    compiler::{CfDecorationPaint, font_css},
+};
 use iron_canvas_core::{
     PixelRect, Point,
     painter::{TextAlign, TextMetrics},
@@ -105,14 +108,12 @@ pub fn fit_width(
             let height = workbook
                 .get_row_height(sheet.get(), row)
                 .map_err(|_| AutoFitError::RowExtent)?;
-            if !height.is_finite() || height < 0.0 || height.round() > f64::from(i32::MAX) {
-                return Err(AutoFitError::RowExtent);
-            }
+            let height = round_extent(height).ok_or(AutoFitError::RowExtent)?;
             let rect = PixelRect {
                 top_left: Point::default(),
                 // Do not let the current column width clip the needed reservation.
                 width: i32::MAX,
-                height: height.round() as i32,
+                height,
             };
             CfDecorationPaint::resolve(&extended, workbook).reserved_left(rect)
         } else {
@@ -180,11 +181,9 @@ pub fn fit_height(
             let raw = workbook
                 .get_column_width(sheet.get(), width_col)
                 .map_err(|_| AutoFitError::ColumnExtent)?;
-            if !raw.is_finite() || raw < 0.0 || raw.round() > f64::from(i32::MAX) {
-                return Err(AutoFitError::ColumnExtent);
-            }
+            let extent = round_extent(raw).ok_or(AutoFitError::ColumnExtent)?;
             width = width
-                .checked_add(raw.round() as i32)
+                .checked_add(extent)
                 .ok_or(AutoFitError::ColumnExtent)?;
         }
         // Match the current paint reservation. The host applies the returned
@@ -193,13 +192,11 @@ pub fn fit_height(
             let height = workbook
                 .get_row_height(sheet.get(), row)
                 .map_err(|_| AutoFitError::RowExtent)?;
-            if !height.is_finite() || height < 0.0 || height.round() > f64::from(i32::MAX) {
-                return Err(AutoFitError::RowExtent);
-            }
+            let height = round_extent(height).ok_or(AutoFitError::RowExtent)?;
             let rect = PixelRect {
                 top_left: Point::default(),
                 width,
-                height: height.round() as i32,
+                height,
             };
             width -= CfDecorationPaint::resolve(&extended, workbook).reserved_left(rect);
         }

@@ -51,17 +51,17 @@ fn cell_reads_distinguish_empty_display_text_from_empty_storage() {
         attempt.read(coordinate).unwrap();
         attempt.read(coordinate).unwrap();
         let cell = attempt.sources.view(coordinate).expect("view");
-        assert_eq!(cell.occupied, column <= 7);
+        assert_eq!(cell.stored_kind.is_some(), column <= 7);
         if column >= 6 {
-            assert!(cell.value.is_empty());
+            assert!(cell.display_text.is_empty());
         }
     }
     assert_eq!(attempt.reads, 9);
     for (column, kind) in [
-        (1, CellKind::Text),
-        (2, CellKind::Number),
-        (3, CellKind::LogicalValue),
-        (4, CellKind::ErrorValue),
+        (1, CellType::Text),
+        (2, CellType::Number),
+        (3, CellType::LogicalValue),
+        (4, CellType::ErrorValue),
     ] {
         assert_eq!(
             attempt
@@ -71,8 +71,8 @@ fn cell_reads_distinguish_empty_display_text_from_empty_storage() {
                     col: column
                 })
                 .expect("view")
-                .kind,
-            kind
+                .stored_kind,
+            Some(&kind)
         );
     }
 }

@@ -527,6 +527,30 @@ fn merges_block_spill_and_merged_sources_keep_the_merged_clip() {
 }
 
 #[test]
+fn offscreen_merges_block_spill_without_entering_the_query_data() {
+    for first_merged_column in [1, 2] {
+        let mut model = model();
+        model.set_user_input(0, 1, 1, TEXT).unwrap();
+        let first_visible_column = first_merged_column + 2;
+        let unmerged = prepare(&model, first_visible_column, 348);
+        assert_eq!(text_paint(&unmerged, TEXT).len(), 1);
+
+        model
+            .merge_cells(&Area {
+                sheet: 0,
+                row: 1,
+                column: first_merged_column,
+                width: 2,
+                height: 1,
+            })
+            .unwrap();
+        let merged = prepare(&model, first_visible_column, 348);
+        assert!(merged.data.merges.is_empty());
+        assert!(text_paint(&merged, TEXT).is_empty());
+    }
+}
+
+#[test]
 fn frozen_columns_block_spill_and_offscreen_search_across_the_split() {
     let mut model = model();
     model.set_frozen_columns_count(0, 2).unwrap();

@@ -16,19 +16,24 @@ use iron_canvas_core::{
     ScrollAxisWindow,
     scroll::{ExtentRun, RunAxis, RunAxisError},
 };
-use ironcalc_base::{UserModel, types::Worksheet};
+use ironcalc_base::{
+    COLUMN_WIDTH_FACTOR, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, ROW_HEIGHT_FACTOR, UserModel,
+    types::Worksheet,
+};
 
 use crate::{LAST_COLUMN, LAST_ROW};
 
-// Compare the engine defaults with the public getters after each engine
-// upgrade.
-const DEFAULT_ROW_HEIGHT: f64 = 25.0;
-const DEFAULT_COLUMN_WIDTH: f64 = 90.0;
-const ROW_HEIGHT_FACTOR: f64 = 1.5625;
-const COLUMN_WIDTH_FACTOR: f64 = 9.0;
-
 /// Upper bound for stored input records and resolved output runs.
 const CONSTRUCTION_LIMIT: usize = 1_048_576;
+
+/// Convert an engine size to a nonnegative extent in logical pixels.
+pub(crate) fn round_extent(size: f64) -> Option<i32> {
+    let rounded = size.round();
+    if !size.is_finite() || size < 0.0 || rounded > f64::from(i32::MAX) {
+        return None;
+    }
+    Some(rounded as i32)
+}
 
 /// A resolved range with one size in unrounded logical pixels.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,8 +72,8 @@ impl AxisSizes {
                 extent: Self::rounded_extent(run.size, record)?,
             });
         }
-        // Core owns run order, bounds, and prefix-sum validation. Map its
-        // record index back to the engine record that produced the run.
+        // Core checks run order, bounds, and prefix sums. Report the resolved
+        // run that failed the check.
         RunAxis::from_runs(default_extent, last_index, &runs).map_err(|error| match error {
             RunAxisError::InvalidRun { run } => {
                 let record = &self.runs[run];
@@ -109,16 +114,8 @@ impl AxisSizes {
             .map_err(|_| AxisSizeError::Sheet { sheet })
     }
 
-    fn validate_size(record: usize, size: f64) -> Result<(), AxisSizeError> {
-        if !size.is_finite() || size < 0.0 || size.round() > f64::from(i32::MAX) {
-            return Err(AxisSizeError::InvalidSize { record, size });
-        }
-        Ok(())
-    }
-
     fn rounded_extent(size: f64, record: usize) -> Result<i32, AxisSizeError> {
-        Self::validate_size(record, size)?;
-        Ok(size.round() as i32)
+        round_extent(size).ok_or(AxisSizeError::InvalidSize { record, size })
     }
 
     fn read(sheet: &Worksheet, axis: Axis) -> Result<Self, AxisSizeError> {
@@ -171,7 +168,7 @@ impl AxisSizes {
         if records.len() > CONSTRUCTION_LIMIT {
             return Err(AxisSizeError::Limit);
         }
-        Self::validate_size(0, default_size)?;
+        Self::rounded_extent(default_size, 0)?;
         let capacity = records.len().checked_mul(2).ok_or(AxisSizeError::Limit)?;
         let mut boundaries = Vec::with_capacity(capacity);
         for (record, run) in records.iter().enumerate() {
@@ -186,7 +183,7 @@ impl AxisSizes {
             }
             // Validate every record. An earlier record can hide its size, but it
             // cannot make an invalid stored record acceptable to this operation.
-            Self::validate_size(record, run.size)?;
+            Self::rounded_extent(run.size, record)?;
             boundaries.push(Boundary {
                 index: run.first,
                 record,

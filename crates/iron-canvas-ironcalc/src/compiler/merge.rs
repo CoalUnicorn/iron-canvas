@@ -7,7 +7,7 @@ use iron_canvas_core::{
     scene_geometry::{AxisCell, GridPane, GridRange},
 };
 use ironcalc_base::types::{Border, MergedCell};
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::RangeInclusive};
 
 /// Logical grid range of an engine merged-cell record.
 pub trait MergeRange {
@@ -47,29 +47,16 @@ impl WorksheetQueryData {
     }
 }
 
-/// Column span of one merge on one visible row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ColumnSpan {
-    first: i32,
-    last: i32,
-}
-
-impl ColumnSpan {
-    fn contains(self, column: i32) -> bool {
-        (self.first..=self.last).contains(&column)
-    }
-}
-
-/// Merged column spans on one visible row, sorted by first column.
+/// Merged column spans on one visible row.
 #[derive(Default)]
 pub(super) struct MergedColumns {
-    spans: Vec<ColumnSpan>,
+    spans: Vec<RangeInclusive<i32>>,
 }
 
 impl MergedColumns {
     /// Whether `column` lies inside any merge on this row.
     pub(super) fn contains(&self, column: i32) -> bool {
-        self.spans.iter().any(|span| span.contains(column))
+        self.spans.iter().any(|span| span.contains(&column))
     }
 }
 
@@ -84,28 +71,26 @@ pub(super) struct MergeRows {
 }
 
 impl MergeRows {
-    pub(super) fn new(merges: &[MergedCell], bounds: Option<GridRange>) -> Self {
-        let Some(bounds) = bounds else {
-            return Self::default();
-        };
+    pub(super) fn new(merges: &[MergedCell], geometry: &GridGeometry) -> Self {
         let mut rows: HashMap<i32, MergedColumns> = HashMap::new();
+        // The spill planner visits sampled rows only. A frozen band can be
+        // far from the scrolling band, so skip the row indices between them.
         for merge in merges {
             let range = merge.range();
-            let first = range.first.row.max(bounds.first.row);
-            let last = range.last.row.min(bounds.last.row);
-            if first > last {
-                continue;
+            for band in &geometry.row_bands {
+                let first = band
+                    .cells
+                    .partition_point(|row| row.index < range.first.row);
+                let end = band
+                    .cells
+                    .partition_point(|row| row.index <= range.last.row);
+                for row in &band.cells[first..end] {
+                    rows.entry(row.index)
+                        .or_default()
+                        .spans
+                        .push(range.first.col..=range.last.col);
+                }
             }
-            let span = ColumnSpan {
-                first: range.first.col,
-                last: range.last.col,
-            };
-            for row in first..=last {
-                rows.entry(row).or_default().spans.push(span);
-            }
-        }
-        for columns in rows.values_mut() {
-            columns.spans.sort_unstable_by_key(|span| span.first);
         }
         Self {
             rows,
@@ -119,9 +104,8 @@ impl MergeRows {
 }
 
 impl Attempt<'_, '_> {
-    /// Copy the merges that reach the visible cells. The engine list is
-    /// borrowed, so no offscreen merge is cloned. Every merge is validated
-    /// before the filter uses its end cells.
+    /// Copy the merges that intersect `bounds`.
+    /// Validate each merge before the filter reads its end cells.
     pub(super) fn read_merges(
         &self,
         bounds: Option<GridRange>,
@@ -167,7 +151,7 @@ impl Attempt<'_, '_> {
         let mut total = 0_i32;
         for i in first..end {
             total = total
-                .checked_add(self.extent(axis, i)? as i32)
+                .checked_add(self.rounded_extent(axis, i)?)
                 .ok_or("merge extent overflow")?;
         }
         Ok(total)

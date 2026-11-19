@@ -132,8 +132,8 @@ impl CellView<'_> {
 
     /// Whether the view can supply horizontal spill text.
     fn can_spill(self) -> bool {
-        matches!(self.kind, CellKind::Text)
-            && !self.value.is_empty()
+        matches!(self.stored_kind, Some(CellType::Text))
+            && !self.display_text.is_empty()
             && !self.has_graphics()
             && self
                 .extended
@@ -161,7 +161,7 @@ impl Attempt<'_, '_> {
         let view = self.sources.view(cell).expect("spill cells are read");
         // Fill and border prerequisites are resolved elsewhere. Only the
         // occupancy, merge, and graphic facts can stop text from spilling.
-        merges.contains(cell.col) || view.occupied || view.has_graphics()
+        merges.contains(cell.col) || view.stored_kind.is_some() || view.has_graphics()
     }
 
     /// Find the nearest occupied cell outside one pane edge. Only an eligible
@@ -200,9 +200,8 @@ impl Attempt<'_, '_> {
                 break;
             }
             let width = self
-                .extent(Axis::Column, index)
+                .rounded_extent(Axis::Column, index)
                 .map_err(|e| self.error(coordinate, CellReadOperation::ColumnWidth, e))?;
-            let width = width as i32;
             if width <= 0 {
                 break;
             }
@@ -260,12 +259,9 @@ impl Attempt<'_, '_> {
                 col: column.index,
             };
             self.read(coordinate)?;
-            has_text |= !self
-                .sources
-                .view(coordinate)
-                .expect("visible cell is read")
-                .value
-                .is_empty();
+            let view = self.sources.view(coordinate).expect("visible cell is read");
+            has_text |=
+                matches!(view.stored_kind, Some(CellType::Text)) && !view.display_text.is_empty();
         }
         Ok(has_text)
     }
@@ -390,19 +386,12 @@ impl Attempt<'_, '_> {
             let is_visible = visible
                 .get(visible_at)
                 .is_some_and(|cell| cell.index == column.index);
-            let rect = PixelRect {
-                top_left: iron_canvas_core::Point {
-                    x: column.start,
-                    y: row.start,
-                },
-                width: column.extent,
-                height: row.extent,
-            };
+            let rect = PixelRect::from_axis(row, column);
             let layout = self.fonts.layout(
                 self.metrics,
                 &view.extended.style,
-                view.kind,
-                view.value,
+                view.stored_kind,
+                view.display_text,
                 rect,
                 &mut self.lines,
             );

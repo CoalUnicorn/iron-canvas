@@ -1,5 +1,6 @@
 use super::merge::MergeRows;
 use super::*;
+use crate::axis_sizes::round_extent;
 use iron_canvas_core::{
     Axis, Point, Side,
     geometry::path::PointF,
@@ -76,13 +77,22 @@ impl<'w, 'm> Attempt<'w, 'm> {
         // Fetch the visible cell source before the spill planner reads any cell.
         self.prefetch_blocks(&geometry)?;
 
-        // Metadata reads follow geometry and keep only records that can paint.
         let bounds = geometry.cell_bounds();
-        let merges = self.read_merges(bounds)?;
-        self.read_links(bounds, &merges)?;
+        // Spill searches beyond the pane edges. Keep merges in that span
+        // for spill checks, then keep the viewport merges for paint and queries.
+        let spill_bounds = bounds.map(|mut range| {
+            let margin = spill::COLUMN_LIMIT as i32;
+            range.first.col = range.first.col.saturating_sub(margin);
+            range.last.col = range.last.col.saturating_add(margin);
+            range
+        });
+        let mut merges = self.read_merges(spill_bounds)?;
+        let merge_rows = MergeRows::new(&merges, &geometry);
+        merges.retain(|merge| bounds.is_some_and(|bounds| bounds.intersects(merge.range())));
+        self.read_links(spill_bounds, &merges)?;
 
         // Draw ordinary cells first. Merges cover their contents and reuse their records.
-        let mut scene = self.paint_cells(&geometry, frozen, &merges)?;
+        let mut scene = self.paint_cells(&geometry, frozen, &merge_rows)?;
         self.paint_merges(&geometry, &merges, &mut scene)?;
 
         // Keep query data in engine types. All reads stop before staging starts.
@@ -97,15 +107,6 @@ impl<'w, 'm> Attempt<'w, 'm> {
             extended_style_reads: self.reads,
         })
     }
-}
-
-/// Whether a link on this cell can paint. Visible rows can supply or receive
-/// spill text from the column span that the spill planner scans.
-fn link_paints(bounds: GridRange, row: i32, column: i32) -> bool {
-    let margin = spill::COLUMN_LIMIT as i32;
-    (bounds.first.row..=bounds.last.row).contains(&row)
-        && (bounds.first.col.saturating_sub(margin)..=bounds.last.col.saturating_add(margin))
-            .contains(&column)
 }
 
 impl Attempt<'_, '_> {
@@ -144,10 +145,10 @@ impl Attempt<'_, '_> {
     /// spill sources, and retained merge anchors. Other links cannot paint.
     fn read_links(
         &mut self,
-        bounds: Option<GridRange>,
+        spill_bounds: Option<GridRange>,
         merges: &[MergedCell],
     ) -> Result<(), WorksheetCompileError> {
-        let Some(bounds) = bounds else {
+        let Some(spill_bounds) = spill_bounds else {
             return Ok(());
         };
         let first = self.viewport.scroll.first_cell;
@@ -161,20 +162,23 @@ impl Attempt<'_, '_> {
             .map(|merge| (merge.row, merge.column))
             .collect();
         links.retain(|link| {
-            link_paints(bounds, link.row, link.column) || anchors.contains(&(link.row, link.column))
+            spill_bounds.contains(CellCoord {
+                row: link.row,
+                col: link.column,
+            }) || anchors.contains(&(link.row, link.column))
         });
         self.links = links;
         Ok(())
     }
 
     /// Rounded extent for one axis index, read once per attempt.
-    pub(super) fn extent(&mut self, axis: Axis, index: i32) -> Result<f64, String> {
+    pub(super) fn rounded_extent(&mut self, axis: Axis, index: i32) -> Result<i32, String> {
         let dimensions = match axis {
             Axis::Row => &mut self.row_extents,
             Axis::Column => &mut self.column_extents,
         };
         if let Some(value) = dimensions.get(&index) {
-            return Ok(f64::from(*value));
+            return Ok(*value);
         }
         let workbook = self.context.workbook;
         let sheet = self.context.sheet.get();
@@ -182,12 +186,9 @@ impl Attempt<'_, '_> {
             Axis::Row => workbook.get_row_height(sheet, index)?,
             Axis::Column => workbook.get_column_width(sheet, index)?,
         };
-        if !value.is_finite() || value < 0.0 || value.round() > f64::from(i32::MAX) {
-            return Err("invalid axis extent".into());
-        }
-        let value = value.round() as i32;
+        let value = round_extent(value).ok_or("invalid axis extent")?;
         dimensions.insert(index, value);
-        Ok(f64::from(value))
+        Ok(value)
     }
 
     /// Validate a submitted axis origin against the live dimensions.
@@ -213,9 +214,8 @@ impl Attempt<'_, '_> {
             return Ok(());
         }
         let extent = self
-            .extent(axis, first)
+            .rounded_extent(axis, first)
             .map_err(|error| self.error(cell, CellReadOperation::Request, error))?;
-        let extent = extent.round() as i32;
         if first <= frozen {
             if offset != 0 {
                 return Err(self.error(
@@ -278,7 +278,7 @@ impl Attempt<'_, '_> {
             header_height,
             viewport.height - header_height,
             viewport.scroll.offset_y,
-            |i| self.extent(Axis::Row, i),
+            |i| self.rounded_extent(Axis::Row, i).map(f64::from),
         )
         .map_err(|e| self.axis_error(first, Axis::Row, e))?;
         let columns = sample_bands(
@@ -288,7 +288,7 @@ impl Attempt<'_, '_> {
             header_width,
             viewport.width - header_width,
             viewport.scroll.offset_x,
-            |i| self.extent(Axis::Column, i),
+            |i| self.rounded_extent(Axis::Column, i).map(f64::from),
         )
         .map_err(|e| self.axis_error(first, Axis::Column, e))?;
         let clip = PixelRect {
@@ -334,7 +334,7 @@ impl Attempt<'_, '_> {
         &mut self,
         geometry: &GridGeometry,
         frozen: FrozenAxes,
-        merges: &[MergedCell],
+        merge_rows: &MergeRows,
     ) -> Result<GridScene, WorksheetCompileError> {
         let cell_count: usize = geometry
             .panes
@@ -342,7 +342,6 @@ impl Attempt<'_, '_> {
             .map(|p| p.rows.len() * p.columns.len())
             .sum();
         let clips = geometry.panes.len() * 2;
-        let merge_rows = MergeRows::new(merges, geometry.cell_bounds());
         let mut passes = ScenePasses::with_capacity(cell_count, clips);
         passes
             .fill

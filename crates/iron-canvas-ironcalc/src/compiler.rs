@@ -268,66 +268,29 @@ impl ScenePasses {
             .collect()
     }
 }
-/// The engine cell type reduced to a copyable value for borrowed views.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CellKind {
-    Number,
-    Text,
-    LogicalValue,
-    ErrorValue,
-    Array,
-    CompoundData,
-}
-
-impl CellKind {
-    fn from_engine(kind: &CellType) -> Self {
-        match kind {
-            CellType::Number => Self::Number,
-            CellType::Text => Self::Text,
-            CellType::LogicalValue => Self::LogicalValue,
-            CellType::ErrorValue => Self::ErrorValue,
-            CellType::Array => Self::Array,
-            CellType::CompoundData => Self::CompoundData,
-        }
-    }
-
-    fn from_code(code: i32) -> Option<Self> {
-        Some(match code {
-            1 => Self::Number,
-            2 => Self::Text,
-            4 => Self::LogicalValue,
-            16 => Self::ErrorValue,
-            64 => Self::Array,
-            128 => Self::CompoundData,
-            _ => return None,
-        })
-    }
-}
-
-/// The engine reads one painted cell needs.
+/// Data from an individual cell read.
 struct CellRecord {
     extended: ExtendedStyle,
-    kind: CellKind,
-    value: String,
-    occupied: bool,
+    stored_kind: Option<CellType>,
+    display_text: String,
 }
 
 /// Borrow current cell data without copying its style or text.
 #[derive(Clone, Copy)]
 struct CellView<'a> {
     extended: &'a ExtendedStyle,
-    kind: CellKind,
-    value: &'a str,
-    occupied: bool,
+    /// `None` identifies an unoccupied cell. Display text can be empty in
+    /// an occupied cell.
+    stored_kind: Option<&'a CellType>,
+    display_text: &'a str,
 }
 
 impl CellRecord {
     fn view(&self) -> CellView<'_> {
         CellView {
             extended: &self.extended,
-            kind: self.kind,
-            value: &self.value,
-            occupied: self.occupied,
+            stored_kind: self.stored_kind.as_ref(),
+            display_text: &self.display_text,
         }
     }
 }
@@ -513,18 +476,12 @@ impl<'w, 'm> Attempt<'w, 'm> {
         // Display text cannot identify empty cells: formulas and number formats
         // can hide occupied values. One stored-cell read gives kind and occupancy.
         let sheet = self.worksheet(cell)?;
-        let stored = sheet.occupied_kind(cell);
-        let occupied = stored.is_some();
-        let kind = stored
-            .as_ref()
-            .map_or(CellKind::Number, CellKind::from_engine);
         self.sources.records.insert(
             cell,
             CellRecord {
                 extended: style,
-                kind,
-                value: text,
-                occupied,
+                stored_kind: sheet.occupied_kind(cell),
+                display_text: text,
             },
         );
         Ok(())

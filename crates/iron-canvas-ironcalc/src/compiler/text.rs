@@ -1,10 +1,10 @@
 //! Spreadsheet text policy. Generic layout stays in core.
-use super::{CellKind, CellView, ResolvedColors, WorksheetContext};
+use super::{CellView, ResolvedColors, WorksheetContext};
 use iron_canvas_core::painter::TextMetrics;
 use iron_canvas_core::painter::{TextAlign, TextBaseline};
 use iron_canvas_core::scene::SceneBuilder;
 use iron_canvas_core::{PixelRect, geometry::path::PointF, text_layout::*};
-use ironcalc_base::types::{HorizontalAlignment as H, Style, VerticalAlignment as V};
+use ironcalc_base::types::{CellType, HorizontalAlignment as H, Style, VerticalAlignment as V};
 use std::rc::Rc;
 
 pub(super) struct CellTextPaint<'a> {
@@ -83,7 +83,7 @@ impl FontCssCache {
         &mut self,
         measurements: &dyn TextMetrics,
         style: &Style,
-        kind: CellKind,
+        kind: Option<&CellType>,
         text: &str,
         rect: PixelRect,
         lines: &mut Vec<TextLine>,
@@ -93,7 +93,7 @@ impl FontCssCache {
             Some(H::Right) => TextAlign::End,
             Some(H::Center | H::CenterContinuous) => TextAlign::Center,
             None | Some(H::General) => {
-                if matches!(kind, CellKind::Number) {
+                if matches!(kind, None | Some(CellType::Number)) {
                     TextAlign::End
                 } else {
                     TextAlign::Start
@@ -158,8 +158,8 @@ impl CellTextPaint<'_> {
             cached,
         } = self;
         let style = &record.extended.style;
-        let kind = record.kind;
-        let text = record.value;
+        let kind = record.stored_kind;
+        let text = record.display_text;
         let WorksheetContext {
             workbook, theme, ..
         } = context;
@@ -210,7 +210,7 @@ impl CellTextPaint<'_> {
         // IronCalc keeps the hyperlink theme slot private. It is OOXML slot 10.
         let link_color = has_link
             .then(|| colors.resolve(workbook, &ironcalc_base::types::Color::Theme(10, 0.0)));
-        let color = if matches!(kind, CellKind::ErrorValue) {
+        let color = if matches!(kind, Some(CellType::ErrorValue)) {
             theme.error_text_color.as_ref()
         } else if let Some(color) = link_color.as_deref().filter(|color| !color.is_empty()) {
             color

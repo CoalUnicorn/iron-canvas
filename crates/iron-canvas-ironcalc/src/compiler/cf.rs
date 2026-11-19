@@ -48,7 +48,7 @@ pub struct CfDataBarPaint {
 pub struct CfRatingPaint {
     pub style: Icon,
     pub color: String,
-    /// Rating points the engine selected (`1..=max`).
+    /// Rating points the engine selected (`0..=max`).
     pub count: u32,
     /// Rating scale maximum (3, 4, or 5 for the built-in sets).
     pub max: u32,
@@ -343,9 +343,8 @@ impl CfDataBarPaint {
 impl GlyphDef {
     /// The shared unit-box definition for an icon glyph.
     ///
-    /// The exhaustive `Icon` dispatch lives here: it selects a definition
-    /// from [`shape::cf`]. Icon geometry is backend-neutral vector work: no
-    /// font, no glyph asset, no browser-only API.
+    /// Select an icon definition from [`super::glyphs`]. Each backend draws
+    /// the same vector geometry.
     ///
     /// Crate-visible for the glyph capacity tests.
     pub(crate) fn for_icon(glyph: Icon) -> Self {
@@ -384,9 +383,8 @@ impl GlyphDef {
     }
 }
 
-/// Every `Icon` variant the renderer lowers. The glyph capacity tests use this
-/// list, so the two cannot drift. `for_icon` makes a new variant a build
-/// error; this list makes the geometry checks see it.
+/// Icon variants used by the glyph tests.
+/// Add new variants here when updating the match in `GlyphDef::for_icon`.
 #[cfg(test)]
 pub(crate) const ALL_ICONS: [Icon; 20] = [
     Icon::ArrowUp,

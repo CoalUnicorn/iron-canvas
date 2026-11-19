@@ -5,9 +5,12 @@
 //! The block is the source for resolved styles and display text.
 //! Stored-cell occupancy and kind are read once when the block is fetched.
 
-use super::{CellKind, CellView, WorksheetContext};
+use super::{CellView, WorksheetContext};
 use iron_canvas_core::scene_geometry::{AxisCell, CellCoord, GridGeometry};
-use ironcalc_base::{CellsBlock, types::Cell};
+use ironcalc_base::{
+    CellsBlock,
+    types::{Cell, CellType},
+};
 
 /// Maximum cells in one block request.
 pub(super) const MAX_BLOCK_CELLS: u64 = 65_536;
@@ -39,14 +42,11 @@ struct Block {
     block: CellsBlock,
     /// The text entry of each cell, by row-major offset in the block.
     text_at: Vec<Option<usize>>,
-    /// Stored-cell occupancy. A formula with empty display text stays true.
-    occupied: Vec<bool>,
-    /// Stored-cell kind, or `Number` for an absent cell.
-    kinds: Vec<CellKind>,
+    /// Stored-cell kinds. An empty result from a formula still has a kind.
+    stored_kinds: Vec<Option<CellType>>,
     /// Whether `read` already counted each cell.
     seen: Vec<bool>,
-    /// Whether each block row has a text-kind cell. Spill planning uses this
-    /// flag to reject rows that cannot hold an eligible source.
+    /// Whether each block row has a text cell with nonempty display text.
     text_rows: Vec<bool>,
 }
 
@@ -106,15 +106,14 @@ impl Blocks {
         let (block_index, offset) = self.locate(cell)?;
         let block = &self.blocks[block_index];
         let style_index = block.block.style_indices[offset] as usize;
-        let value = match block.text_at[offset] {
+        let display_text = match block.text_at[offset] {
             Some(index) => block.block.texts[index].text.as_str(),
             None => "",
         };
         Some(CellView {
             extended: &block.block.styles[style_index],
-            kind: block.kinds[offset],
-            value,
-            occupied: block.occupied[offset],
+            stored_kind: block.stored_kinds[offset].as_ref(),
+            display_text,
         })
     }
 
@@ -154,8 +153,11 @@ impl Blocks {
 }
 
 impl BlockRect {
-    /// Check the block contract before any cell uses it.
-    pub(super) fn validate(&self, block: &CellsBlock) -> Result<Vec<Option<usize>>, String> {
+    /// Check the block bounds and style indices. Index its display text.
+    pub(super) fn validate_and_index_text(
+        &self,
+        block: &CellsBlock,
+    ) -> Result<Vec<Option<usize>>, String> {
         if (block.row, block.column, block.width, block.height)
             != (self.row, self.column, self.width, self.height)
         {
@@ -177,9 +179,6 @@ impl BlockRect {
         }
         let mut text_at = vec![None; cells];
         for (index, text) in block.texts.iter().enumerate() {
-            if CellKind::from_code(text.cell_type).is_none() {
-                return Err(format!("unknown cell type {}", text.cell_type));
-            }
             let row = text.row - self.row;
             let column = text.column - self.column;
             if row < 0 || row >= self.height || column < 0 || column >= self.width {
@@ -213,23 +212,15 @@ impl WorksheetContext<'_, '_> {
                 .get_cells_block(sheet, rect.row, rect.column, rect.width, rect.height)
                 .map_err(|message| BlockError { cell, message })?;
             let text_at = rect
-                .validate(&block)
+                .validate_and_index_text(&block)
                 .map_err(|message| BlockError { cell, message })?;
             let cells = rect.width as usize * rect.height as usize;
-            let mut occupied = vec![false; cells];
-            let mut kinds = vec![CellKind::Number; cells];
-            for (offset, slot) in text_at.iter().enumerate() {
-                if let Some(index) = slot {
-                    let text = &block.texts[*index];
-                    occupied[offset] = true;
-                    kinds[offset] =
-                        CellKind::from_code(text.cell_type).expect("validated cell type");
-                }
-            }
+            let mut stored_kinds: Vec<Option<CellType>> = (0..cells).map(|_| None).collect();
+            let mut text_rows = vec![false; rect.height as usize];
             // The block omits empty display text. A stored formula or a number
             // hidden by its format still occupies the cell.
+            let last_column = rect.column + rect.width - 1;
             for row in rect.row..=rect.row + rect.height - 1 {
-                let last_column = rect.column + rect.width - 1;
                 for (column, value) in
                     worksheet
                         .sheet_data
@@ -240,22 +231,18 @@ impl WorksheetContext<'_, '_> {
                     }
                     let offset = (row - rect.row) as usize * rect.width as usize
                         + (column - rect.column) as usize;
-                    occupied[offset] = true;
-                    kinds[offset] = CellKind::from_engine(&value.get_type());
-                }
-            }
-            let mut text_rows = vec![false; rect.height as usize];
-            for (offset, slot) in text_at.iter().enumerate() {
-                if slot.is_some() && kinds[offset] == CellKind::Text {
-                    text_rows[offset / rect.width as usize] = true;
+                    let kind = value.get_type();
+                    if kind == CellType::Text && text_at[offset].is_some() {
+                        text_rows[(row - rect.row) as usize] = true;
+                    }
+                    stored_kinds[offset] = Some(kind);
                 }
             }
             blocks.push(Block {
                 rect,
                 block,
                 text_at,
-                occupied,
-                kinds,
+                stored_kinds,
                 seen: vec![false; cells],
                 text_rows,
             });
