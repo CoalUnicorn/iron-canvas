@@ -2,7 +2,7 @@ use std::fmt::{self, Display};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CanvasSize, geometry::prim::Point};
+use crate::{CanvasSize, geometry::prim::Point, scene_geometry::AxisCell};
 
 /// A rectangle in logical (CSS) pixels on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -114,6 +114,16 @@ impl PixelRect {
             f64::from(self.width),
             f64::from(self.height),
         )
+    }
+    pub fn from_axis(row: &AxisCell, col: &AxisCell) -> Self {
+        Self {
+            top_left: Point {
+                x: col.start,
+                y: row.start,
+            },
+            width: col.extent,
+            height: row.extent,
+        }
     }
 }
 

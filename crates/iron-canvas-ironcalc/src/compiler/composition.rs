@@ -453,7 +453,7 @@ impl Attempt<'_, '_> {
                             row: row.index,
                             col: col.index,
                         },
-                        bounds: cell_rect(row, col),
+                        bounds: PixelRect::from_axis(row, col),
                     };
                     let clip = cursor.clip(col.index);
                     let hide_left_grid = cursor.hides_grid(col.start);
@@ -597,7 +597,7 @@ impl Attempt<'_, '_> {
                         .flatten(),
                     ..Default::default()
                 };
-                let rect = cell_rect(row, col);
+                let rect = PixelRect::from_axis(row, col);
                 borders::compile_borders(
                     &mut passes.border,
                     &mut passes.grid,
@@ -769,16 +769,5 @@ impl Attempt<'_, '_> {
         };
         out.stroke_line(Side::Bottom.line(top), &theme.header_border_color, 1.0);
         out.stroke_line(Side::Right.line(left), &theme.header_border_color, 1.0);
-    }
-}
-
-pub(super) fn cell_rect(row: &AxisCell, col: &AxisCell) -> PixelRect {
-    PixelRect {
-        top_left: Point {
-            x: col.start,
-            y: row.start,
-        },
-        width: col.extent,
-        height: row.extent,
     }
 }

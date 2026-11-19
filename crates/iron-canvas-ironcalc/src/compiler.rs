@@ -136,7 +136,7 @@ impl WorksheetQueryData {
                         row: row.index,
                         col: col.index,
                     },
-                    bounds: composition::cell_rect(row, col),
+                    bounds: PixelRect::from_axis(row, col),
                 })
             })
         })
