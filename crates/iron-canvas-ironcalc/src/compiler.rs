@@ -13,6 +13,7 @@ mod glyphs;
 mod merge;
 mod spill;
 mod text;
+pub(crate) use cf::text_inset as cf_text_inset;
 pub use merge::MergeRange;
 pub(crate) use text::font_css;
 
@@ -545,7 +546,6 @@ impl<'w, 'm> Attempt<'w, 'm> {
             links: &self.links,
             placement,
             spill_clip,
-            decoration: &cf,
             cached,
         }
         .paint(

@@ -114,51 +114,6 @@ impl CfDecorationPaint {
         }
     }
 
-    /// True when any present category hides the painted cell value. The
-    /// model value, the formula bar, and editing are deliberately unaffected:
-    /// only the canvas text pass consults this.
-    pub(crate) fn hides_value(&self) -> bool {
-        self.icon.as_ref().is_some_and(|icon| !icon.show_value)
-            || self.data_bar.as_ref().is_some_and(|bar| !bar.show_value)
-            || self
-                .rating
-                .as_ref()
-                .is_some_and(|rating| !rating.show_value)
-    }
-
-    /// Pixels reserved at `rect`'s left edge for the shown indicator, so the
-    /// text pass starts after the icon/rating instead of under it. Zero when
-    /// nothing is drawn on the left.
-    pub(crate) fn reserved_left(&self, rect: PixelRect) -> i32 {
-        if self.hides_value() {
-            return 0;
-        }
-        let Some(slot) = Slot::inside(rect) else {
-            return 0;
-        };
-        let offset = slot.left - rect.left();
-        let count = self.glyph_count();
-        if count == 0 {
-            0
-        } else {
-            offset
-                .saturating_add(count.saturating_mul(slot.size))
-                .min(rect.width)
-        }
-    }
-
-    /// Glyph slots the decoration occupies, saturating on overflow.
-    fn glyph_count(&self) -> i32 {
-        let rating = self
-            .rating
-            .as_ref()
-            .map_or(0, |rating| match &rating.style {
-                Icon::Circle => i32::from(rating.max > 0),
-                _ => count_as_i32(rating.count),
-            });
-        i32::from(self.icon.is_some()).saturating_add(rating)
-    }
-
     /// Paint every present decoration over the already-filled cell `rect`,
     /// purely in `Painter` primitives. The renderer owns CF geometry so the
     /// backend stays primitive-only: data bars become a solid or gradient
@@ -168,28 +123,76 @@ impl CfDecorationPaint {
         if let Some(bar) = &self.data_bar {
             bar.paint(painter, rect);
         }
-        let Some(mut slot) = Slot::inside(rect) else {
+        let count = glyph_count(
+            self.icon.is_some(),
+            self.rating
+                .as_ref()
+                .map(|rating| (&rating.style, rating.count, rating.max)),
+        );
+        if count == 0 {
+            return;
+        }
+        let Some(inner) = inner_rect(rect) else {
             return;
         };
-        let inner = rect.inset(CF_INSET, CF_INSET);
-        let needs_clip = slot
-            .left
-            .saturating_add(self.glyph_count().saturating_mul(slot.size))
-            > inner.right();
+        let slot = GlyphSlot::in_area(inner);
+        let needs_clip = slot.nth(count).left > inner.right();
         if needs_clip {
             painter.push_clip(inner);
         }
         if let Some(icon) = &self.icon {
             icon.paint(painter, slot);
-            slot.left = slot.left.saturating_add(slot.size);
         }
         if let Some(rating) = &self.rating {
-            rating.paint(painter, slot, inner.right());
+            let rating_slot = slot.nth(i32::from(self.icon.is_some()));
+            rating.paint(painter, rating_slot, inner.right());
         }
         if needs_clip {
             painter.pop_clip();
         }
     }
+}
+
+/// Return the left text inset in pixels, or `None` when a decoration hides the value.
+pub(crate) fn text_inset(style: &ExtendedStyle, rect: PixelRect) -> Option<i32> {
+    if style.icon.as_ref().is_some_and(|icon| !icon.show_value)
+        || style.data_bar.as_ref().is_some_and(|bar| !bar.show_value)
+        || style
+            .rating
+            .as_ref()
+            .is_some_and(|rating| !rating.show_value)
+    {
+        return None;
+    }
+
+    let count = glyph_count(
+        style.icon.is_some(),
+        style
+            .rating
+            .as_ref()
+            .map(|rating| (&rating.icon, rating.count, rating.max)),
+    );
+    if count == 0 {
+        return Some(0);
+    }
+    let Some(inner) = inner_rect(rect) else {
+        return Some(0);
+    };
+    let slot = GlyphSlot::in_area(inner);
+    let offset = slot.left - rect.left();
+    Some(
+        offset
+            .saturating_add(count.saturating_mul(slot.size))
+            .min(rect.width),
+    )
+}
+
+fn glyph_count(has_icon: bool, rating: Option<(&Icon, u32, u32)>) -> i32 {
+    let rating_slots = rating.map_or(0, |(icon, count, max)| match icon {
+        Icon::Circle => i32::from(max > 0),
+        _ => count_as_i32(count),
+    });
+    i32::from(has_icon).saturating_add(rating_slots)
 }
 
 /// Pixel inset applied to a cell rect before painting a CF decoration, so the
@@ -223,23 +226,21 @@ const CIRCLE_STROKE_FACTOR: f64 = 0.06;
 
 /// Pixel box for one conditional-formatting glyph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Slot {
+struct GlyphSlot {
     left: i32,
     top: i32,
     size: i32,
 }
 
-impl Slot {
-    /// The icon/rating slot inside `rect`, or `None` when the cell is too
-    /// small to hold one.
-    fn inside(rect: PixelRect) -> Option<Self> {
-        let inner = inner_rect(rect)?;
+impl GlyphSlot {
+    /// Place the first glyph in the area left by the decoration inset.
+    fn in_area(inner: PixelRect) -> Self {
         let size = CF_ICON_AREA_WIDTH.min(inner.height);
-        (size > 0).then_some(Self {
+        Self {
             left: inner.left().saturating_add(ICON_LEFT_MARGIN),
             top: inner.top().saturating_add((inner.height - size) / 2),
             size,
-        })
+        }
     }
 
     /// The same slot shifted right by `index` glyph widths.
@@ -410,12 +411,11 @@ pub(crate) const ALL_ICONS: [Icon; 20] = [
 ];
 
 impl CfRatingPaint {
-    /// Map the engine's quarter-circle threshold count to a filled fraction.
+    /// Return the filled fraction of a circle rating.
     ///
-    /// IronCalc counts passed thresholds from zero. Counts zero and one select
-    /// the lowest, empty-circle tier. Later tiers add one quarter, up to a full
-    /// circle.
-    fn fraction(&self) -> Option<f64> {
+    /// For scales with at least two tiers, counts zero and one select an
+    /// empty circle. Each later tier fills one more part of the circle.
+    fn circle_fill_fraction(&self) -> Option<f64> {
         if self.max == 0 {
             return None;
         }
@@ -427,11 +427,11 @@ impl CfRatingPaint {
     }
 
     /// Paint the rating starting at `slot` and stop before `right`.
-    fn paint(&self, painter: &mut SceneBuilder, slot: Slot, right: i32) {
+    fn paint(&self, painter: &mut SceneBuilder, slot: GlyphSlot, right: i32) {
         match &self.style {
             Icon::Circle => {
                 if slot.left < right
-                    && let Some(fraction) = self.fraction()
+                    && let Some(fraction) = self.circle_fill_fraction()
                 {
                     self.paint_circle(painter, slot, fraction);
                 }
@@ -450,7 +450,7 @@ impl CfRatingPaint {
     }
 
     /// Paint one circle rating as a filled sector inside a stroked circle.
-    fn paint_circle(&self, painter: &mut SceneBuilder, slot: Slot, fraction: f64) {
+    fn paint_circle(&self, painter: &mut SceneBuilder, slot: GlyphSlot, fraction: f64) {
         if slot.size <= 0 {
             return;
         }
@@ -502,7 +502,7 @@ impl CfIconPaint {
     ///
     /// The glyph box is square, so the uniform fit fills it. The definition's
     /// rotation turns the placed geometry around the box centre.
-    fn paint(&self, painter: &mut SceneBuilder, slot: Slot) {
+    fn paint(&self, painter: &mut SceneBuilder, slot: GlyphSlot) {
         GlyphDef::for_icon(self.glyph.clone()).paint(painter, slot, &self.color);
     }
 }
@@ -510,7 +510,7 @@ impl CfIconPaint {
 impl GlyphDef {
     /// Place this definition into the `size`×`size` box at `(left, top)` and
     /// paint each part.
-    fn paint(&self, painter: &mut SceneBuilder, slot: Slot, color: &str) {
+    fn paint(&self, painter: &mut SceneBuilder, slot: GlyphSlot, color: &str) {
         if slot.size <= 0 {
             return;
         }
@@ -595,7 +595,7 @@ mod tests {
             max,
             show_value: true,
         }
-        .fraction()
+        .circle_fill_fraction()
     }
     fn extended() -> ExtendedStyle {
         ExtendedStyle {
@@ -665,6 +665,32 @@ mod tests {
     }
 
     #[test]
+    fn narrow_cells_without_glyphs_skip_the_glyph_clip() {
+        let workbook = model();
+        let mut ext = extended();
+        let narrow_cell = rect(5);
+        let mut builder = SceneBuilder::default();
+        CfDecorationPaint::resolve(&ext, &workbook).paint(&mut builder, narrow_cell);
+        assert!(builder.finish().is_empty());
+
+        ext.data_bar = Some(CfDataBar {
+            positive_color: Color::Rgb("#3366cc".into()),
+            negative_color: Color::None,
+            is_gradient: false,
+            value: 1.0,
+            axis_position: 0.0,
+            show_value: true,
+        });
+        let mut builder = SceneBuilder::default();
+        CfDecorationPaint::resolve(&ext, &workbook).paint(&mut builder, narrow_cell);
+        assert!(matches!(
+            builder.finish().as_ref(),
+            [Primitive::RectFill { color, .. }] if color.as_ref() == "#3366cc"
+        ));
+        assert_eq!(text_inset(&ext, narrow_cell), Some(0));
+    }
+
+    #[test]
     fn decorations_accept_tiny_placements_at_max_coordinates() {
         let mut ext = extended();
         ext.icon = Some(CfIcon {
@@ -690,7 +716,7 @@ mod tests {
                 width: size,
                 height: size,
             };
-            cf.reserved_left(rect);
+            assert!(text_inset(&ext, rect).is_some());
             cf.paint(&mut SceneBuilder::default(), rect);
         }
     }
@@ -718,7 +744,7 @@ mod tests {
             show_value: true,
         });
         let cf = CfDecorationPaint::resolve(&ext, &model());
-        assert!(cf.hides_value());
+        assert_eq!(text_inset(&ext, rect(30)), None);
         let mut builder = SceneBuilder::default();
         cf.paint(&mut builder, rect(30));
         let ops = builder.finish();
@@ -728,9 +754,7 @@ mod tests {
         assert!(matches!(&ops[1], Primitive::Clip { .. }));
         assert!(matches!(ops.last(), Some(Primitive::EndClip)));
         ext.data_bar.as_mut().unwrap().show_value = true;
-        let cf = CfDecorationPaint::resolve(&ext, &model());
-        assert!(!cf.hides_value());
-        assert_eq!(cf.reserved_left(rect(30)), 30);
+        assert_eq!(text_inset(&ext, rect(30)), Some(30));
     }
     #[test]
     fn every_engine_icon_lowers_to_geometry() {

@@ -391,14 +391,11 @@ impl Attempt<'_, '_> {
                             .sources
                             .view(source.placement.coordinate)
                             .expect("spill source is read");
-                        let cf =
-                            cf::CfDecorationPaint::resolve(view.extended, self.context.workbook);
                         text::CellTextPaint {
                             view,
                             links: &self.links,
                             placement: source.placement,
                             spill_clip: Some(source.clip),
-                            decoration: &cf,
                             cached: Some(spill.source_text(source)),
                         }
                         .paint(

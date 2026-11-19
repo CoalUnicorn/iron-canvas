@@ -1,5 +1,5 @@
 //! Spreadsheet text policy. Generic layout stays in core.
-use super::{CellPlacement, CellView, ResolvedColors, WorksheetContext, cf::CfDecorationPaint};
+use super::{CellPlacement, CellView, ResolvedColors, WorksheetContext, cf::text_inset};
 use iron_canvas_core::painter::TextMetrics;
 use iron_canvas_core::painter::{TextAlign, TextBaseline};
 use iron_canvas_core::scene::SceneBuilder;
@@ -11,7 +11,6 @@ use std::rc::Rc;
 pub(super) struct CellTextPaint<'a> {
     pub(super) view: CellView<'a>,
     pub(super) placement: CellPlacement,
-    pub(super) decoration: &'a CfDecorationPaint,
     pub(super) spill_clip: Option<PixelRect>,
     pub(super) links: &'a [CellLinkView],
     pub(super) cached: Option<&'a CachedTextLayout>,
@@ -152,14 +151,10 @@ impl CellTextPaint<'_> {
         let CellTextPaint {
             view,
             placement,
-            decoration,
             spill_clip,
             links,
             cached,
         } = self;
-        if decoration.hides_value() {
-            return;
-        }
         let rect = placement.bounds;
         let style = &view.extended.style;
         let WorksheetContext {
@@ -173,7 +168,9 @@ impl CellTextPaint<'_> {
         {
             return;
         }
-        let reserved = decoration.reserved_left(rect).clamp(0, rect.width);
+        let Some(reserved) = text_inset(view.extended, rect) else {
+            return;
+        };
         let rect = PixelRect {
             top_left: iron_canvas_core::Point {
                 x: rect.left() + reserved,

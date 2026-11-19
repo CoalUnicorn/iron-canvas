@@ -12,7 +12,7 @@
 
 use crate::{
     axis_sizes::round_extent,
-    compiler::{CfDecorationPaint, font_css},
+    compiler::{cf_text_inset, font_css},
 };
 use iron_canvas_core::{
     PixelRect, Point,
@@ -115,7 +115,7 @@ pub fn fit_width(
                 width: i32::MAX,
                 height,
             };
-            CfDecorationPaint::resolve(&extended, workbook).reserved_left(rect)
+            cf_text_inset(&extended, rect).unwrap_or(0)
         } else {
             0
         };
@@ -198,7 +198,7 @@ pub fn fit_height(
                 width,
                 height,
             };
-            width -= CfDecorationPaint::resolve(&extended, workbook).reserved_left(rect);
+            width -= cf_text_inset(&extended, rect).unwrap_or(0);
         }
         let width = width.max(1);
         let size = f64::from(style.font.sz);
@@ -324,7 +324,7 @@ mod tests {
             width: i32::MAX,
             height,
         };
-        let icon_space = CfDecorationPaint::resolve(&extended, &workbook).reserved_left(rect);
+        let icon_space = cf_text_inset(&extended, rect).unwrap();
         assert!(icon_space > 0, "the test icon must reserve text space");
         let value = workbook.get_formatted_cell_value(0, 1, 1).unwrap();
         let expected = FixedWidth.measure_text_width(&value, &font_css(&extended.style))
