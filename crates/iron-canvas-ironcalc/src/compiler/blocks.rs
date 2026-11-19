@@ -117,40 +117,81 @@ impl Blocks {
             occupied: block.occupied[offset],
         })
     }
-}
 
-/// Plan one rectangle for each consecutive row run x column run.
-///
-/// Return `None` when the plan exceeds a budget. The attempt then uses
-/// direct reads, so a large or fragmented viewport stays bounded.
-pub(super) fn plan(geometry: &GridGeometry) -> Option<Vec<BlockRect>> {
-    let mut rects = Vec::new();
-    let mut total = 0_u64;
-    for pane in &geometry.panes {
-        let row_runs = runs(&pane.rows);
-        let column_runs = runs(&pane.columns);
-        for &(first_row, last_row) in &row_runs {
-            for &(first_column, last_column) in &column_runs {
-                let width = i64::from(last_column) - i64::from(first_column) + 1;
-                let height = i64::from(last_row) - i64::from(first_row) + 1;
-                let cells = width as u64 * height as u64;
-                if cells == 0 || cells > MAX_BLOCK_CELLS {
-                    return None;
+    /// Plan one rectangle for each consecutive row run x column run.
+    ///
+    /// Return `None` when the plan exceeds a budget. The attempt then uses
+    /// direct reads, so a large or fragmented viewport stays bounded.
+    pub(super) fn plan(geometry: &GridGeometry) -> Option<Vec<BlockRect>> {
+        let mut rects = Vec::new();
+        let mut total = 0_u64;
+        for pane in &geometry.panes {
+            let row_runs = runs(&pane.rows);
+            let column_runs = runs(&pane.columns);
+            for &(first_row, last_row) in &row_runs {
+                for &(first_column, last_column) in &column_runs {
+                    let width = i64::from(last_column) - i64::from(first_column) + 1;
+                    let height = i64::from(last_row) - i64::from(first_row) + 1;
+                    let cells = width as u64 * height as u64;
+                    if cells == 0 || cells > MAX_BLOCK_CELLS {
+                        return None;
+                    }
+                    total = total.checked_add(cells)?;
+                    if total > MAX_TOTAL_CELLS || rects.len() == MAX_BLOCKS {
+                        return None;
+                    }
+                    rects.push(BlockRect {
+                        row: first_row,
+                        column: first_column,
+                        width: width as i32,
+                        height: height as i32,
+                    });
                 }
-                total = total.checked_add(cells)?;
-                if total > MAX_TOTAL_CELLS || rects.len() == MAX_BLOCKS {
-                    return None;
-                }
-                rects.push(BlockRect {
-                    row: first_row,
-                    column: first_column,
-                    width: width as i32,
-                    height: height as i32,
-                });
             }
         }
+        Some(rects)
     }
-    Some(rects)
+}
+
+impl BlockRect {
+    /// Check the block contract before any cell uses it.
+    pub(super) fn validate(&self, block: &CellsBlock) -> Result<Vec<Option<usize>>, String> {
+        if (block.row, block.column, block.width, block.height)
+            != (self.row, self.column, self.width, self.height)
+        {
+            return Err("block bounds differ from the request".into());
+        }
+        let cells = self.width as usize * self.height as usize;
+        if block.style_indices.len() != cells {
+            return Err(format!(
+                "block has {} style indices, expected {cells}",
+                block.style_indices.len()
+            ));
+        }
+        if block
+            .style_indices
+            .iter()
+            .any(|index| *index as usize >= block.styles.len())
+        {
+            return Err("block style index is out of range".into());
+        }
+        let mut text_at = vec![None; cells];
+        for (index, text) in block.texts.iter().enumerate() {
+            if CellKind::from_code(text.cell_type).is_none() {
+                return Err(format!("unknown cell type {}", text.cell_type));
+            }
+            let row = text.row - self.row;
+            let column = text.column - self.column;
+            if row < 0 || row >= self.height || column < 0 || column >= self.width {
+                return Err("block text is outside the block".into());
+            }
+            let offset = row as usize * self.width as usize + column as usize;
+            if text_at[offset].replace(index).is_some() {
+                return Err("block has two texts for one cell".into());
+            }
+        }
+        Ok(text_at)
+    }
 }
 
 impl WorksheetContext<'_, '_> {
@@ -171,7 +212,9 @@ impl WorksheetContext<'_, '_> {
                 .workbook
                 .get_cells_block(sheet, rect.row, rect.column, rect.width, rect.height)
                 .map_err(|message| BlockError { cell, message })?;
-            let text_at = validate(rect, &block).map_err(|message| BlockError { cell, message })?;
+            let text_at = rect
+                .validate(&block)
+                .map_err(|message| BlockError { cell, message })?;
             let cells = rect.width as usize * rect.height as usize;
             let mut occupied = vec![false; cells];
             let mut kinds = vec![CellKind::Number; cells];
@@ -230,43 +273,4 @@ fn runs(cells: &[AxisCell]) -> Vec<(i32, i32)> {
         }
     }
     runs
-}
-
-/// Check the block contract before any cell uses it.
-pub(super) fn validate(rect: BlockRect, block: &CellsBlock) -> Result<Vec<Option<usize>>, String> {
-    if (block.row, block.column, block.width, block.height)
-        != (rect.row, rect.column, rect.width, rect.height)
-    {
-        return Err("block bounds differ from the request".into());
-    }
-    let cells = rect.width as usize * rect.height as usize;
-    if block.style_indices.len() != cells {
-        return Err(format!(
-            "block has {} style indices, expected {cells}",
-            block.style_indices.len()
-        ));
-    }
-    if block
-        .style_indices
-        .iter()
-        .any(|index| *index as usize >= block.styles.len())
-    {
-        return Err("block style index is out of range".into());
-    }
-    let mut text_at = vec![None; cells];
-    for (index, text) in block.texts.iter().enumerate() {
-        if CellKind::from_code(text.cell_type).is_none() {
-            return Err(format!("unknown cell type {}", text.cell_type));
-        }
-        let row = text.row - rect.row;
-        let column = text.column - rect.column;
-        if row < 0 || row >= rect.height || column < 0 || column >= rect.width {
-            return Err("block text is outside the block".into());
-        }
-        let offset = row as usize * rect.width as usize + column as usize;
-        if text_at[offset].replace(index).is_some() {
-            return Err("block has two texts for one cell".into());
-        }
-    }
-    Ok(text_at)
 }

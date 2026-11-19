@@ -60,7 +60,7 @@ fn attempt<'w, 'm>(
 #[test]
 fn plan_splits_hidden_gaps_into_consecutive_runs() {
     let geometry = geometry(&[1, 2, 4], &[1, 3]);
-    let rects = blocks::plan(&geometry).expect("block plan");
+    let rects = blocks::Blocks::plan(&geometry).expect("block plan");
     assert_eq!(
         rects,
         vec![
@@ -96,7 +96,7 @@ fn plan_splits_hidden_gaps_into_consecutive_runs() {
 fn plan_rejects_a_fragmented_viewport() {
     let rows: Vec<i32> = (0..300).map(|slot| slot * 2 + 1).collect();
     let geometry = geometry(&rows, &[1]);
-    assert!(blocks::plan(&geometry).is_none());
+    assert!(blocks::Blocks::plan(&geometry).is_none());
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn validation_rejects_an_inconsistent_block() {
         width: 2,
         height: 1,
     };
-    assert!(blocks::validate(rect, &block).is_err());
+    assert!(rect.validate(&block).is_err());
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn sampled_viewport_plan_fetches_from_the_engine() {
         rows,
         columns,
     );
-    let rects = blocks::plan(&geometry).expect("block plan");
+    let rects = blocks::Blocks::plan(&geometry).expect("block plan");
     assert!(!rects.is_empty());
     let theme = CanvasTheme::light();
     let context = WorksheetContext {

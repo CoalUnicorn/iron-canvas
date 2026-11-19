@@ -473,7 +473,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
     /// A budget overflow keeps the direct-read path. A fetch or validation
     /// failure fails the attempt.
     fn prefetch_blocks(&mut self, geometry: &GridGeometry) -> Result<(), WorksheetCompileError> {
-        let Some(rects) = blocks::plan(geometry) else {
+        let Some(rects) = blocks::Blocks::plan(geometry) else {
             // With no blocks every visible cell needs an owned record.
             let cells = geometry
                 .panes
