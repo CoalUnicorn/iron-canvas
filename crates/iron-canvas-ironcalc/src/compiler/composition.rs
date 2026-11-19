@@ -393,18 +393,18 @@ impl Attempt<'_, '_> {
                             .expect("spill source is read");
                         let cf =
                             cf::CfDecorationPaint::resolve(view.extended, self.context.workbook);
-                        TextPaint {
+                        text::CellTextPaint {
                             view,
-                            context: self.context,
-                            metrics: self.metrics,
                             links: &self.links,
                             placement: source.placement,
                             spill_clip: Some(source.clip),
-                            cf: &cf,
+                            decoration: &cf,
                             cached: Some(spill.source_text(source)),
                         }
                         .paint(
                             &mut passes.text,
+                            self.context,
+                            self.metrics,
                             &mut self.lines,
                             &mut self.fonts,
                             &mut self.colors,

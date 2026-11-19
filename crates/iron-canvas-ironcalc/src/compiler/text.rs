@@ -1,18 +1,19 @@
 //! Spreadsheet text policy. Generic layout stays in core.
-use super::{CellView, ResolvedColors, WorksheetContext};
+use super::{CellPlacement, CellView, ResolvedColors, WorksheetContext, cf::CfDecorationPaint};
 use iron_canvas_core::painter::TextMetrics;
 use iron_canvas_core::painter::{TextAlign, TextBaseline};
 use iron_canvas_core::scene::SceneBuilder;
 use iron_canvas_core::{PixelRect, geometry::path::PointF, text_layout::*};
+use ironcalc_base::links::CellLinkView;
 use ironcalc_base::types::{CellType, HorizontalAlignment as H, Style, VerticalAlignment as V};
 use std::rc::Rc;
 
 pub(super) struct CellTextPaint<'a> {
-    pub(super) record: CellView<'a>,
-    pub(super) bounds: PixelRect,
-    pub(super) reserved_left: i32,
+    pub(super) view: CellView<'a>,
+    pub(super) placement: CellPlacement,
+    pub(super) decoration: &'a CfDecorationPaint,
     pub(super) spill_clip: Option<PixelRect>,
-    pub(super) has_link: bool,
+    pub(super) links: &'a [CellLinkView],
     pub(super) cached: Option<&'a CachedTextLayout>,
 }
 
@@ -46,7 +47,7 @@ struct CachedFont {
 }
 
 impl FontCssCache {
-    pub(super) fn intern(
+    fn intern(
         &mut self,
         style: &Style,
         measurements: &dyn TextMetrics,
@@ -77,70 +78,69 @@ impl FontCssCache {
         }
         (css, metrics)
     }
+}
 
-    /// Use identical placement for spill planning and scene emission.
-    pub(super) fn layout(
-        &mut self,
-        measurements: &dyn TextMetrics,
-        style: &Style,
-        kind: Option<&CellType>,
-        text: &str,
-        rect: PixelRect,
-        lines: &mut Vec<TextLine>,
-    ) -> Layout {
-        let alignment = style.alignment.as_ref();
-        let horizontal = match alignment.map(|a| &a.horizontal) {
-            Some(H::Right) => TextAlign::End,
-            Some(H::Center | H::CenterContinuous) => TextAlign::Center,
-            None | Some(H::General) => {
-                if matches!(kind, None | Some(CellType::Number)) {
-                    TextAlign::End
-                } else {
-                    TextAlign::Start
-                }
+/// Apply the same cell layout rules in the spill search and in text paint.
+pub(super) fn layout_cell_text(
+    measurements: &dyn TextMetrics,
+    view: CellView<'_>,
+    rect: PixelRect,
+    lines: &mut Vec<TextLine>,
+    fonts: &mut FontCssCache,
+) -> Layout {
+    let style = &view.extended.style;
+    let alignment = style.alignment.as_ref();
+    let horizontal = match alignment.map(|a| &a.horizontal) {
+        Some(H::Right) => TextAlign::End,
+        Some(H::Center | H::CenterContinuous) => TextAlign::Center,
+        None | Some(H::General) => {
+            if matches!(view.stored_kind, None | Some(CellType::Number)) {
+                TextAlign::End
+            } else {
+                TextAlign::Start
             }
-            Some(H::Left | H::Fill | H::Justify | H::Distributed) => TextAlign::Start,
-        };
-        let vertical = match alignment.map(|a| &a.vertical) {
-            None | Some(V::Bottom) => TextVerticalAlign::Bottom,
-            Some(V::Center) => TextVerticalAlign::Center,
-            Some(V::Top | V::Justify | V::Distributed) => TextVerticalAlign::Top,
-        };
-        let font = &style.font;
-        let size = f64::from(font.sz);
-        let (css, metrics) = self.intern(style, measurements);
-        let overflows = layout_text_into(
-            measurements,
-            metrics,
-            &css,
-            text,
-            TextLayoutOptions {
-                bounds: rect,
-                clip: rect,
-                font_size_px: size,
-                horizontal,
-                vertical,
-                wrap: alignment.is_some_and(|a| a.wrap_text),
-                horizontal_padding: CELL_PADDING,
-                vertical_inset: TEXT_V_INSET_PX,
-                line_height_factor: LINE_HEIGHT_FACTOR,
-                approx_char_width: size,
-            },
-            lines,
-        );
-        Layout {
-            css,
-            horizontal,
-            size,
-            metrics,
-            overflows,
         }
+        Some(H::Left | H::Fill | H::Justify | H::Distributed) => TextAlign::Start,
+    };
+    let vertical = match alignment.map(|a| &a.vertical) {
+        None | Some(V::Bottom) => TextVerticalAlign::Bottom,
+        Some(V::Center) => TextVerticalAlign::Center,
+        Some(V::Top | V::Justify | V::Distributed) => TextVerticalAlign::Top,
+    };
+    let font = &style.font;
+    let size = f64::from(font.sz);
+    let (css, metrics) = fonts.intern(style, measurements);
+    let overflows = layout_text_into(
+        measurements,
+        metrics,
+        &css,
+        view.display_text,
+        TextLayoutOptions {
+            bounds: rect,
+            clip: rect,
+            font_size_px: size,
+            horizontal,
+            vertical,
+            wrap: alignment.is_some_and(|a| a.wrap_text),
+            horizontal_padding: CELL_PADDING,
+            vertical_inset: TEXT_V_INSET_PX,
+            line_height_factor: LINE_HEIGHT_FACTOR,
+            approx_char_width: size,
+        },
+        lines,
+    );
+    Layout {
+        css,
+        horizontal,
+        size,
+        metrics,
+        overflows,
     }
 }
 
 impl CellTextPaint<'_> {
     /// Lower one cell's text into scene primitives.
-    pub(super) fn compile(
+    pub(super) fn paint(
         self,
         out: &mut SceneBuilder,
         context: WorksheetContext<'_, '_>,
@@ -150,25 +150,30 @@ impl CellTextPaint<'_> {
         colors: &mut ResolvedColors,
     ) {
         let CellTextPaint {
-            record,
-            bounds: rect,
-            reserved_left,
+            view,
+            placement,
+            decoration,
             spill_clip,
-            has_link,
+            links,
             cached,
         } = self;
-        let style = &record.extended.style;
-        let kind = record.stored_kind;
-        let text = record.display_text;
+        if decoration.hides_value() {
+            return;
+        }
+        let rect = placement.bounds;
+        let style = &view.extended.style;
         let WorksheetContext {
             workbook, theme, ..
         } = context;
         // A narrow source can still paint into a resolved spill clip. Keep the
         // minimum width only when the text stays inside its source cell.
-        if text.is_empty() || (rect.width < 10 && spill_clip.is_none()) || rect.height < 10 {
+        if view.display_text.is_empty()
+            || (rect.width < 10 && spill_clip.is_none())
+            || rect.height < 10
+        {
             return;
         }
-        let reserved = reserved_left.clamp(0, rect.width);
+        let reserved = decoration.reserved_left(rect).clamp(0, rect.width);
         let rect = PixelRect {
             top_left: iron_canvas_core::Point {
                 x: rect.left() + reserved,
@@ -184,33 +189,32 @@ impl CellTextPaint<'_> {
         // narrows the layout, so it must lay out again.
         let cached = cached.filter(|_| reserved == 0);
         let measured;
-        let (css, horizontal, size, metrics, overflows, lines) = match cached {
-            Some(cached) => (
-                cached.layout.css.as_ref(),
-                cached.layout.horizontal,
-                cached.layout.size,
-                cached.layout.metrics,
-                cached.layout.overflows,
-                cached.lines.as_slice(),
-            ),
+        let (layout, lines) = match cached {
+            Some(cached) => (&cached.layout, cached.lines.as_slice()),
             None => {
-                measured = fonts.layout(measurements, style, kind, text, rect, lines);
-                (
-                    measured.css.as_ref(),
-                    measured.horizontal,
-                    measured.size,
-                    measured.metrics,
-                    measured.overflows,
-                    lines.as_slice(),
-                )
+                measured = layout_cell_text(measurements, view, rect, lines, fonts);
+                (&measured, lines.as_slice())
             }
         };
+        let Layout {
+            css,
+            horizontal,
+            size,
+            metrics,
+            overflows,
+        } = layout;
+        let has_link = links
+            .binary_search_by_key(
+                &(placement.coordinate.row, placement.coordinate.col),
+                |link| (link.row, link.column),
+            )
+            .is_ok();
         let font = &style.font;
         let resolved = colors.resolve(workbook, &font.color);
         // IronCalc keeps the hyperlink theme slot private. It is OOXML slot 10.
         let link_color = has_link
             .then(|| colors.resolve(workbook, &ironcalc_base::types::Color::Theme(10, 0.0)));
-        let color = if matches!(kind, Some(CellType::ErrorValue)) {
+        let color = if matches!(view.stored_kind, Some(CellType::ErrorValue)) {
             theme.error_text_color.as_ref()
         } else if let Some(color) = link_color.as_deref().filter(|color| !color.is_empty()) {
             color
@@ -220,7 +224,7 @@ impl CellTextPaint<'_> {
             resolved.as_ref()
         };
         // Keep the source anchor. Only the resolved clip can extend into neighbors.
-        out.push_clip(if overflows {
+        out.push_clip(if *overflows {
             spill_clip.unwrap_or(rect)
         } else {
             rect
@@ -236,7 +240,7 @@ impl CellTextPaint<'_> {
                 PointF::new(x, line.center_y + metrics.baseline_offset),
                 css,
                 color,
-                horizontal,
+                *horizontal,
                 metrics.baseline,
             );
             let x1 = line.center_x - line.width / 2.0;

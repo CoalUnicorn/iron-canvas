@@ -361,7 +361,7 @@ struct Attempt<'w, 'm> {
     sources: CellSources,
     reads: usize,
     links: Vec<CellLinkView>,
-    lines: Vec<iron_canvas_core::text_layout::TextLine>,
+    lines: Vec<TextLine>,
     fonts: text::FontCssCache,
     colors: ResolvedColors,
 }
@@ -540,76 +540,22 @@ impl<'w, 'm> Attempt<'w, 'm> {
                 },
             );
         }
-        TextPaint {
+        text::CellTextPaint {
             view,
-            context,
-            metrics: self.metrics,
             links: &self.links,
             placement,
             spill_clip,
-            cf: &cf,
+            decoration: &cf,
             cached,
         }
         .paint(
             &mut passes.text,
+            context,
+            self.metrics,
             &mut self.lines,
             &mut self.fonts,
             &mut self.colors,
         );
         Ok(())
-    }
-}
-
-/// Inputs for one text paint that reads no owned cell record.
-struct TextPaint<'a, 'w, 'm> {
-    view: CellView<'a>,
-    context: WorksheetContext<'w, 'm>,
-    metrics: &'w dyn TextMetrics,
-    links: &'a [CellLinkView],
-    placement: CellPlacement,
-    spill_clip: Option<PixelRect>,
-    cf: &'a cf::CfDecorationPaint,
-    cached: Option<&'a text::CachedTextLayout>,
-}
-
-impl TextPaint<'_, '_, '_> {
-    /// Emit text without cell backgrounds. Offscreen sources use this path
-    /// because their backgrounds and query rectangles are outside the pane.
-    fn paint(
-        self,
-        out: &mut SceneBuilder,
-        lines: &mut Vec<TextLine>,
-        fonts: &mut text::FontCssCache,
-        colors: &mut ResolvedColors,
-    ) {
-        let TextPaint {
-            view,
-            context,
-            metrics,
-            links,
-            placement,
-            spill_clip,
-            cf,
-            cached,
-        } = self;
-        let rect = placement.bounds;
-        if !cf.hides_value() {
-            let link = links
-                .binary_search_by_key(
-                    &(placement.coordinate.row, placement.coordinate.col),
-                    |link| (link.row, link.column),
-                )
-                .ok()
-                .map(|index| &links[index]);
-            text::CellTextPaint {
-                record: view,
-                bounds: rect,
-                reserved_left: cf.reserved_left(rect),
-                spill_clip,
-                has_link: link.is_some(),
-                cached,
-            }
-            .compile(out, context, metrics, lines, fonts, colors);
-        }
     }
 }

@@ -387,14 +387,8 @@ impl Attempt<'_, '_> {
                 .get(visible_at)
                 .is_some_and(|cell| cell.index == column.index);
             let rect = PixelRect::from_axis(row, column);
-            let layout = self.fonts.layout(
-                self.metrics,
-                &view.extended.style,
-                view.stored_kind,
-                view.display_text,
-                rect,
-                &mut self.lines,
-            );
+            let layout =
+                text::layout_cell_text(self.metrics, view, rect, &mut self.lines, &mut self.fonts);
             let source = if layout.overflows {
                 let ink_left = self
                     .lines
