@@ -6,10 +6,6 @@ import "./style.css";
 
 const sampleName = "Example workbook";
 
-// XLSX worksheet bounds.
-const lastRow = 1_048_576;
-const lastColumn = 16_384;
-
 interface WorkbookHost {
   model: Model;
   renderer: WorksheetRenderer;
@@ -49,29 +45,22 @@ function readWorkbook(model: Model) {
 }
 
 function drawWorkbook(host: WorkbookHost) {
-  host.renderer.render(host.model, host.workbookId, host.revision);
+  host.renderer.renderView(host.model, host.workbookId, host.revision);
 }
 
-function scrollWorkbook(host: WorkbookHost, event: WheelEvent) {
+function scrollWorkbook(host: WorkbookHost, canvas: HTMLCanvasElement, event: WheelEvent) {
+  // Leave browser zoom available for the wheel and trackpad.
+  if (event.ctrlKey || event.metaKey) return;
   event.preventDefault();
 
-  const scale = event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? 20 : 1 / 24;
-  const step = (delta: number) =>
-    delta === 0
-      ? 0
-      : Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) * scale));
-  const verticalDelta = step(event.deltaY);
-  const horizontalDelta = step(event.deltaX);
-  const rowDelta = event.shiftKey ? 0 : verticalDelta;
-  const columnDelta = event.shiftKey ? verticalDelta || horizontalDelta : horizontalDelta;
-
-  const topRow = host.model.topRow();
-  const leftColumn = host.model.leftColumn();
-  const row = Math.max(1, Math.min(lastRow, topRow + rowDelta));
-  const column = Math.max(1, Math.min(lastColumn, leftColumn + columnDelta));
-  if (row === topRow && column === leftColumn) return;
-  host.model.setTopLeftVisibleCell(row, column);
-  drawWorkbook(host);
+  const mode = event.deltaMode;
+  const linePixels = 24;
+  const xScale = mode === WheelEvent.DOM_DELTA_PAGE ? canvas.clientWidth :
+    mode === WheelEvent.DOM_DELTA_LINE ? linePixels : 1;
+  const yScale = mode === WheelEvent.DOM_DELTA_PAGE ? canvas.clientHeight : xScale;
+  const dx = event.shiftKey ? event.deltaX || event.deltaY : event.deltaX;
+  const dy = event.shiftKey ? 0 : event.deltaY;
+  host.renderer.scrollBy(host.model, host.workbookId, host.revision, dx * xScale, dy * yScale);
 }
 
 function messageFromError(error: unknown): string {
@@ -145,10 +134,27 @@ function App() {
         };
         const onWheel = (event: WheelEvent) => {
           try {
-            scrollWorkbook(host, event);
+            scrollWorkbook(host, canvas, event);
             setError(null);
           } catch (scrollError) {
             setError(messageFromError(scrollError));
+          }
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+          // Tab moves focus between controls. F4 is a shortcut of this example.
+          if (event.key === "Tab" || event.isComposing || event.getModifierState("AltGraph")) return;
+          try {
+            if (event.key === "F4" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+              event.preventDefault();
+              host.renderer.goToCell(host.model, host.workbookId, host.revision, 1, 1);
+            } else if (host.renderer.keyDown(host.model, host.workbookId, host.revision, event)) {
+              event.preventDefault();
+            } else {
+              return;
+            }
+            setError(null);
+          } catch (keyError) {
+            setError(messageFromError(keyError));
           }
         };
 
@@ -158,12 +164,14 @@ function App() {
         document.fonts.addEventListener("loadingdone", onFontsLoaded);
         document.fonts.addEventListener("loadingerror", onFontsLoaded);
         canvas.addEventListener("wheel", onWheel, { passive: false });
+        canvas.addEventListener("keydown", onKeyDown);
         cleanupCanvas = () => {
           observer.disconnect();
           window.removeEventListener("resize", resizeCanvas);
           document.fonts.removeEventListener("loadingdone", onFontsLoaded);
           document.fonts.removeEventListener("loadingerror", onFontsLoaded);
           canvas.removeEventListener("wheel", onWheel);
+          canvas.removeEventListener("keydown", onKeyDown);
         };
         resizeCanvas();
       } catch (initializationError) {
@@ -280,6 +288,7 @@ function App() {
       <section className="grid-region" aria-label="Worksheet grid">
         <canvas
           ref={canvasRef}
+          tabIndex={0}
           aria-label={`${workbookName} worksheet`}
         />
       </section>

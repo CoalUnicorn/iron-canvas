@@ -27,7 +27,7 @@ use std::rc::Rc;
 pub use iron_canvas_core::scene::{FrameChange, FrameScene, RenderBackend};
 use iron_canvas_core::{CanvasTheme, CellCoord, GridThemeKey, OverlayThemeKey, scene::GridScene};
 use iron_canvas_ironcalc::{
-    CellReadOperation, WorksheetCompileError, WorksheetCompiler, WorksheetContext,
+    CellReadOperation, ScrollablePane, WorksheetCompileError, WorksheetCompiler, WorksheetContext,
     WorksheetQueryData, WorksheetViewport,
 };
 use ironcalc_base::UserModel;
@@ -183,6 +183,21 @@ impl<B: RenderBackend> CanvasSession<B> {
             next_sequence: 1,
             measured_header_width: None,
         }
+    }
+
+    /// Calculate the pane for input before the first frame or after a resize.
+    pub fn scrollable_pane(
+        &mut self,
+        model: &UserModel<'_>,
+        sheet: SheetIndex,
+        width: i32,
+        height: i32,
+    ) -> Result<ScrollablePane, String> {
+        if self.measured_header_width.is_none() {
+            self.measured_header_width =
+                WorksheetCompiler::row_header_width(self.backend.metrics());
+        }
+        WorksheetCompiler::scrollable_pane(model, sheet, width, height, self.measured_header_width)
     }
 
     /// Prepare and stage a full candidate before publishing either backend

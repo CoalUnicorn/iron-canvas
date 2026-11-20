@@ -142,7 +142,9 @@ impl AxisSizes {
                 }
             }
             Axis::Column => {
-                for column in &sheet.cols {
+                // An imported column record can have an empty range. The
+                // engine getter skips it because no column meets both bounds.
+                for column in sheet.cols.iter().filter(|column| column.min <= column.max) {
                     records.push(SizeRun {
                         first: column.min,
                         last: column.max,
@@ -906,5 +908,44 @@ mod tests {
         assert_eq!(cols.size_at(3), DEFAULT_COLUMN_WIDTH);
         assert_eq!(cols.size_at(6), 180.0);
         assert_eq!(cols.size_at(10), 0.0);
+    }
+
+    #[test]
+    fn stored_empty_column_range_matches_the_individual_getter() {
+        use ironcalc_base::types::Col;
+
+        let mut model = ironcalc_base::Model::new_empty("records", "en", "UTC", "en").unwrap();
+        model.workbook.worksheet_mut(0).unwrap().cols = vec![
+            Col {
+                min: 1,
+                max: 1,
+                width: 12.0,
+                custom_width: true,
+                hidden: false,
+                style: None,
+            },
+            Col {
+                min: 2,
+                max: 1,
+                width: 40.0,
+                custom_width: true,
+                hidden: false,
+                style: None,
+            },
+            Col {
+                min: 2,
+                max: 3,
+                width: 24.0,
+                custom_width: true,
+                hidden: false,
+                style: None,
+            },
+        ];
+        let model = UserModel::from_model(model);
+        let axes = WorksheetAxes::from_model(&model, SheetIndex::new(0)).unwrap();
+        for column in 1..=4 {
+            let expected = model.get_column_width(0, column).unwrap().round() as i32;
+            assert_eq!(axes.cols.extent(column), expected, "column {column}");
+        }
     }
 }

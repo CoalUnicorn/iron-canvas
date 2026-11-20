@@ -22,7 +22,11 @@ package and starts Vite.
 
 The demo opens with a small sample workbook. Use **Load workbook** to choose an
 `.xlsx` file; visible worksheets are shown as tabs along the bottom. Scroll over
-the grid to browse a sheet, and use `+` to add a worksheet.
+the grid to move by pixel. Hold Shift for horizontal wheel scrolling. Each
+sheet keeps its scroll position when you change tabs.
+
+Focus the grid to use the arrow keys. Hold Shift to extend the selection.
+Press F4 to go to A1. Use `+` to add a worksheet.
 
 `npm run build` rebuilds the WebAssembly package, checks the TypeScript types,
 and creates the production bundle.

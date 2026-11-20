@@ -44,6 +44,55 @@ pub(super) fn row_header_width(metrics: &dyn TextMetrics) -> Option<i32> {
     Some((measured as i32 + HEADER_LABEL_PADDING).max(MIN_HEADER_WIDTH))
 }
 
+fn header_origin(width: i32, height: i32, measured_header_width: Option<i32>) -> Point {
+    Point {
+        x: measured_header_width.unwrap_or(MIN_HEADER_WIDTH).min(width),
+        y: HEADER_STRIP_HEIGHT.min(height),
+    }
+}
+
+pub(super) fn scrollable_pane(
+    workbook: &UserModel<'_>,
+    sheet: SheetIndex,
+    width: i32,
+    height: i32,
+    measured_header_width: Option<i32>,
+) -> Result<ScrollablePane, String> {
+    let frozen = FrozenAxes {
+        rows: workbook.get_frozen_rows_count(sheet.get())?,
+        cols: workbook.get_frozen_columns_count(sheet.get())?,
+    };
+    let origin = header_origin(width.max(0), height.max(0), measured_header_width);
+    // Sample the frozen band only. This gives the same occupied space as
+    // frame preparation even when the saved scroll origin needs normalization.
+    let remaining = |pixels, frozen, last, extent: &mut dyn FnMut(i32) -> Result<f64, String>| {
+        if frozen == 0 || pixels == 0 {
+            return Ok(pixels);
+        }
+        if frozen == last {
+            return Ok(0);
+        }
+        let bands = sample_bands(1, frozen, frozen, 0, pixels, 0, extent)
+            .map_err(|error| format!("invalid frozen band: {error:?}"))?;
+        Ok::<_, String>(pixels - bands.first().map_or(0, |band| band.extent))
+    };
+    Ok(ScrollablePane {
+        width: remaining(
+            width.max(0) - origin.x,
+            frozen.cols,
+            LAST_COLUMN,
+            &mut |index| workbook.get_column_width(sheet.get(), index),
+        )?,
+        height: remaining(
+            height.max(0) - origin.y,
+            frozen.rows,
+            LAST_ROW,
+            &mut |index| workbook.get_row_height(sheet.get(), index),
+        )?,
+        frozen,
+    })
+}
+
 impl<'w, 'm> Attempt<'w, 'm> {
     /// Compose a complete worksheet viewport from current model data.
     pub(super) fn prepare(
@@ -264,19 +313,16 @@ impl Attempt<'_, '_> {
             frozen.cols,
             LAST_COLUMN,
         )?;
-        let header_height = HEADER_STRIP_HEIGHT.min(viewport.height);
         // Reserve one stable width for the largest row label. File export uses
         // the same width so the page includes the complete last column. Invalid
         // metrics keep the narrow fallback instead of failing the frame.
-        let header_width = measured_header_width
-            .unwrap_or(MIN_HEADER_WIDTH)
-            .min(viewport.width);
+        let origin = header_origin(viewport.width, viewport.height, measured_header_width);
         let rows = sample_bands(
             first.row,
             LAST_ROW,
             frozen.rows,
-            header_height,
-            viewport.height - header_height,
+            origin.y,
+            viewport.height - origin.y,
             viewport.scroll.offset_y,
             |i| self.rounded_extent(Axis::Row, i).map(f64::from),
         )
@@ -285,8 +331,8 @@ impl Attempt<'_, '_> {
             first.col,
             LAST_COLUMN,
             frozen.cols,
-            header_width,
-            viewport.width - header_width,
+            origin.x,
+            viewport.width - origin.x,
             viewport.scroll.offset_x,
             |i| self.rounded_extent(Axis::Column, i).map(f64::from),
         )
@@ -295,10 +341,6 @@ impl Attempt<'_, '_> {
             top_left: Point { x: 0, y: 0 },
             width: viewport.width,
             height: viewport.height,
-        };
-        let origin = Point {
-            x: header_width,
-            y: header_height,
         };
         Ok(GridGeometry::new(clip, origin, rows, columns))
     }

@@ -837,6 +837,7 @@ dependencies = [
  "iron-canvas-canvas2d",
  "iron-canvas-core",
  "iron-canvas-ironcalc",
+ "iron-canvas-navigation",
  "ironcalc",
  "ironcalc_base",
  "wasm-bindgen",

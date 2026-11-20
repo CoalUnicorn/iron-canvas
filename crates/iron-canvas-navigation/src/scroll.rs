@@ -82,6 +82,25 @@ fn split_delta(total: f64, limit: i64) -> (i32, f64) {
 }
 
 impl NavigationController {
+    /// Attach the selected sheet as the primary view. Keep the previous
+    /// primary view when the new attachment fails.
+    pub fn attach_primary(
+        &mut self,
+        model: &mut UserModel<'_>,
+        identity: ViewIdentity,
+        pane: Pane,
+    ) -> Result<Outcome, GridError> {
+        if selected_sheet_id(model)? != identity.sheet_id {
+            return Err(GridError::IdentityMismatch);
+        }
+        let previous = self.primary.replace(identity);
+        let outcome = self.attach(model, identity, pane, None);
+        if outcome.is_err() {
+            self.primary = previous;
+        }
+        outcome
+    }
+
     /// Import a view, or restore its saved position.
     pub fn attach(
         &mut self,

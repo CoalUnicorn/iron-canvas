@@ -25,7 +25,7 @@ pub use axis_sizes::{Axis, AxisRun, AxisSizeError, AxisSizes, SizeRun, Worksheet
 
 pub use compiler::{
     CellPlacement, CellReadOperation, CfDataBarPaint, CfDecorationPaint, CfIconPaint,
-    CfRatingPaint, FrozenAxes, MergeRange, PreparedWorksheet, ScrollPosition,
+    CfRatingPaint, FrozenAxes, MergeRange, PreparedWorksheet, ScrollPosition, ScrollablePane,
     WorksheetCompileError, WorksheetCompiler, WorksheetContext, WorksheetQueryData,
     WorksheetViewport,
 };

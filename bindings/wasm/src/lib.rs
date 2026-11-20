@@ -12,9 +12,13 @@ use iron_canvas::{
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{CanvasMetrics, CanvasSize, CanvasTheme, CellCoord};
 use iron_canvas_ironcalc::{SheetIndex, WorksheetViewport};
+use iron_canvas_navigation::{
+    DispatchOutcome, GridCommand, GridInput, KeyInput, NavigationController, NavigationModifiers,
+    Pane, SelectionReveal, SheetId, ViewIdentity, ViewSnapshot,
+};
 use ironcalc_base::UserModel;
 use wasm_bindgen::prelude::*;
-use web_sys::HtmlCanvasElement;
+use web_sys::{HtmlCanvasElement, KeyboardEvent};
 
 /// A workbook owned by the WebAssembly module.
 #[wasm_bindgen]
@@ -152,6 +156,8 @@ impl Model {
 pub struct WorksheetRenderer {
     metrics: CanvasMetrics,
     session: CanvasSession<Canvas2dSceneBackend>,
+    navigation: NavigationController,
+    active_view: Option<(ViewIdentity, Pane)>,
 }
 
 #[wasm_bindgen]
@@ -161,7 +167,12 @@ impl WorksheetRenderer {
         let metrics = CanvasMetrics::new(CanvasSize { w: 0.0, h: 0.0 }, 1.0)
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
         let session = CanvasSession::new(Canvas2dSceneBackend::new(canvas, metrics)?);
-        Ok(Self { metrics, session })
+        Ok(Self {
+            metrics,
+            session,
+            navigation: NavigationController::default(),
+            active_view: None,
+        })
     }
 
     pub fn resize(&mut self, width: f64, height: f64, dpr: f64) -> Result<(), JsValue> {
@@ -204,13 +215,190 @@ impl WorksheetRenderer {
         )
         .map(|_| ())
     }
+
+    /// Draw the interactive view and restore its saved position on a sheet switch.
+    #[wasm_bindgen(js_name = "renderView")]
+    pub fn render_view(
+        &mut self,
+        model: &mut Model,
+        workbook_id: u64,
+        revision: u64,
+    ) -> Result<(), JsValue> {
+        if let Some((identity, _)) = self.prepare_view(model, workbook_id)? {
+            let view = self.navigation.view_state(model.user_model(), identity);
+            self.draw_with_view(
+                model,
+                RevisionToken {
+                    workbook_id,
+                    revision,
+                },
+                view,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Apply wheel deltas in CSS pixels and draw if the viewport changes.
+    #[wasm_bindgen(js_name = "scrollBy")]
+    pub fn scroll_by(
+        &mut self,
+        model: &mut Model,
+        workbook_id: u64,
+        revision: u64,
+        dx: f64,
+        dy: f64,
+    ) -> Result<(), JsValue> {
+        self.apply_input(
+            model,
+            RevisionToken {
+                workbook_id,
+                revision,
+            },
+            GridInput::Command(GridCommand::Scroll { dx, dy }),
+        )
+        .map(|_| ())
+    }
+
+    /// Apply a key from the shared map. Return true when the grid uses the key.
+    #[wasm_bindgen(js_name = "keyDown")]
+    pub fn key_down(
+        &mut self,
+        model: &mut Model,
+        workbook_id: u64,
+        revision: u64,
+        event: &KeyboardEvent,
+    ) -> Result<bool, JsValue> {
+        if event.is_composing() || event.get_modifier_state("AltGraph") {
+            return Ok(false);
+        }
+        self.apply_input(
+            model,
+            RevisionToken {
+                workbook_id,
+                revision,
+            },
+            GridInput::Key(KeyInput {
+                key: &event.key(),
+                modifiers: NavigationModifiers {
+                    primary: event.ctrl_key() || event.meta_key(),
+                    shift: event.shift_key(),
+                    alt: event.alt_key(),
+                    alt_graph: false,
+                },
+            }),
+        )
+    }
+
+    /// Select and reveal a cell from a host command such as a shortcut.
+    #[wasm_bindgen(js_name = "goToCell")]
+    pub fn go_to_cell(
+        &mut self,
+        model: &mut Model,
+        workbook_id: u64,
+        revision: u64,
+        row: i32,
+        col: i32,
+    ) -> Result<(), JsValue> {
+        let cell = CellCoord { row, col };
+        self.apply_input(
+            model,
+            RevisionToken {
+                workbook_id,
+                revision,
+            },
+            GridInput::Command(GridCommand::Select {
+                anchor: cell,
+                focus: cell,
+                reveal: SelectionReveal::RevealFocus,
+            }),
+        )
+        .map(|_| ())
+    }
 }
 
 impl WorksheetRenderer {
+    fn prepare_view(
+        &mut self,
+        model: &mut Model,
+        workbook_id: u64,
+    ) -> Result<Option<(ViewIdentity, Pane)>, JsValue> {
+        let (width, height) = self.metrics.logical_extent();
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let sheet = model.selected_sheet();
+        let worksheet = model
+            .inner
+            .get_model()
+            .workbook
+            .worksheet(sheet)
+            .map_err(js_error)?;
+        let identity = ViewIdentity {
+            workbook_id,
+            view_id: 0,
+            sheet_id: SheetId::new(worksheet.sheet_id),
+        };
+        let pane = Pane::from(
+            self.session
+                .scrollable_pane(&model.inner, SheetIndex::new(sheet), width, height)
+                .map_err(js_error)?,
+        );
+        let previous = self.active_view;
+        if previous.map(|(identity, _)| identity) != Some(identity) {
+            if previous.is_some_and(|(identity, _)| identity.workbook_id != workbook_id) {
+                self.navigation.reset();
+                self.active_view = None;
+            }
+            self.navigation
+                .attach_primary(&mut model.inner, identity, pane)
+                .map_err(js_error)?;
+        } else if previous != Some((identity, pane)) {
+            self.navigation
+                .resize(&mut model.inner, identity, pane)
+                .map_err(js_error)?;
+        }
+        self.active_view = Some((identity, pane));
+        Ok(self.active_view)
+    }
+
+    fn apply_input(
+        &mut self,
+        model: &mut Model,
+        revision: RevisionToken,
+        input: GridInput<'_>,
+    ) -> Result<bool, JsValue> {
+        let Some((identity, pane)) = self.prepare_view(model, revision.workbook_id)? else {
+            return Ok(false);
+        };
+        match self
+            .navigation
+            .dispatch_default(&mut model.inner, identity, pane, input)
+        {
+            DispatchOutcome::Unhandled => Ok(false),
+            DispatchOutcome::Host(action) => match action {},
+            DispatchOutcome::Handled(update) => {
+                if update.selection_changed || update.viewport_changed {
+                    self.draw_with_view(model, revision, update.view)?;
+                }
+                update.result.map_err(js_error)?;
+                Ok(true)
+            }
+        }
+    }
+
     fn draw(
         &mut self,
         model: &Model,
         revision: RevisionToken,
+    ) -> Result<Option<RenderOutcome>, JsValue> {
+        self.draw_with_view(model, revision, None)
+    }
+
+    fn draw_with_view(
+        &mut self,
+        model: &Model,
+        revision: RevisionToken,
+        interactive: Option<ViewSnapshot>,
     ) -> Result<Option<RenderOutcome>, JsValue> {
         let (width, height) = self.metrics.logical_extent();
         if width == 0 || height == 0 {
@@ -220,15 +408,36 @@ impl WorksheetRenderer {
         let workbook = model.user_model();
         let view = workbook.get_selected_view();
         let sheet = SheetIndex::new(view.sheet);
-        let selection = SelectionSnapshot::for_active_cell(
-            SheetRef::new(revision.workbook_id, sheet),
-            revision.revision,
+        let sheet_ref = SheetRef::new(revision.workbook_id, sheet);
+        let selection = if let Some(selection) = interactive.and_then(|view| view.selection) {
+            SelectionSnapshot::for_single_area(
+                sheet_ref,
+                revision.revision,
+                selection.range,
+                selection.active_cell,
+            )
+        } else {
+            SelectionSnapshot::for_active_cell(
+                sheet_ref,
+                revision.revision,
+                CellCoord {
+                    row: view.row,
+                    col: view.column,
+                },
+            )
+        }
+        .map_err(js_error)?;
+        let mut viewport = WorksheetViewport::aligned(
             CellCoord {
-                row: view.row,
-                col: view.column,
+                row: view.top_row,
+                col: view.left_column,
             },
-        )
-        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+            width,
+            height,
+        );
+        if let Some(view) = interactive {
+            viewport.scroll = view.position;
+        }
 
         self.session
             .render(
@@ -236,14 +445,7 @@ impl WorksheetRenderer {
                 &RenderRequest {
                     sheet,
                     revision,
-                    viewport: WorksheetViewport::aligned(
-                        CellCoord {
-                            row: view.top_row,
-                            col: view.left_column,
-                        },
-                        width,
-                        height,
-                    ),
+                    viewport,
                     theme: CanvasTheme::light(),
                     overlays: OverlayState {
                         selection_snapshot: Some(selection),
@@ -254,6 +456,10 @@ impl WorksheetRenderer {
             .map(Some)
             .map_err(|error| JsValue::from_str(&format!("{error:?}")))
     }
+}
+
+fn js_error(error: impl std::fmt::Display) -> JsValue {
+    JsValue::from_str(&error.to_string())
 }
 
 fn static_language(language: &str) -> Result<&'static str, JsValue> {
@@ -373,5 +579,56 @@ mod tests {
         let frame = renderer.session.committed_frame().unwrap();
         assert_eq!(frame.sequence, 1);
         assert_eq!(frame.sheet.get(), model.selected_sheet());
+    }
+
+    #[wasm_bindgen_test]
+    fn interactive_view_scrolls_past_hidden_cells_and_restores_the_pane() {
+        let mut renderer = renderer();
+        let mut model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        model.inner.set_frozen_rows_count(0, 1).unwrap();
+        model.inner.set_frozen_columns_count(0, 1).unwrap();
+        model.inner.set_rows_hidden(0, 3, 3, true).unwrap();
+        model.inner.set_columns_hidden(0, 3, 3, true).unwrap();
+        model.new_sheet().unwrap();
+        model.set_selected_sheet(0).unwrap();
+        renderer.render_view(&mut model, 1, 0).unwrap();
+        let (_, pane) = renderer.active_view.unwrap();
+        let rect = renderer.session.scroll_pane_rect().unwrap();
+        assert_eq!((pane.width, pane.height), (rect.width, rect.height));
+        let selection = model.inner.get_selected_cell();
+        let dx = model.inner.get_column_width(0, 2).unwrap().round() + 3.0;
+        let dy = model.inner.get_row_height(0, 2).unwrap().round() + 5.0;
+        renderer.scroll_by(&mut model, 1, 0, dx, dy).unwrap();
+        let position = renderer.session.committed_frame().unwrap().viewport.scroll;
+        assert_eq!(position.first_cell, CellCoord { row: 4, col: 4 });
+        assert_eq!((position.offset_x, position.offset_y), (3, 5));
+        assert_eq!(model.inner.get_selected_cell(), selection);
+
+        model.set_selected_sheet(1).unwrap();
+        renderer.render_view(&mut model, 1, 0).unwrap();
+        assert_ne!(
+            renderer.session.committed_frame().unwrap().viewport.scroll,
+            position
+        );
+        model.set_selected_sheet(0).unwrap();
+        renderer.resize(480.0, 330.0, 1.25).unwrap();
+        renderer.render_view(&mut model, 1, 0).unwrap();
+        assert_eq!(
+            renderer.session.committed_frame().unwrap().viewport.scroll,
+            position
+        );
+
+        let mut new_model = Model::new("New", "en", "UTC", "en").unwrap();
+        renderer.render_view(&mut new_model, 2, 0).unwrap();
+        assert_eq!(
+            renderer
+                .session
+                .committed_frame()
+                .unwrap()
+                .viewport
+                .scroll
+                .first_cell,
+            CellCoord { row: 1, col: 1 }
+        );
     }
 }

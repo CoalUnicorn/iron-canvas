@@ -35,6 +35,17 @@ pub struct Pane {
     pub frozen_columns: i32,
 }
 
+impl From<iron_canvas_ironcalc::ScrollablePane> for Pane {
+    fn from(pane: iron_canvas_ironcalc::ScrollablePane) -> Self {
+        Self {
+            width: pane.width,
+            height: pane.height,
+            frozen_rows: pane.frozen.rows,
+            frozen_columns: pane.frozen.cols,
+        }
+    }
+}
+
 /// Bounds of the target. `focus` is the moving end for an extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RevealTarget {

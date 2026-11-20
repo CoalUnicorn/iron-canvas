@@ -165,6 +165,34 @@ pub struct SelectionSnapshot {
 }
 
 impl SelectionSnapshot {
+    /// Adapt an engine selection for painting. A single cell uses the
+    /// outline-only style.
+    pub fn for_single_area(
+        sheet_ref: SheetRef,
+        revision: u64,
+        range: GridRange,
+        active_cell: CellCoord,
+    ) -> Result<Self, SelectionError> {
+        if range.first == range.last && range.first == active_cell {
+            return Self::for_active_cell(sheet_ref, revision, active_cell);
+        }
+        let target = SelectionTarget::new(
+            SelectionKind::of_range(range),
+            active_cell,
+            active_cell,
+            range,
+        )?;
+        let id = AreaId(1);
+        Self::new(
+            sheet_ref,
+            revision,
+            vec![SelectionArea::new(id, target)],
+            id,
+            active_cell,
+            SelectionMode::Normal,
+        )
+    }
+
     pub fn new(
         sheet_ref: SheetRef,
         revision: u64,

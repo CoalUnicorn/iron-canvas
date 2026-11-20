@@ -94,6 +94,14 @@ pub struct FrozenAxes {
     pub cols: i32,
 }
 
+/// Logical viewport space after headers and frozen cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollablePane {
+    pub width: i32,
+    pub height: i32,
+    pub frozen: FrozenAxes,
+}
+
 /// Drawing commands and query data for one render attempt.
 /// Publish `data` after drawing succeeds. Drop `scene` after publication.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,6 +201,17 @@ impl WorksheetCompiler {
     /// the last exported column inside the page.
     pub fn row_header_width(metrics: &dyn TextMetrics) -> Option<i32> {
         composition::row_header_width(metrics)
+    }
+
+    /// Calculate scroll limits before a frame exists.
+    pub fn scrollable_pane(
+        workbook: &UserModel<'_>,
+        sheet: SheetIndex,
+        width: i32,
+        height: i32,
+        measured_header_width: Option<i32>,
+    ) -> Result<ScrollablePane, String> {
+        composition::scrollable_pane(workbook, sheet, width, height, measured_header_width)
     }
 
     /// Compose a complete worksheet viewport from current model data.
