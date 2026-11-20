@@ -8,8 +8,13 @@
 pub mod autofit;
 pub mod axis_sizes;
 pub mod compiler;
+mod selection;
 mod sheet;
 
+pub use selection::{
+    AreaId, SELECTION_LIMIT, SelectionArea, SelectionError, SelectionKind, SelectionMode,
+    SelectionOperation, SelectionSnapshot, SelectionTarget, SheetRef,
+};
 pub use sheet::{SheetId, SheetIndex};
 
 /// Highest valid worksheet row index.

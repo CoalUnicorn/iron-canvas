@@ -15,8 +15,8 @@ use ironcalc_base::{UserModel, types::Worksheet};
 
 use crate::{
     GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, NavigationError,
-    SelectionMode, SelectionSnapshot, SingleSelection, ViewIdentity,
-    scroll::selected_sheet_id, selection::in_bounds,
+    SelectionMode, SelectionSnapshot, SingleSelection, ViewIdentity, scroll::selected_sheet_id,
+    selection::in_bounds,
 };
 
 #[derive(Clone)]
@@ -35,27 +35,31 @@ pub(crate) struct AreaChange {
 }
 
 impl NavigationController {
-    /// Read the full selection for the primary view. A model operation can
-    /// replace the projected area outside navigation. Import that area.
+    /// Read the full selection for the selected sheet in the primary view.
+    /// A model operation can replace the projected area outside navigation.
+    /// Import that area if it differs from the saved projection.
     pub fn selection_snapshot(
         &self,
         model: &UserModel<'_>,
         identity: ViewIdentity,
     ) -> Option<SelectionSnapshot> {
-        if self.primary != Some(identity)
-            || !self.views.contains_key(&identity)
-            || selected_sheet_id(model).ok()? != identity.sheet_id
+        if !self.primary.is_some_and(|primary| {
+            primary.workbook_id == identity.workbook_id && primary.view_id == identity.view_id
+        }) || selected_sheet_id(model).ok()? != identity.sheet_id
         {
             return None;
         }
         let projection = SingleSelection::read(model);
-        let sheet = SheetRef::new(identity.workbook_id, crate::SheetIndex::new(model.get_selected_sheet()));
+        let sheet = SheetRef::new(
+            identity.workbook_id,
+            crate::SheetIndex::new(model.get_selected_sheet()),
+        );
         if let Some(areas) = self.selections.get(&identity)
             && matches_projection(&areas.snapshot, projection)
         {
             return Some(areas.snapshot.clone().with_sheet_ref(sheet));
         }
-        seed(sheet, projection, projection.active_cell).ok()
+        seed(sheet, projection, projection.default_focus(), 0).ok()
     }
 
     /// Drop selection state after a host operation changes cell coordinates.
@@ -64,8 +68,17 @@ impl NavigationController {
         self.selections.remove(&identity);
     }
 
+    /// Drop saved selections when a workbook operation can move cell coordinates
+    /// on any sheet. Keep the positions so each sheet can restore its scroll.
+    pub fn discard_workbook_selections(&mut self, workbook_id: u64) {
+        self.selections
+            .retain(|identity, _| identity.workbook_id != workbook_id);
+    }
+
     pub(crate) fn forget_stale_selection(&mut self, model: &UserModel<'_>, identity: ViewIdentity) {
-        if self.selections.get(&identity)
+        if self
+            .selections
+            .get(&identity)
             .is_some_and(|areas| !matches_projection(&areas.snapshot, SingleSelection::read(model)))
         {
             self.discard_selection(identity);
@@ -81,15 +94,35 @@ impl NavigationController {
         if self.primary != Some(identity) {
             return;
         }
+        let previous = self.selections.remove(&identity);
+        if matches!(
+            command,
+            GridCommand::Navigate(NavigationIntent::ExtendStep(_))
+        ) {
+            // An imported engine range has no public focus. Let the engine
+            // continue that gesture until a command supplies a known target.
+            return;
+        }
         let selection = SingleSelection::read(model);
         let focus = match command {
             GridCommand::Select { focus, .. } if selection.range.contains(focus) => focus,
-            _ => selection.active_cell,
+            _ => selection.default_focus(),
         };
-        let sheet = SheetRef::new(identity.workbook_id, crate::SheetIndex::new(model.get_selected_sheet()));
-        self.discard_selection(identity);
-        if let Ok(snapshot) = seed(sheet, selection, focus) {
-            self.selections.insert(identity, Areas { snapshot, keyboard_area: None });
+        let sheet = SheetRef::new(
+            identity.workbook_id,
+            crate::SheetIndex::new(model.get_selected_sheet()),
+        );
+        let revision = previous
+            .as_ref()
+            .map_or(0, |areas| areas.snapshot.revision().saturating_add(1));
+        if let Ok(snapshot) = seed(sheet, selection, focus, revision) {
+            self.selections.insert(
+                identity,
+                Areas {
+                    snapshot,
+                    keyboard_area: None,
+                },
+            );
         }
     }
 
@@ -111,38 +144,57 @@ impl NavigationController {
             C::Navigate(I::Cancel) if mode != SelectionMode::Normal => Some(SelectionMode::Normal),
             _ => None,
         };
-        let relevant = toggle.is_some() || match command {
-            C::AddArea { .. } | C::ExtendArea { .. } => true,
-            C::Navigate(I::Step(_)) => mode != SelectionMode::Normal,
-            C::Navigate(I::ExtendStep(_)) => previous.is_some(),
-            _ => false,
-        };
+        let relevant = toggle.is_some()
+            || match command {
+                C::AddArea { .. } | C::ExtendArea { .. } => true,
+                C::Navigate(I::Step(_)) => mode != SelectionMode::Normal,
+                C::Navigate(I::ExtendStep(_)) => previous.is_some(),
+                _ => false,
+            };
         if !relevant {
             return Ok(None);
         }
 
-        let snapshot = self.selection_snapshot(model, identity).ok_or(GridError::ReadOnlyView)?;
+        let snapshot = self
+            .selection_snapshot(model, identity)
+            .ok_or(GridError::ReadOnlyView)?;
         let mut keyboard_area = previous.and_then(|areas| areas.keyboard_area);
         let current = snapshot.active_target();
         if let Some(mode) = toggle {
-            let mode = if mode == snapshot.mode() { SelectionMode::Normal } else { mode };
-            let snapshot = snapshot.propose(SelectionOperation::SetMode(mode), current)
+            let mode = if mode == snapshot.mode() {
+                SelectionMode::Normal
+            } else {
+                mode
+            };
+            let snapshot = snapshot
+                .propose(SelectionOperation::SetMode(mode), current)
                 .map_err(GridError::Selection)?;
             return Ok(Some(AreaChange {
-                areas: Areas { snapshot, keyboard_area: None }, reveal: None, project: false,
+                areas: Areas {
+                    snapshot,
+                    keyboard_area: None,
+                },
+                reveal: None,
+                project: false,
             }));
         }
 
-        let worksheet = model.get_model().workbook.worksheet(model.get_selected_sheet())
+        let worksheet = model
+            .get_model()
+            .workbook
+            .worksheet(model.get_selected_sheet())
             .map_err(GridError::Engine)?;
         let (operation, anchor, focus, reveal) = match command {
             C::AddArea { anchor, focus } => {
                 keyboard_area = None;
                 (SelectionOperation::Add, anchor, focus, false)
             }
-            C::ExtendArea { focus } => {
-                (SelectionOperation::ExtendActive, current.anchor(), focus, false)
-            }
+            C::ExtendArea { focus } => (
+                SelectionOperation::ExtendActive,
+                current.anchor(),
+                focus,
+                false,
+            ),
             C::Navigate(I::Step(direction)) if mode == SelectionMode::Add => {
                 let Some(focus) = step(worksheet, axes, snapshot.active_cell(), direction) else {
                     return Ok(Some(unchanged(snapshot, keyboard_area)));
@@ -157,14 +209,25 @@ impl NavigationController {
             C::Navigate(I::ExtendStep(direction) | I::Step(direction)) => {
                 let range = current.range();
                 let full_axis = match direction {
-                    Direction::Up | Direction::Down => range.first.row == 1 && range.last.row == LAST_ROW,
-                    Direction::Left | Direction::Right => range.first.col == 1 && range.last.col == LAST_COLUMN,
+                    Direction::Up | Direction::Down => {
+                        range.first.row == 1 && range.last.row == LAST_ROW
+                    }
+                    Direction::Left | Direction::Right => {
+                        range.first.col == 1 && range.last.col == LAST_COLUMN
+                    }
                 };
-                let focus = (!full_axis).then(|| step(worksheet, axes, current.focus(), direction)).flatten();
+                let focus = (!full_axis)
+                    .then(|| step(worksheet, axes, current.focus(), direction))
+                    .flatten();
                 let Some(focus) = focus else {
                     return Ok(Some(unchanged(snapshot, keyboard_area)));
                 };
-                (SelectionOperation::ExtendActive, current.anchor(), focus, true)
+                (
+                    SelectionOperation::ExtendActive,
+                    current.anchor(),
+                    focus,
+                    true,
+                )
             }
             _ => return Ok(None),
         };
@@ -172,16 +235,29 @@ impl NavigationController {
         let extend = operation == SelectionOperation::ExtendActive;
         let kind = extend.then_some(current.kind());
         let target = target_for(worksheet, anchor, focus, kind)?;
-        let active = if extend { snapshot.active_cell() } else { target.anchor() };
-        let candidate = snapshot.propose(operation, target)
+        let active = if extend {
+            snapshot.active_cell()
+        } else {
+            target.anchor()
+        };
+        let candidate = snapshot
+            .propose(operation, target)
             .and_then(|candidate| candidate.with_active_cell(active))
-            .and_then(SelectionSnapshot::with_next_revision)
+            .map_err(GridError::Selection)?;
+        if candidate == snapshot {
+            return Ok(Some(unchanged(snapshot, keyboard_area)));
+        }
+        let candidate = candidate
+            .with_next_revision()
             .map_err(GridError::Selection)?;
         if matches!(command, C::Navigate(I::Step(_))) && mode == SelectionMode::Add {
             keyboard_area = Some(candidate.active_area());
         }
         Ok(Some(AreaChange {
-            areas: Areas { snapshot: candidate, keyboard_area },
+            areas: Areas {
+                snapshot: candidate,
+                keyboard_area,
+            },
             reveal: reveal.then_some(focus),
             project: true,
         }))
@@ -189,7 +265,14 @@ impl NavigationController {
 }
 
 fn unchanged(snapshot: SelectionSnapshot, keyboard_area: Option<AreaId>) -> AreaChange {
-    AreaChange { areas: Areas { snapshot, keyboard_area }, reveal: None, project: false }
+    AreaChange {
+        areas: Areas {
+            snapshot,
+            keyboard_area,
+        },
+        reveal: None,
+        project: false,
+    }
 }
 
 fn matches_projection(snapshot: &SelectionSnapshot, projection: SingleSelection) -> bool {
@@ -201,13 +284,21 @@ fn seed(
     sheet: SheetRef,
     selection: SingleSelection,
     focus: CellCoord,
+    revision: u64,
 ) -> Result<SelectionSnapshot, iron_canvas_ironcalc::SelectionError> {
     let id = AreaId(1);
     let target = SelectionTarget::new(
-        SelectionKind::of_range(selection.range), selection.active_cell, focus, selection.range,
+        SelectionKind::of_range(selection.range),
+        selection.active_cell,
+        focus,
+        selection.range,
     )?;
     SelectionSnapshot::new(
-        sheet, 0, vec![SelectionArea::new(id, target)], id, selection.active_cell,
+        sheet,
+        revision,
+        vec![SelectionArea::new(id, target)],
+        id,
+        selection.active_cell,
         SelectionMode::Normal,
     )
 }
@@ -221,22 +312,32 @@ fn target_for(
     if !in_bounds(anchor) || !in_bounds(focus) {
         return Err(GridError::Navigation(NavigationError::InvalidTarget));
     }
+    let mut range = GridRange {
+        first: anchor,
+        last: focus,
+    }
+    .normalized();
+    let kind = kind.unwrap_or_else(|| SelectionKind::of_range(range));
     let (row, col) = worksheet.merge_anchor(anchor.row, anchor.col);
     let anchor = CellCoord { row, col };
-    let mut range = GridRange { first: anchor, last: focus }.normalized();
+    range.first.row = range.first.row.min(anchor.row);
+    range.first.col = range.first.col.min(anchor.col);
     match kind {
-        Some(SelectionKind::Rows) => {
+        SelectionKind::Rows => {
             range.first.col = 1;
             range.last.col = LAST_COLUMN;
         }
-        Some(SelectionKind::Columns) => {
+        SelectionKind::Columns => {
             range.first.row = 1;
             range.last.row = LAST_ROW;
         }
-        Some(SelectionKind::Sheet) => {
+        SelectionKind::Sheet => {
             range = GridRange {
                 first: CellCoord { row: 1, col: 1 },
-                last: CellCoord { row: LAST_ROW, col: LAST_COLUMN },
+                last: CellCoord {
+                    row: LAST_ROW,
+                    col: LAST_COLUMN,
+                },
             };
         }
         _ => {
@@ -246,8 +347,14 @@ fn target_for(
                 let before = range;
                 for merge in &worksheet.merged_cells {
                     let touched = GridRange {
-                        first: CellCoord { row: merge.row, col: merge.column },
-                        last: CellCoord { row: merge.last_row(), col: merge.last_column() },
+                        first: CellCoord {
+                            row: merge.row,
+                            col: merge.column,
+                        },
+                        last: CellCoord {
+                            row: merge.last_row(),
+                            col: merge.last_column(),
+                        },
                     };
                     if range.intersects(touched) {
                         range.first.row = range.first.row.min(touched.first.row);
@@ -256,11 +363,14 @@ fn target_for(
                         range.last.col = range.last.col.max(touched.last.col);
                     }
                 }
-                if range == before { break; }
+                if range == before {
+                    break;
+                }
             }
         }
     }
-    SelectionTarget::new(SelectionKind::of_range(range), anchor, focus, range).map_err(GridError::Selection)
+    SelectionTarget::new(SelectionKind::of_range(range), anchor, focus, range)
+        .map_err(GridError::Selection)
 }
 
 fn step(
@@ -271,16 +381,32 @@ fn step(
 ) -> Option<CellCoord> {
     let merge = worksheet.merged_cell_containing(focus.row, focus.col);
     match direction {
-        Direction::Up => focus.row = next_visible(&axes.rows, merge.map_or(focus.row, |m| m.row), false)?,
-        Direction::Down => focus.row = next_visible(&axes.rows, merge.map_or(focus.row, |m| m.last_row()), true)?,
-        Direction::Left => focus.col = next_visible(&axes.cols, merge.map_or(focus.col, |m| m.column), false)?,
-        Direction::Right => focus.col = next_visible(&axes.cols, merge.map_or(focus.col, |m| m.last_column()), true)?,
+        Direction::Up => {
+            focus.row = next_visible(&axes.rows, merge.map_or(focus.row, |m| m.row), false)?
+        }
+        Direction::Down => {
+            focus.row = next_visible(&axes.rows, merge.map_or(focus.row, |m| m.last_row()), true)?
+        }
+        Direction::Left => {
+            focus.col = next_visible(&axes.cols, merge.map_or(focus.col, |m| m.column), false)?
+        }
+        Direction::Right => {
+            focus.col = next_visible(
+                &axes.cols,
+                merge.map_or(focus.col, |m| m.last_column()),
+                true,
+            )?
+        }
     }
     Some(focus)
 }
 
 fn next_visible(axis: &RunAxis, edge: i32, forward: bool) -> Option<i32> {
-    let distance = if forward { axis.extent_before(edge + 1) } else { axis.extent_before(edge) - 1 };
+    let distance = if forward {
+        axis.extent_before(edge + 1)
+    } else {
+        axis.extent_before(edge) - 1
+    };
     if !(0..axis.total_extent()).contains(&distance) {
         return None;
     }

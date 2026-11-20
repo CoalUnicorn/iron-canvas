@@ -37,6 +37,23 @@ impl SingleSelection {
             },
         }
     }
+
+    // Use the same corner as set_selected_range when importing a rectangle.
+    // A later explicit selection or extension stores its exact focus.
+    pub(crate) fn default_focus(self) -> CellCoord {
+        CellCoord {
+            row: if self.active_cell.row == self.range.last.row {
+                self.range.first.row
+            } else {
+                self.range.last.row
+            },
+            col: if self.active_cell.col == self.range.last.col {
+                self.range.first.col
+            } else {
+                self.range.last.col
+            },
+        }
+    }
 }
 
 impl NavigationController {
@@ -165,7 +182,7 @@ fn apply_intent(
                     .map_err(NavigationError::Engine)
             }
         }
-        I::Cancel => Ok(()),
+        I::Cancel | I::ExtendMode | I::AddMode => Ok(()),
     }
 }
 

@@ -92,6 +92,8 @@ impl NavigationKey {
             (K::Home, true, false) => Some(I::SheetStart),
             (K::End, true, false) => Some(I::UsedEnd),
             (K::A, true, false) => Some(I::SelectUsedRange),
+            (K::F8, false, false) => Some(I::ExtendMode),
+            (K::F8, false, true) => Some(I::AddMode),
             (K::Escape, false, false) => Some(I::Cancel),
             _ => None,
         }
@@ -154,6 +156,8 @@ pub enum NavigationIntent {
     SheetStart,
     UsedEnd,
     SelectUsedRange,
+    ExtendMode,
+    AddMode,
     Cancel,
 }
 
@@ -201,7 +205,8 @@ mod tests {
                             | NavigationKey::PageDown
                             | NavigationKey::Escape => !m.primary && !m.shift,
                             NavigationKey::A => m.primary && !m.shift,
-                            NavigationKey::Space | NavigationKey::F8 => false,
+                            NavigationKey::F8 => !m.primary,
+                            NavigationKey::Space => false,
                         };
                     assert_eq!(
                         key.classify(m, profile).is_some(),

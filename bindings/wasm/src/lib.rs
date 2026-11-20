@@ -409,15 +409,11 @@ impl WorksheetRenderer {
         let view = workbook.get_selected_view();
         let sheet = SheetIndex::new(view.sheet);
         let sheet_ref = SheetRef::new(revision.workbook_id, sheet);
-        let selection = if let Some(selection) = interactive.and_then(|view| view.selection) {
-            SelectionSnapshot::for_single_area(
-                sheet_ref,
-                revision.revision,
-                selection.range,
-                selection.active_cell,
-            )
-        } else {
-            SelectionSnapshot::for_active_cell(
+        let selection = match interactive
+            .and_then(|view| self.navigation.selection_snapshot(workbook, view.identity))
+        {
+            Some(selection) => selection,
+            None => SelectionSnapshot::for_active_cell(
                 sheet_ref,
                 revision.revision,
                 CellCoord {
@@ -425,8 +421,8 @@ impl WorksheetRenderer {
                     col: view.column,
                 },
             )
-        }
-        .map_err(js_error)?;
+            .map_err(js_error)?,
+        };
         let mut viewport = WorksheetViewport::aligned(
             CellCoord {
                 row: view.top_row,

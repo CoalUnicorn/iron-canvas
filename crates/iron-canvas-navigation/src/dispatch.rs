@@ -102,13 +102,23 @@ impl NavigationController {
         };
 
         let before = self.view_state(model, identity);
+        let can_change_selection =
+            !matches!(command, GridCommand::Scroll { .. } | GridCommand::Reveal(_));
+        let before_areas = can_change_selection
+            .then(|| self.selection_snapshot(model, identity))
+            .flatten();
         let result = self
             .execute_command(model, identity, command, pane, true)
             .map(|outcome| outcome.reveal);
         let view = self.view_state(model, identity);
+        let after_areas = can_change_selection
+            .then(|| self.selection_snapshot(model, identity))
+            .flatten();
+        let areas_changed = before_areas.as_ref().map(|value| value.areas())
+            != after_areas.as_ref().map(|value| value.areas());
         DispatchOutcome::Handled(GridUpdate {
-            selection_changed: before.and_then(|view| view.selection)
-                != view.and_then(|view| view.selection),
+            selection_changed: areas_changed
+                || before.and_then(|view| view.selection) != view.and_then(|view| view.selection),
             viewport_changed: before.map(|view| view.position) != view.map(|view| view.position),
             view,
             result,

@@ -1,7 +1,7 @@
 //! Spreadsheet overlay composition from owned, already prepared content.
 
 use crate::interaction::{AUTOFILL_HANDLE_PX, LAST_COLUMN, LAST_ROW};
-use crate::selection::{SelectionKind, SelectionSnapshot};
+use crate::{SelectionKind, SelectionSnapshot};
 use iron_canvas_core::{
     CanvasTheme, PixelRect, Point, Side,
     geometry::{
@@ -80,6 +80,8 @@ pub struct OverlayState {
     /// Checked selection and active-cell input for this frame.
     pub selection_snapshot: Option<SelectionSnapshot>,
     pub clipboard: Option<GridRange>,
+    /// Drag preview for an autofill operation.
+    pub autofill_preview: Option<GridRange>,
     /// The host resolves formula references. This type describes only paint.
     pub formula_references: Vec<FormulaOverlay>,
 }
@@ -138,7 +140,12 @@ impl OverlayState {
         // Disjoint coverage prevents repeated transparent fills in overlaps.
         // The active cell keeps its grid pixels, so remove its area from the
         // fill instead of repainting model content above it.
-        let mut covered = GridRange::union_all(areas.iter().map(|area| area.range()));
+        let mut covered = GridRange::union_all(
+            areas
+                .iter()
+                .map(|area| area.range())
+                .chain(self.autofill_preview),
+        );
         if let Some(active) = active_range {
             covered = covered
                 .into_iter()
@@ -174,7 +181,7 @@ impl OverlayState {
                 );
             }
         }
-        if let Some(range) = self.clipboard {
+        for range in self.clipboard.into_iter().chain(self.autofill_preview) {
             for fragment in geometry.fragments(range) {
                 outline(
                     &mut strokes,
@@ -208,9 +215,23 @@ impl OverlayState {
         let mut header = SceneBuilder::default();
         let mut rows = Vec::new();
         let mut columns = Vec::new();
-        for area in areas {
-            let (row_strip, column_strip) = area.target().kind().header_strips();
-            for fragment in geometry.fragments(area.range()) {
+        let header_ranges = areas
+            .iter()
+            .map(|area| (area.range(), area.target().kind()))
+            .chain(
+                self.autofill_preview
+                    .map(|range| (range, SelectionKind::of_range(range))),
+            );
+        for (range, kind) in header_ranges {
+            let row_strip = matches!(
+                kind,
+                SelectionKind::Rows | SelectionKind::Cells | SelectionKind::Sheet
+            );
+            let column_strip = matches!(
+                kind,
+                SelectionKind::Columns | SelectionKind::Cells | SelectionKind::Sheet
+            );
+            for fragment in geometry.fragments(range) {
                 if row_strip {
                     rows.push((fragment.rect.top(), fragment.rect.bottom()));
                 }
@@ -253,23 +274,21 @@ impl OverlayState {
                 );
             }
         }
-        let autofill_range = selection.and_then(|snapshot| match snapshot.areas() {
-            [area] => match area.target().kind() {
-                SelectionKind::ActiveCell => Some(data.logical_range(snapshot.active_cell())),
-                SelectionKind::Cells => Some(area.range()),
-                SelectionKind::Rows | SelectionKind::Columns | SelectionKind::Sheet => None,
-            },
-            _ => None,
+        let autofill_range = selection.and_then(|snapshot| {
+            let range = snapshot.autofill_range()?;
+            if snapshot.active_target().kind() == SelectionKind::ActiveCell {
+                active_range
+            } else {
+                Some(range)
+            }
         });
         let mut autofill = SceneBuilder::default();
-        if let Some(range) = autofill_range {
-            let last = range.normalized().last;
-            if last.row < LAST_ROW
-                && last.col < LAST_COLUMN
-                && let Some(rect) = geometry.autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
-            {
-                autofill.rect_fill(rect, &theme.selection_color);
-            }
+        if let Some(range) = autofill_range.filter(|_| self.autofill_preview.is_none())
+            && range.last.row < LAST_ROW
+            && range.last.col < LAST_COLUMN
+            && let Some(rect) = geometry.autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
+        {
+            autofill.rect_fill(rect, &theme.selection_color);
         }
         let mut passes = Vec::with_capacity(5);
         for pass in [

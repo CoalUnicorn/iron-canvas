@@ -320,3 +320,221 @@ fn removed_sheet_requires_activation_after_its_id_is_reused() {
     assert_eq!(update.result, Err(GridError::ReadOnlyView));
     assert!(update.view.unwrap().selection.is_none());
 }
+
+#[test]
+fn add_and_extend_keep_earlier_areas_across_scroll_and_sheet_switch() {
+    let (mut model, mut controller, identity) = setup();
+    let cell = |row, col| CellCoord { row, col };
+    let command = |controller: &mut NavigationController, model: &mut UserModel<'_>, command| {
+        handled(controller.dispatch_default(model, identity, PANE, GridInput::Command(command)))
+    };
+
+    command(
+        &mut controller,
+        &mut model,
+        GridCommand::Select {
+            anchor: cell(2, 2),
+            focus: cell(4, 3),
+            reveal: SelectionReveal::PreserveViewport,
+        },
+    )
+    .result
+    .unwrap();
+    let first = controller
+        .selection_snapshot(&model, identity)
+        .unwrap()
+        .areas()[0];
+
+    let wheel = command(
+        &mut controller,
+        &mut model,
+        GridCommand::Scroll {
+            dx: 0.0,
+            dy: 2_003.0,
+        },
+    );
+    assert!(wheel.viewport_changed);
+    assert!(!wheel.selection_changed);
+    let position = wheel.view.unwrap().position;
+
+    let add = command(
+        &mut controller,
+        &mut model,
+        GridCommand::AddArea {
+            anchor: cell(100, 6),
+            focus: cell(103, 7),
+        },
+    );
+    assert_eq!(add.result, Ok(RevealOutcome::NotRequested));
+    assert!(!add.viewport_changed);
+    assert!(add.selection_changed);
+    let extend = command(
+        &mut controller,
+        &mut model,
+        GridCommand::ExtendArea {
+            focus: cell(104, 8),
+        },
+    );
+    assert!(extend.selection_changed);
+    assert!(!extend.viewport_changed);
+    let saved = controller.selection_snapshot(&model, identity).unwrap();
+    assert_eq!(saved.areas().len(), 2);
+    assert_eq!(saved.areas()[0], first);
+    assert_eq!(saved.active_cell(), cell(100, 6));
+    assert_eq!(saved.active_target().focus(), cell(104, 8));
+    assert_eq!(
+        extend.view.unwrap().selection.unwrap().range,
+        saved.active_target().range()
+    );
+
+    model.new_sheet().unwrap();
+    let other = view_identity(&model);
+    controller.attach_primary(&mut model, other, PANE).unwrap();
+    assert_eq!(
+        controller
+            .selection_snapshot(&model, other)
+            .unwrap()
+            .areas()
+            .len(),
+        1
+    );
+    model.set_selected_sheet(0).unwrap();
+    controller
+        .attach_primary(&mut model, identity, PANE)
+        .unwrap();
+    assert_eq!(controller.selection_snapshot(&model, identity), Some(saved));
+    assert_eq!(controller.view_position(identity), Some(position));
+}
+
+#[test]
+fn keyboard_modes_move_the_active_area_and_escape_keeps_the_view() {
+    use iron_canvas_navigation::SelectionMode;
+
+    let (mut model, mut controller, identity) = setup();
+    let input = |controller: &mut NavigationController, model: &mut UserModel<'_>, input| {
+        let update = handled(controller.dispatch_default(model, identity, PANE, input));
+        assert!(update.result.is_ok(), "{:?}", update.result);
+        update
+    };
+    let shifted = |key| {
+        GridInput::Key(KeyInput {
+            key,
+            modifiers: NavigationModifiers {
+                shift: true,
+                ..NavigationModifiers::default()
+            },
+        })
+    };
+
+    let mode = input(&mut controller, &mut model, shifted("F8"));
+    assert!(!mode.selection_changed);
+    for key_name in ["ArrowDown", "ArrowRight"] {
+        assert!(input(&mut controller, &mut model, key(key_name)).selection_changed);
+    }
+    let add = controller.selection_snapshot(&model, identity).unwrap();
+    assert_eq!(add.mode(), SelectionMode::Add);
+    assert_eq!(add.areas().len(), 2);
+    assert_eq!(add.active_cell(), CellCoord { row: 2, col: 2 });
+
+    input(&mut controller, &mut model, shifted("ArrowRight"));
+    input(&mut controller, &mut model, key("F8"));
+    input(&mut controller, &mut model, key("ArrowDown"));
+    let extend = controller.selection_snapshot(&model, identity).unwrap();
+    assert_eq!(extend.mode(), SelectionMode::Extend);
+    assert_eq!(extend.areas()[0], add.areas()[0]);
+    assert_eq!(extend.active_area(), add.active_area());
+    assert_eq!(extend.active_cell(), add.active_cell());
+    assert_eq!(extend.active_target().focus(), CellCoord { row: 3, col: 3 });
+
+    input(
+        &mut controller,
+        &mut model,
+        GridInput::Command(GridCommand::Scroll { dx: 4.0, dy: 319.0 }),
+    );
+    let escaped = input(&mut controller, &mut model, key("Escape"));
+    assert!(!escaped.viewport_changed);
+    assert!(!escaped.selection_changed);
+    let normal = controller.selection_snapshot(&model, identity).unwrap();
+    assert_eq!(normal.mode(), SelectionMode::Normal);
+    assert_eq!(normal.areas(), extend.areas());
+    input(&mut controller, &mut model, key("ArrowRight"));
+    assert_eq!(
+        controller
+            .selection_snapshot(&model, identity)
+            .unwrap()
+            .areas()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn extending_an_added_area_skips_hidden_cells_and_contracts_over_a_merge() {
+    let (mut model, mut controller, identity) = setup();
+    model.set_columns_hidden(0, 2, 2, true).unwrap();
+    model
+        .merge_cells(&ironcalc_base::expressions::types::Area {
+            sheet: 0,
+            row: 2,
+            column: 3,
+            height: 1,
+            width: 2,
+        })
+        .unwrap();
+    let anchor = CellCoord { row: 2, col: 1 };
+    let input = |controller: &mut NavigationController, model: &mut UserModel<'_>, input| {
+        let update = handled(controller.dispatch_default(model, identity, PANE, input));
+        assert!(update.result.is_ok(), "{:?}", update.result);
+    };
+    input(
+        &mut controller,
+        &mut model,
+        GridInput::Command(GridCommand::AddArea {
+            anchor,
+            focus: anchor,
+        }),
+    );
+
+    for (direction, col, end) in [
+        ("ArrowRight", 3, 4),
+        ("ArrowRight", 5, 5),
+        ("ArrowLeft", 4, 4),
+        ("ArrowLeft", 1, 1),
+    ] {
+        input(
+            &mut controller,
+            &mut model,
+            GridInput::Key(KeyInput {
+                key: direction,
+                modifiers: NavigationModifiers {
+                    shift: true,
+                    ..NavigationModifiers::default()
+                },
+            }),
+        );
+        let snapshot = controller.selection_snapshot(&model, identity).unwrap();
+        assert_eq!(snapshot.areas().len(), 2);
+        assert_eq!(snapshot.active_cell(), anchor);
+        assert_eq!(snapshot.active_target().focus().col, col);
+        assert_eq!(snapshot.active_target().range().last.col, end);
+    }
+}
+
+#[test]
+fn an_invalid_area_keeps_the_selection_and_viewport() {
+    let (mut model, mut controller, identity) = setup();
+    let before = controller.selection_snapshot(&model, identity);
+    let update = handled(controller.dispatch_default(
+        &mut model,
+        identity,
+        PANE,
+        GridInput::Command(GridCommand::AddArea {
+            anchor: CellCoord { row: 1, col: 1 },
+            focus: CellCoord { row: 0, col: 1 },
+        }),
+    ));
+    assert!(update.result.is_err());
+    assert!(!update.selection_changed);
+    assert!(!update.viewport_changed);
+    assert_eq!(controller.selection_snapshot(&model, identity), before);
+}

@@ -58,7 +58,6 @@ impl SelectionKind {
             Self::Cells
         }
     }
-
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,6 +303,18 @@ impl SelectionSnapshot {
     pub fn areas(&self) -> &[SelectionArea] {
         &self.areas
     }
+    /// Return the source for an autofill gesture when one cell area is selected.
+    pub fn autofill_range(&self) -> Option<GridRange> {
+        let [area] = self.areas() else { return None };
+        let range = area.range();
+        (matches!(
+            area.target.kind,
+            SelectionKind::Cells | SelectionKind::ActiveCell
+        ) && range.last.row < LAST_ROW
+            && range.last.col < LAST_COLUMN)
+            .then_some(range)
+    }
+
     pub fn active_area(&self) -> AreaId {
         self.active_area
     }

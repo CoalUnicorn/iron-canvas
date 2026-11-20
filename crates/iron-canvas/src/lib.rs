@@ -10,10 +10,11 @@
 //! overlay-only change prepares and draws no worksheet content.
 
 mod interaction;
-mod selection;
 pub use iron_canvas_core::navigation::*;
-pub use iron_canvas_ironcalc::{SheetId, SheetIndex};
-pub use selection::*;
+pub use iron_canvas_ironcalc::{
+    AreaId, SELECTION_LIMIT, SelectionArea, SelectionError, SelectionKind, SelectionMode,
+    SelectionOperation, SelectionSnapshot, SelectionTarget, SheetId, SheetIndex, SheetRef,
+};
 mod overlays;
 pub use interaction::{AUTOFILL_HANDLE_PX, DisplayCell, FormulaRefHit, HostIntent, PointerAction};
 pub use iron_canvas_core::scene_geometry::{RefCorner, RefZone};
@@ -41,31 +42,6 @@ use ironcalc_base::UserModel;
 pub struct RevisionToken {
     pub workbook_id: u64,
     pub revision: u64,
-}
-
-/// One worksheet in one workbook, named by position.
-///
-/// Selection input and overlay validation share this pair. The source revision
-/// stays in [`RevisionToken`]: a selection change must not force a grid
-/// preparation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SheetRef {
-    workbook_id: u64,
-    sheet: SheetIndex,
-}
-
-impl SheetRef {
-    pub const fn new(workbook_id: u64, sheet: SheetIndex) -> Self {
-        Self { workbook_id, sheet }
-    }
-
-    pub const fn workbook_id(self) -> u64 {
-        self.workbook_id
-    }
-
-    pub const fn sheet(self) -> SheetIndex {
-        self.sheet
-    }
 }
 
 /// The worksheet content requested for one complete frame.

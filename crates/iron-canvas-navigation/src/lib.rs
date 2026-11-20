@@ -3,6 +3,7 @@
 //! A host grants a short mutable model borrow for each command. The engine
 //! resolves merges and hidden axes. The caller owns frame presentation.
 
+mod areas;
 mod dispatch;
 mod scroll;
 mod selection;
@@ -13,7 +14,7 @@ use iron_canvas_core::navigation::NavigationIntent;
 pub use iron_canvas_core::navigation::NavigationModifiers;
 use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
 pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
-pub use iron_canvas_ironcalc::{SheetId, SheetIndex};
+pub use iron_canvas_ironcalc::{SelectionMode, SelectionSnapshot, SheetId, SheetIndex};
 use scroll::ViewMap;
 pub use selection::{SingleSelection, select_anchor_and_focus};
 
@@ -81,6 +82,12 @@ pub enum GridCommand {
         range: GridRange,
         reveal: SelectionReveal,
     },
+    /// Keep the previous areas and select the new area.
+    AddArea { anchor: CellCoord, focus: CellCoord },
+    /// Move the focus of the active area and preserve all other areas.
+    ExtendArea { focus: CellCoord },
+    /// Toggle a selection mode. Use Normal to leave the current mode.
+    ToggleSelectionMode(SelectionMode),
     /// Explicit reveal. Used for a pointer jump, a link, or a name box.
     Reveal(RevealTarget),
 }
@@ -152,6 +159,7 @@ pub enum GridError {
     /// The target is outside the sheet or has no visible extent.
     NotVisible,
     Navigation(NavigationError),
+    Selection(iron_canvas_ironcalc::SelectionError),
     Engine(String),
 }
 
@@ -171,6 +179,7 @@ impl std::fmt::Display for GridError {
                 f.write_str("reveal target is outside the sheet or has no visible extent")
             }
             Self::Navigation(error) => write!(f, "{error}"),
+            Self::Selection(error) => write!(f, "{error}"),
             Self::Engine(error) => write!(f, "engine scroll update failed: {error}"),
         }
     }
@@ -182,6 +191,7 @@ impl std::error::Error for GridError {}
 #[derive(Default)]
 pub struct NavigationController {
     views: ViewMap,
+    selections: areas::Selections,
     primary: Option<ViewIdentity>,
     #[cfg(test)]
     fail_next_engine_write: bool,

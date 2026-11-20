@@ -306,28 +306,65 @@ impl NavigationController {
         let check_primary = match command {
             GridCommand::Navigate(NavigationIntent::Cancel) => false,
             GridCommand::Navigate(_) => require_primary,
-            GridCommand::Select { .. } | GridCommand::SelectRange { .. } => true,
+            GridCommand::Select { .. }
+            | GridCommand::SelectRange { .. }
+            | GridCommand::AddArea { .. }
+            | GridCommand::ExtendArea { .. }
+            | GridCommand::ToggleSelectionMode(_) => true,
             GridCommand::Scroll { .. } | GridCommand::Reveal(_) => false,
         };
         if check_primary && self.primary != Some(identity) {
             return Err(GridError::ReadOnlyView);
         }
-        // Revealing the active cell on Cancel can undo a wheel scroll.
-        if matches!(command, GridCommand::Navigate(NavigationIntent::Cancel))
-            || (matches!(command, GridCommand::Navigate(NavigationIntent::Page(_)))
-                && pane.height <= 0)
-        {
-            return Ok(Outcome {
-                position: state.position,
-                generation: state.generation,
-                mirrored: false,
-                changed: false,
-                reveal: RevealOutcome::NotRequested,
-            });
+        let unchanged = || Outcome {
+            position: state.position,
+            generation: state.generation,
+            mirrored: false,
+            changed: false,
+            reveal: RevealOutcome::NotRequested,
+        };
+        if matches!(command, GridCommand::Navigate(NavigationIntent::Page(_))) && pane.height <= 0 {
+            return Ok(unchanged());
         }
         let current = current_axes(model, identity)?;
         let axes = &current;
+        if self.primary == Some(identity) && !matches!(command, GridCommand::Scroll { .. }) {
+            self.forget_stale_selection(model, identity);
+            if let Some(change) = self.plan_areas(model, identity, command, axes)? {
+                let mut position = state.position;
+                let reveal = if let Some(focus) = change.reveal {
+                    let target = RevealTarget {
+                        first: focus,
+                        last: focus,
+                        focus: None,
+                    };
+                    self.reveal_target(model, identity, &mut position, &target, axes, pane)?
+                } else {
+                    RevealOutcome::NotRequested
+                };
+                if change.project {
+                    let snapshot = &change.areas.snapshot;
+                    select_range(
+                        model,
+                        snapshot.active_cell(),
+                        snapshot.active_target().range(),
+                    )
+                    .map_err(GridError::Navigation)?;
+                }
+                self.selections.insert(identity, change.areas);
+                if !change.project && change.reveal.is_none() {
+                    return Ok(unchanged());
+                }
+                return self.commit(model, identity, state, position, reveal);
+            }
+        }
         match command {
+            GridCommand::Navigate(
+                NavigationIntent::Cancel | NavigationIntent::ExtendMode | NavigationIntent::AddMode,
+            ) => Ok(unchanged()),
+            GridCommand::AddArea { .. }
+            | GridCommand::ExtendArea { .. }
+            | GridCommand::ToggleSelectionMode(_) => Err(GridError::ReadOnlyView),
             GridCommand::Scroll { dx, dy } => {
                 self.scroll_pixels(model, identity, dx, dy, axes, pane)
             }
@@ -336,6 +373,7 @@ impl NavigationController {
                     let navigation = self
                         .apply(model, intent, pane.height)
                         .map_err(GridError::Navigation)?;
+                    self.remember_single_selection(model, identity, command);
                     let mut position = self.reconcile(model, state.position, axes, pane);
                     let reveal = self.reveal_target(
                         model,
@@ -381,6 +419,7 @@ impl NavigationController {
                     _ => unreachable!("selection command checked above"),
                 }
                 .map_err(GridError::Navigation)?;
+                self.remember_single_selection(model, identity, command);
                 self.commit(model, identity, state, position, reveal)
             }
             GridCommand::Reveal(target) => {
@@ -608,6 +647,7 @@ impl NavigationController {
     /// Drop an attachment when the host closes its view.
     pub fn remove_view(&mut self, identity: ViewIdentity) {
         self.views.remove(&identity);
+        self.discard_selection(identity);
         if self.primary == Some(identity) {
             self.primary = None;
         }
@@ -619,6 +659,7 @@ impl NavigationController {
             identity.workbook_id == workbook_id && identity.sheet_id == sheet_id
         };
         self.views.retain(|identity, _| !same_sheet(*identity));
+        self.selections.retain(|identity, _| !same_sheet(*identity));
         if self.primary.is_some_and(same_sheet) {
             self.primary = None;
         }
@@ -627,6 +668,7 @@ impl NavigationController {
     /// Clear all saved positions on workbook replacement.
     pub fn reset(&mut self) {
         self.views.clear();
+        self.selections.clear();
         self.primary = None;
     }
 

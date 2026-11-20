@@ -8,7 +8,7 @@ use gtk4::{
 };
 
 #[cfg(target_os = "linux")]
-use iron_canvas::{CanvasSession, RenderRequest, RevisionToken, SelectionSnapshot};
+use iron_canvas::{CanvasSession, RenderRequest, RevisionToken};
 
 #[cfg(target_os = "linux")]
 use iron_canvas_core::{CanvasTheme, CellCoord};
@@ -365,15 +365,9 @@ fn draw_frame(
         width,
         height,
     };
-    state.request.overlays.selection_snapshot = view.selection.and_then(|selection| {
-        SelectionSnapshot::for_single_area(
-            state.request.sheet_ref(),
-            state.request.revision.revision,
-            selection.range,
-            selection.active_cell,
-        )
-        .ok()
-    });
+    state.request.overlays.selection_snapshot = state
+        .navigation
+        .selection_snapshot(&state.workbook, identity);
     let ViewerState {
         workbook,
         session,

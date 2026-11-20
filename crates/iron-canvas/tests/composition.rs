@@ -496,6 +496,7 @@ fn pdf_and_svg_stage_the_identical_prepared_scene_with_overlays() {
             coord(1, 1),
         )),
         clipboard: Some(range(5, 5, 6, 6)),
+        autofill_preview: None,
         formula_references: vec![
             FormulaOverlay {
                 sheet: SheetIndex::new(0),
