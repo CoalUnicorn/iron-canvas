@@ -289,7 +289,7 @@ impl NavigationController {
         &mut self,
         model: &mut UserModel<'_>,
         identity: ViewIdentity,
-        command: GridCommand,
+        mut command: GridCommand,
         pane: Pane,
         require_primary: bool,
     ) -> Result<Outcome, GridError> {
@@ -330,6 +330,9 @@ impl NavigationController {
         let axes = &current;
         if self.primary == Some(identity) && !matches!(command, GridCommand::Scroll { .. }) {
             self.forget_stale_selection(model, identity);
+            if let GridCommand::Navigate(intent) = &mut command {
+                *intent = self.resolve_extension_intent(identity, *intent);
+            }
             if let Some(change) = self.plan_areas(model, identity, command, axes)? {
                 let mut position = state.position;
                 let reveal = if let Some(focus) = change.reveal {

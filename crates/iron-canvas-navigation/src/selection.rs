@@ -38,9 +38,9 @@ impl SingleSelection {
         }
     }
 
-    // Use the same corner as set_selected_range when importing a rectangle.
-    // A later explicit selection or extension stores its exact focus.
-    pub(crate) fn default_focus(self) -> CellCoord {
+    // IronCalc uses this corner of the requested range for its focus. After
+    // merge expansion, the same calculation on the result is an estimate.
+    pub(crate) fn opposite_corner(self) -> CellCoord {
         CellCoord {
             row: if self.active_cell.row == self.range.last.row {
                 self.range.first.row
@@ -169,17 +169,15 @@ fn apply_intent(
                     .set_selected_cell(dimension.max_row, dimension.max_column)
                     .map_err(NavigationError::Engine)
             } else {
-                model
-                    .set_selected_cell(dimension.min_row, dimension.min_column)
-                    .map_err(NavigationError::Engine)?;
-                model
-                    .set_selected_range(
-                        dimension.min_row,
-                        dimension.min_column,
-                        dimension.max_row,
-                        dimension.max_column,
-                    )
-                    .map_err(NavigationError::Engine)
+                let first = CellCoord {
+                    row: dimension.min_row,
+                    col: dimension.min_column,
+                };
+                let last = CellCoord {
+                    row: dimension.max_row,
+                    col: dimension.max_column,
+                };
+                select_range(model, first, GridRange { first, last })
             }
         }
         I::Cancel | I::ExtendMode | I::AddMode => Ok(()),
@@ -269,13 +267,28 @@ pub(crate) fn select_range(
     if !in_bounds(first) || !in_bounds(last) || !range.contains(active) {
         return Err(NavigationError::InvalidTarget);
     }
-    select_anchor(model, active, active)?;
-    if first != last {
-        model
-            .set_selected_range(first.row, first.col, last.row, last.col)
-            .map_err(NavigationError::Engine)?;
+    if first == last {
+        // A single-cell request selects the whole merge at that cell.
+        return select_anchor(model, active, active);
     }
-    Ok(())
+
+    // The range setter checks the resolved active cell before merge
+    // expansion. Check that cell now so a rejected range leaves the view intact.
+    let worksheet = model
+        .get_model()
+        .workbook
+        .worksheet(model.get_selected_sheet())
+        .map_err(NavigationError::Engine)?;
+    let (row, col) = worksheet.merge_anchor(active.row, active.col);
+    if !range.contains(CellCoord { row, col }) {
+        return Err(NavigationError::InvalidTarget);
+    }
+    model
+        .set_selected_cell(active.row, active.col)
+        .map_err(NavigationError::Engine)?;
+    model
+        .set_selected_range(first.row, first.col, last.row, last.col)
+        .map_err(NavigationError::Engine)
 }
 
 /// Set an explicit anchor and focus with the existing engine operation.

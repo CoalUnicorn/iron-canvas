@@ -1,8 +1,8 @@
 use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
 use iron_canvas_navigation::{
     DispatchOutcome, GridCommand, GridError, GridInput, GridUpdate, KeyBinding, KeyInput,
-    NavigationController, NavigationModifiers, Pane, RevealOutcome, SelectionReveal, SheetId,
-    SingleSelection, ViewIdentity,
+    NavigationController, NavigationError, NavigationModifiers, Pane, RevealOutcome, SelectionMode,
+    SelectionReveal, SheetId, SingleSelection, ViewIdentity,
 };
 use ironcalc_base::UserModel;
 
@@ -408,8 +408,6 @@ fn add_and_extend_keep_earlier_areas_across_scroll_and_sheet_switch() {
 
 #[test]
 fn keyboard_modes_move_the_active_area_and_escape_keeps_the_view() {
-    use iron_canvas_navigation::SelectionMode;
-
     let (mut model, mut controller, identity) = setup();
     let input = |controller: &mut NavigationController, model: &mut UserModel<'_>, input| {
         let update = handled(controller.dispatch_default(model, identity, PANE, input));
@@ -537,4 +535,117 @@ fn an_invalid_area_keeps_the_selection_and_viewport() {
     assert!(!update.selection_changed);
     assert!(!update.viewport_changed);
     assert_eq!(controller.selection_snapshot(&model, identity), before);
+}
+
+#[test]
+fn a_range_that_excludes_the_merge_anchor_keeps_the_previous_selection() {
+    let (mut model, mut controller, identity) = setup();
+    model
+        .merge_cells(&ironcalc_base::expressions::types::Area {
+            sheet: 0,
+            row: 2,
+            column: 2,
+            width: 2,
+            height: 1,
+        })
+        .unwrap();
+    // The used range starts at the covered corner C2.
+    model.set_user_input(0, 2, 4, "1").unwrap();
+    model.set_user_input(0, 3, 3, "2").unwrap();
+    let other = CellCoord { row: 6, col: 6 };
+    let added = handled(controller.dispatch_default(
+        &mut model,
+        identity,
+        PANE,
+        GridInput::Command(GridCommand::AddArea {
+            anchor: other,
+            focus: other,
+        }),
+    ));
+    assert!(added.result.is_ok());
+    let before = controller.selection_snapshot(&model, identity).unwrap();
+    assert_eq!(before.areas().len(), 2);
+
+    let active = CellCoord { row: 2, col: 3 };
+    let select_range = |first, last| GridCommand::SelectRange {
+        active,
+        range: GridRange { first, last },
+        reveal: SelectionReveal::PreserveViewport,
+    };
+    for command in [
+        select_range(active, CellCoord { row: 3, col: 3 }),
+        select_range(
+            CellCoord { row: 1, col: 3 },
+            CellCoord {
+                row: iron_canvas_ironcalc::LAST_ROW,
+                col: 3,
+            },
+        ),
+        GridCommand::Navigate(iron_canvas_core::navigation::NavigationIntent::SelectUsedRange),
+    ] {
+        let update = handled(controller.dispatch_default(
+            &mut model,
+            identity,
+            PANE,
+            GridInput::Command(command),
+        ));
+        assert_eq!(
+            update.result,
+            Err(GridError::Navigation(NavigationError::InvalidTarget))
+        );
+        assert!(!update.selection_changed);
+        assert!(!update.viewport_changed);
+        assert_eq!(update.view, added.view);
+        assert_eq!(
+            controller.selection_snapshot(&model, identity).as_ref(),
+            Some(&before)
+        );
+    }
+
+    // A single-cell target still selects the entire merge.
+    let single = handled(controller.dispatch_default(
+        &mut model,
+        identity,
+        PANE,
+        GridInput::Command(select_range(active, active)),
+    ));
+    assert!(single.result.is_ok());
+    assert_eq!(model.get_selected_view().range, [2, 2, 2, 3]);
+    let selection = controller.selection_snapshot(&model, identity).unwrap();
+    assert_eq!(
+        selection.active_target().focus(),
+        CellCoord { row: 2, col: 2 }
+    );
+}
+
+#[test]
+fn extend_mode_keeps_the_engine_focus_of_an_imported_selection() {
+    let (mut model, mut controller, identity) = setup();
+    model
+        .merge_cells(&ironcalc_base::expressions::types::Area {
+            sheet: 0,
+            row: 2,
+            column: 2,
+            width: 2,
+            height: 2,
+        })
+        .unwrap();
+    model.set_selected_cell(2, 1).unwrap();
+    model.on_area_selecting(2, 2).unwrap();
+    assert_eq!(model.get_selected_view().range, [2, 1, 3, 3]);
+
+    for (key_name, expected) in [
+        ("F8", [2, 1, 3, 3]),
+        ("ArrowRight", [2, 1, 3, 4]),
+        ("ArrowDown", [2, 1, 3, 4]),
+        ("ArrowDown", [2, 1, 4, 4]),
+    ] {
+        let update =
+            handled(controller.dispatch_default(&mut model, identity, PANE, key(key_name)));
+        assert!(update.result.is_ok(), "{:?}", update.result);
+        assert_eq!(model.get_selected_view().range, expected);
+        let selection = controller.selection_snapshot(&model, identity).unwrap();
+        assert_eq!(selection.mode(), SelectionMode::Extend);
+        assert_eq!(selection.active_cell(), CellCoord { row: 2, col: 1 });
+    }
 }

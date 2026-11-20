@@ -22,6 +22,8 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct Areas {
     pub(crate) snapshot: SelectionSnapshot,
+    // An imported range can have an estimated focus. IronCalc keeps the exact cell.
+    has_exact_focus: bool,
     // The first arrow adds an area. Later arrows move that area in place.
     keyboard_area: Option<AreaId>,
 }
@@ -59,7 +61,14 @@ impl NavigationController {
         {
             return Some(areas.snapshot.clone().with_sheet_ref(sheet));
         }
-        seed(sheet, projection, projection.default_focus(), 0).ok()
+        seed(
+            sheet,
+            projection,
+            projection.opposite_corner(),
+            0,
+            SelectionMode::Normal,
+        )
+        .ok()
     }
 
     /// Drop selection state after a host operation changes cell coordinates.
@@ -85,6 +94,22 @@ impl NavigationController {
         }
     }
 
+    pub(crate) fn resolve_extension_intent(
+        &self,
+        identity: ViewIdentity,
+        intent: NavigationIntent,
+    ) -> NavigationIntent {
+        if let NavigationIntent::Step(direction) = intent
+            && self.selections.get(&identity).is_some_and(|areas| {
+                areas.snapshot.mode() == SelectionMode::Extend && !areas.has_exact_focus
+            })
+        {
+            // Use the focus that IronCalc keeps for the imported range.
+            return NavigationIntent::ExtendStep(direction);
+        }
+        intent
+    }
+
     pub(crate) fn remember_single_selection(
         &mut self,
         model: &UserModel<'_>,
@@ -95,18 +120,36 @@ impl NavigationController {
             return;
         }
         let previous = self.selections.remove(&identity);
-        if matches!(
+        let mode = if matches!(
             command,
             GridCommand::Navigate(NavigationIntent::ExtendStep(_))
         ) {
-            // An imported engine range has no public focus. Let the engine
-            // continue that gesture until a command supplies a known target.
-            return;
-        }
+            previous
+                .as_ref()
+                .map_or(SelectionMode::Normal, |areas| areas.snapshot.mode())
+        } else {
+            SelectionMode::Normal
+        };
+
         let selection = SingleSelection::read(model);
-        let focus = match command {
-            GridCommand::Select { focus, .. } if selection.range.contains(focus) => focus,
-            _ => selection.default_focus(),
+        let (focus, has_exact_focus) = match command {
+            GridCommand::Select { focus, .. } if selection.range.contains(focus) => (focus, true),
+            GridCommand::SelectRange { range, .. } => {
+                let focus = if range.first == range.last {
+                    selection.active_cell
+                } else {
+                    SingleSelection {
+                        active_cell: selection.active_cell,
+                        range: range.normalized(),
+                    }
+                    .opposite_corner()
+                };
+                (focus, true)
+            }
+            _ => (
+                selection.opposite_corner(),
+                selection.range.first == selection.range.last,
+            ),
         };
         let sheet = SheetRef::new(
             identity.workbook_id,
@@ -115,11 +158,12 @@ impl NavigationController {
         let revision = previous
             .as_ref()
             .map_or(0, |areas| areas.snapshot.revision().saturating_add(1));
-        if let Ok(snapshot) = seed(sheet, selection, focus, revision) {
+        if let Ok(snapshot) = seed(sheet, selection, focus, revision, mode) {
             self.selections.insert(
                 identity,
                 Areas {
                     snapshot,
+                    has_exact_focus,
                     keyboard_area: None,
                 },
             );
@@ -137,6 +181,7 @@ impl NavigationController {
         use NavigationIntent as I;
         let previous = self.selections.get(&identity);
         let mode = previous.map_or(SelectionMode::Normal, |areas| areas.snapshot.mode());
+        let has_exact_focus = previous.is_some_and(|areas| areas.has_exact_focus);
         let toggle = match command {
             C::ToggleSelectionMode(mode) => Some(mode),
             C::Navigate(I::AddMode) => Some(SelectionMode::Add),
@@ -148,7 +193,7 @@ impl NavigationController {
             || match command {
                 C::AddArea { .. } | C::ExtendArea { .. } => true,
                 C::Navigate(I::Step(_)) => mode != SelectionMode::Normal,
-                C::Navigate(I::ExtendStep(_)) => previous.is_some(),
+                C::Navigate(I::ExtendStep(_)) => has_exact_focus,
                 _ => false,
             };
         if !relevant {
@@ -172,6 +217,7 @@ impl NavigationController {
             return Ok(Some(AreaChange {
                 areas: Areas {
                     snapshot,
+                    has_exact_focus,
                     keyboard_area: None,
                 },
                 reveal: None,
@@ -197,7 +243,7 @@ impl NavigationController {
             ),
             C::Navigate(I::Step(direction)) if mode == SelectionMode::Add => {
                 let Some(focus) = step(worksheet, axes, snapshot.active_cell(), direction) else {
-                    return Ok(Some(unchanged(snapshot, keyboard_area)));
+                    return Ok(Some(unchanged(snapshot, keyboard_area, has_exact_focus)));
                 };
                 let operation = if keyboard_area == Some(snapshot.active_area()) {
                     SelectionOperation::ReplaceActive
@@ -220,7 +266,7 @@ impl NavigationController {
                     .then(|| step(worksheet, axes, current.focus(), direction))
                     .flatten();
                 let Some(focus) = focus else {
-                    return Ok(Some(unchanged(snapshot, keyboard_area)));
+                    return Ok(Some(unchanged(snapshot, keyboard_area, has_exact_focus)));
                 };
                 (
                     SelectionOperation::ExtendActive,
@@ -245,7 +291,7 @@ impl NavigationController {
             .and_then(|candidate| candidate.with_active_cell(active))
             .map_err(GridError::Selection)?;
         if candidate == snapshot {
-            return Ok(Some(unchanged(snapshot, keyboard_area)));
+            return Ok(Some(unchanged(snapshot, keyboard_area, true)));
         }
         let candidate = candidate
             .with_next_revision()
@@ -256,6 +302,7 @@ impl NavigationController {
         Ok(Some(AreaChange {
             areas: Areas {
                 snapshot: candidate,
+                has_exact_focus: true,
                 keyboard_area,
             },
             reveal: reveal.then_some(focus),
@@ -264,10 +311,15 @@ impl NavigationController {
     }
 }
 
-fn unchanged(snapshot: SelectionSnapshot, keyboard_area: Option<AreaId>) -> AreaChange {
+fn unchanged(
+    snapshot: SelectionSnapshot,
+    keyboard_area: Option<AreaId>,
+    has_exact_focus: bool,
+) -> AreaChange {
     AreaChange {
         areas: Areas {
             snapshot,
+            has_exact_focus,
             keyboard_area,
         },
         reveal: None,
@@ -285,6 +337,7 @@ fn seed(
     selection: SingleSelection,
     focus: CellCoord,
     revision: u64,
+    mode: SelectionMode,
 ) -> Result<SelectionSnapshot, iron_canvas_ironcalc::SelectionError> {
     let id = AreaId(1);
     let target = SelectionTarget::new(
@@ -299,7 +352,7 @@ fn seed(
         vec![SelectionArea::new(id, target)],
         id,
         selection.active_cell,
-        SelectionMode::Normal,
+        mode,
     )
 }
 

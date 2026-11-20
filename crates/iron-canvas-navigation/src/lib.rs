@@ -77,6 +77,8 @@ pub enum GridCommand {
     },
     /// Select a rectangle that can have an active cell inside it. Reveal the
     /// active cell when requested. Use this for headers and resolved ranges.
+    /// For a multi-cell range, include the merge anchor of the active cell.
+    /// A single-cell range selects the entire merge at that cell.
     SelectRange {
         active: CellCoord,
         range: GridRange,
@@ -131,7 +133,7 @@ pub struct NavigationResult {
 /// Typed adapter error. IronCalc returns strings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavigationError {
-    /// The target is outside the worksheet.
+    /// The target has invalid bounds or the active cell is outside its range.
     InvalidTarget,
     /// The engine rejected a step. The view can be partly changed.
     Engine(String),
@@ -140,7 +142,9 @@ pub enum NavigationError {
 impl std::fmt::Display for NavigationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidTarget => f.write_str("selection target is outside the worksheet"),
+            Self::InvalidTarget => f.write_str(
+                "selection target has invalid bounds or an active cell outside its range",
+            ),
             Self::Engine(error) => write!(f, "engine navigation failed: {error}"),
         }
     }
