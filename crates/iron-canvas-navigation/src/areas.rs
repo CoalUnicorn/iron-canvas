@@ -1,0 +1,289 @@
+//! Resolve a selection before projecting its active area into IronCalc.
+
+use std::collections::HashMap;
+
+use iron_canvas_core::{
+    AxisExtents, CellCoord, RunAxis, ScrollAxisWindow,
+    navigation::{Direction, NavigationIntent},
+    scene_geometry::GridRange,
+};
+use iron_canvas_ironcalc::{
+    AreaId, SelectionArea, SelectionKind, SelectionOperation, SelectionTarget, SheetRef,
+    WorksheetAxes,
+};
+use ironcalc_base::{UserModel, types::Worksheet};
+
+use crate::{
+    GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, NavigationError,
+    SelectionMode, SelectionSnapshot, SingleSelection, ViewIdentity,
+    scroll::selected_sheet_id, selection::in_bounds,
+};
+
+#[derive(Clone)]
+pub(crate) struct Areas {
+    pub(crate) snapshot: SelectionSnapshot,
+    // The first arrow adds an area. Later arrows move that area in place.
+    keyboard_area: Option<AreaId>,
+}
+
+pub(crate) type Selections = HashMap<ViewIdentity, Areas>;
+
+pub(crate) struct AreaChange {
+    pub(crate) areas: Areas,
+    pub(crate) reveal: Option<CellCoord>,
+    pub(crate) project: bool,
+}
+
+impl NavigationController {
+    /// Read the full selection for the primary view. A model operation can
+    /// replace the projected area outside navigation. Import that area.
+    pub fn selection_snapshot(
+        &self,
+        model: &UserModel<'_>,
+        identity: ViewIdentity,
+    ) -> Option<SelectionSnapshot> {
+        if self.primary != Some(identity)
+            || !self.views.contains_key(&identity)
+            || selected_sheet_id(model).ok()? != identity.sheet_id
+        {
+            return None;
+        }
+        let projection = SingleSelection::read(model);
+        let sheet = SheetRef::new(identity.workbook_id, crate::SheetIndex::new(model.get_selected_sheet()));
+        if let Some(areas) = self.selections.get(&identity)
+            && matches_projection(&areas.snapshot, projection)
+        {
+            return Some(areas.snapshot.clone().with_sheet_ref(sheet));
+        }
+        seed(sheet, projection, projection.active_cell).ok()
+    }
+
+    /// Drop selection state after a host operation changes cell coordinates.
+    /// The next selection read imports the active area from the engine.
+    pub fn discard_selection(&mut self, identity: ViewIdentity) {
+        self.selections.remove(&identity);
+    }
+
+    pub(crate) fn forget_stale_selection(&mut self, model: &UserModel<'_>, identity: ViewIdentity) {
+        if self.selections.get(&identity)
+            .is_some_and(|areas| !matches_projection(&areas.snapshot, SingleSelection::read(model)))
+        {
+            self.discard_selection(identity);
+        }
+    }
+
+    pub(crate) fn remember_single_selection(
+        &mut self,
+        model: &UserModel<'_>,
+        identity: ViewIdentity,
+        command: GridCommand,
+    ) {
+        if self.primary != Some(identity) {
+            return;
+        }
+        let selection = SingleSelection::read(model);
+        let focus = match command {
+            GridCommand::Select { focus, .. } if selection.range.contains(focus) => focus,
+            _ => selection.active_cell,
+        };
+        let sheet = SheetRef::new(identity.workbook_id, crate::SheetIndex::new(model.get_selected_sheet()));
+        self.discard_selection(identity);
+        if let Ok(snapshot) = seed(sheet, selection, focus) {
+            self.selections.insert(identity, Areas { snapshot, keyboard_area: None });
+        }
+    }
+
+    pub(crate) fn plan_areas(
+        &self,
+        model: &UserModel<'_>,
+        identity: ViewIdentity,
+        command: GridCommand,
+        axes: &WorksheetAxes,
+    ) -> Result<Option<AreaChange>, GridError> {
+        use GridCommand as C;
+        use NavigationIntent as I;
+        let previous = self.selections.get(&identity);
+        let mode = previous.map_or(SelectionMode::Normal, |areas| areas.snapshot.mode());
+        let toggle = match command {
+            C::ToggleSelectionMode(mode) => Some(mode),
+            C::Navigate(I::AddMode) => Some(SelectionMode::Add),
+            C::Navigate(I::ExtendMode) => Some(SelectionMode::Extend),
+            C::Navigate(I::Cancel) if mode != SelectionMode::Normal => Some(SelectionMode::Normal),
+            _ => None,
+        };
+        let relevant = toggle.is_some() || match command {
+            C::AddArea { .. } | C::ExtendArea { .. } => true,
+            C::Navigate(I::Step(_)) => mode != SelectionMode::Normal,
+            C::Navigate(I::ExtendStep(_)) => previous.is_some(),
+            _ => false,
+        };
+        if !relevant {
+            return Ok(None);
+        }
+
+        let snapshot = self.selection_snapshot(model, identity).ok_or(GridError::ReadOnlyView)?;
+        let mut keyboard_area = previous.and_then(|areas| areas.keyboard_area);
+        let current = snapshot.active_target();
+        if let Some(mode) = toggle {
+            let mode = if mode == snapshot.mode() { SelectionMode::Normal } else { mode };
+            let snapshot = snapshot.propose(SelectionOperation::SetMode(mode), current)
+                .map_err(GridError::Selection)?;
+            return Ok(Some(AreaChange {
+                areas: Areas { snapshot, keyboard_area: None }, reveal: None, project: false,
+            }));
+        }
+
+        let worksheet = model.get_model().workbook.worksheet(model.get_selected_sheet())
+            .map_err(GridError::Engine)?;
+        let (operation, anchor, focus, reveal) = match command {
+            C::AddArea { anchor, focus } => {
+                keyboard_area = None;
+                (SelectionOperation::Add, anchor, focus, false)
+            }
+            C::ExtendArea { focus } => {
+                (SelectionOperation::ExtendActive, current.anchor(), focus, false)
+            }
+            C::Navigate(I::Step(direction)) if mode == SelectionMode::Add => {
+                let Some(focus) = step(worksheet, axes, snapshot.active_cell(), direction) else {
+                    return Ok(Some(unchanged(snapshot, keyboard_area)));
+                };
+                let operation = if keyboard_area == Some(snapshot.active_area()) {
+                    SelectionOperation::ReplaceActive
+                } else {
+                    SelectionOperation::Add
+                };
+                (operation, focus, focus, true)
+            }
+            C::Navigate(I::ExtendStep(direction) | I::Step(direction)) => {
+                let range = current.range();
+                let full_axis = match direction {
+                    Direction::Up | Direction::Down => range.first.row == 1 && range.last.row == LAST_ROW,
+                    Direction::Left | Direction::Right => range.first.col == 1 && range.last.col == LAST_COLUMN,
+                };
+                let focus = (!full_axis).then(|| step(worksheet, axes, current.focus(), direction)).flatten();
+                let Some(focus) = focus else {
+                    return Ok(Some(unchanged(snapshot, keyboard_area)));
+                };
+                (SelectionOperation::ExtendActive, current.anchor(), focus, true)
+            }
+            _ => return Ok(None),
+        };
+
+        let extend = operation == SelectionOperation::ExtendActive;
+        let kind = extend.then_some(current.kind());
+        let target = target_for(worksheet, anchor, focus, kind)?;
+        let active = if extend { snapshot.active_cell() } else { target.anchor() };
+        let candidate = snapshot.propose(operation, target)
+            .and_then(|candidate| candidate.with_active_cell(active))
+            .and_then(SelectionSnapshot::with_next_revision)
+            .map_err(GridError::Selection)?;
+        if matches!(command, C::Navigate(I::Step(_))) && mode == SelectionMode::Add {
+            keyboard_area = Some(candidate.active_area());
+        }
+        Ok(Some(AreaChange {
+            areas: Areas { snapshot: candidate, keyboard_area },
+            reveal: reveal.then_some(focus),
+            project: true,
+        }))
+    }
+}
+
+fn unchanged(snapshot: SelectionSnapshot, keyboard_area: Option<AreaId>) -> AreaChange {
+    AreaChange { areas: Areas { snapshot, keyboard_area }, reveal: None, project: false }
+}
+
+fn matches_projection(snapshot: &SelectionSnapshot, projection: SingleSelection) -> bool {
+    snapshot.active_cell() == projection.active_cell
+        && snapshot.active_target().range() == projection.range
+}
+
+fn seed(
+    sheet: SheetRef,
+    selection: SingleSelection,
+    focus: CellCoord,
+) -> Result<SelectionSnapshot, iron_canvas_ironcalc::SelectionError> {
+    let id = AreaId(1);
+    let target = SelectionTarget::new(
+        SelectionKind::of_range(selection.range), selection.active_cell, focus, selection.range,
+    )?;
+    SelectionSnapshot::new(
+        sheet, 0, vec![SelectionArea::new(id, target)], id, selection.active_cell,
+        SelectionMode::Normal,
+    )
+}
+
+fn target_for(
+    worksheet: &Worksheet,
+    anchor: CellCoord,
+    focus: CellCoord,
+    kind: Option<SelectionKind>,
+) -> Result<SelectionTarget, GridError> {
+    if !in_bounds(anchor) || !in_bounds(focus) {
+        return Err(GridError::Navigation(NavigationError::InvalidTarget));
+    }
+    let (row, col) = worksheet.merge_anchor(anchor.row, anchor.col);
+    let anchor = CellCoord { row, col };
+    let mut range = GridRange { first: anchor, last: focus }.normalized();
+    match kind {
+        Some(SelectionKind::Rows) => {
+            range.first.col = 1;
+            range.last.col = LAST_COLUMN;
+        }
+        Some(SelectionKind::Columns) => {
+            range.first.row = 1;
+            range.last.row = LAST_ROW;
+        }
+        Some(SelectionKind::Sheet) => {
+            range = GridRange {
+                first: CellCoord { row: 1, col: 1 },
+                last: CellCoord { row: LAST_ROW, col: LAST_COLUMN },
+            };
+        }
+        _ => {
+            // A merge can extend the rectangle into another merge. Rebuild
+            // from the two endpoints so contraction can leave a prior merge.
+            loop {
+                let before = range;
+                for merge in &worksheet.merged_cells {
+                    let touched = GridRange {
+                        first: CellCoord { row: merge.row, col: merge.column },
+                        last: CellCoord { row: merge.last_row(), col: merge.last_column() },
+                    };
+                    if range.intersects(touched) {
+                        range.first.row = range.first.row.min(touched.first.row);
+                        range.first.col = range.first.col.min(touched.first.col);
+                        range.last.row = range.last.row.max(touched.last.row);
+                        range.last.col = range.last.col.max(touched.last.col);
+                    }
+                }
+                if range == before { break; }
+            }
+        }
+    }
+    SelectionTarget::new(SelectionKind::of_range(range), anchor, focus, range).map_err(GridError::Selection)
+}
+
+fn step(
+    worksheet: &Worksheet,
+    axes: &WorksheetAxes,
+    mut focus: CellCoord,
+    direction: Direction,
+) -> Option<CellCoord> {
+    let merge = worksheet.merged_cell_containing(focus.row, focus.col);
+    match direction {
+        Direction::Up => focus.row = next_visible(&axes.rows, merge.map_or(focus.row, |m| m.row), false)?,
+        Direction::Down => focus.row = next_visible(&axes.rows, merge.map_or(focus.row, |m| m.last_row()), true)?,
+        Direction::Left => focus.col = next_visible(&axes.cols, merge.map_or(focus.col, |m| m.column), false)?,
+        Direction::Right => focus.col = next_visible(&axes.cols, merge.map_or(focus.col, |m| m.last_column()), true)?,
+    }
+    Some(focus)
+}
+
+fn next_visible(axis: &RunAxis, edge: i32, forward: bool) -> Option<i32> {
+    let distance = if forward { axis.extent_before(edge + 1) } else { axis.extent_before(edge) - 1 };
+    if !(0..axis.total_extent()).contains(&distance) {
+        return None;
+    }
+    let window = ScrollAxisWindow::after_frozen(0, axis.last_index());
+    axis.locate(distance, window).map(|(index, _)| index)
+}

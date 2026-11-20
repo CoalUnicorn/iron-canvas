@@ -8,10 +8,10 @@ mod scroll;
 mod selection;
 
 pub use dispatch::{DispatchOutcome, GridInput, GridUpdate, KeyBinding, KeyInput, ViewSnapshot};
-use iron_canvas_core::CellCoord;
 use iron_canvas_core::ScrollPosition;
 use iron_canvas_core::navigation::NavigationIntent;
 pub use iron_canvas_core::navigation::NavigationModifiers;
+use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
 pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
 pub use iron_canvas_ironcalc::{SheetId, SheetIndex};
 use scroll::ViewMap;
@@ -72,6 +72,13 @@ pub enum GridCommand {
     Select {
         anchor: CellCoord,
         focus: CellCoord,
+        reveal: SelectionReveal,
+    },
+    /// Select a rectangle that can have an active cell inside it. Reveal the
+    /// active cell when requested. Use this for headers and resolved ranges.
+    SelectRange {
+        active: CellCoord,
+        range: GridRange,
         reveal: SelectionReveal,
     },
     /// Explicit reveal. Used for a pointer jump, a link, or a name box.

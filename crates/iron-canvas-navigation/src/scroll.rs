@@ -7,7 +7,7 @@
 use crate::{
     GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, Outcome, Pane,
     RevealOutcome, RevealTarget, SelectionReveal, SkipReason, ViewIdentity,
-    selection::{in_bounds, select_area},
+    selection::{in_bounds, select_area, select_range},
 };
 use iron_canvas_core::{
     AxisExtents, AxisScroll, CellCoord, RunAxis, ScrollAxisWindow, ScrollExtents, ScrollPosition,
@@ -306,7 +306,7 @@ impl NavigationController {
         let check_primary = match command {
             GridCommand::Navigate(NavigationIntent::Cancel) => false,
             GridCommand::Navigate(_) => require_primary,
-            GridCommand::Select { .. } => true,
+            GridCommand::Select { .. } | GridCommand::SelectRange { .. } => true,
             GridCommand::Scroll { .. } | GridCommand::Reveal(_) => false,
         };
         if check_primary && self.primary != Some(identity) {
@@ -354,10 +354,11 @@ impl NavigationController {
                 }
                 result
             }
-            GridCommand::Select {
-                anchor,
-                focus,
+            GridCommand::Select { focus, reveal, .. }
+            | GridCommand::SelectRange {
+                active: focus,
                 reveal,
+                ..
             } => {
                 let mut position = state.position;
                 let reveal = match reveal {
@@ -374,7 +375,12 @@ impl NavigationController {
                 };
                 // Check reveal before changing the area. The selection setters
                 // leave the engine origin alone if a selection write fails.
-                select_area(model, anchor, focus).map_err(GridError::Navigation)?;
+                match command {
+                    GridCommand::Select { anchor, .. } => select_area(model, anchor, focus),
+                    GridCommand::SelectRange { range, .. } => select_range(model, focus, range),
+                    _ => unreachable!("selection command checked above"),
+                }
+                .map_err(GridError::Navigation)?;
                 self.commit(model, identity, state, position, reveal)
             }
             GridCommand::Reveal(target) => {
@@ -475,11 +481,9 @@ impl NavigationController {
                 .ok_or(GridError::GenerationExhausted)?;
         }
         let generation = state.generation;
-        let mirrored = if changed {
-            self.mirror(model, identity, position)?
-        } else {
-            false
-        };
+        // Engine navigation can move the aligned origin before reveal restores
+        // the accepted position. Check the model even when the pixels stay put.
+        let mirrored = self.mirror(model, identity, position)?;
         self.views.insert(identity, state);
         Ok(Outcome {
             position,

@@ -242,6 +242,25 @@ pub(crate) fn select_area(
     Ok(())
 }
 
+pub(crate) fn select_range(
+    model: &mut UserModel<'_>,
+    active: CellCoord,
+    range: GridRange,
+) -> Result<(), NavigationError> {
+    let range = range.normalized();
+    let GridRange { first, last } = range;
+    if !in_bounds(first) || !in_bounds(last) || !range.contains(active) {
+        return Err(NavigationError::InvalidTarget);
+    }
+    select_anchor(model, active, active)?;
+    if first != last {
+        model
+            .set_selected_range(first.row, first.col, last.row, last.col)
+            .map_err(NavigationError::Engine)?;
+    }
+    Ok(())
+}
+
 /// Set an explicit anchor and focus with the existing engine operation.
 ///
 /// This also lets IronCalc adjust the scroll origin. The two engine calls

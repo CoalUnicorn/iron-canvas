@@ -160,6 +160,52 @@ fn pointer_selection_does_not_reveal_until_the_command_requests_it() {
 }
 
 #[test]
+fn header_selection_keeps_the_active_cell_inside_the_full_range() {
+    let (mut model, mut controller, identity) = setup();
+    let active = CellCoord { row: 6, col: 3 };
+    let range = GridRange {
+        first: CellCoord { row: 1, col: 2 },
+        last: CellCoord {
+            row: iron_canvas_ironcalc::LAST_ROW,
+            col: 3,
+        },
+    };
+    let update = handled(controller.dispatch_default(
+        &mut model,
+        identity,
+        PANE,
+        GridInput::Command(GridCommand::SelectRange {
+            active,
+            range,
+            reveal: SelectionReveal::PreserveViewport,
+        }),
+    ));
+    assert_eq!(update.result, Ok(RevealOutcome::NotRequested));
+    assert_eq!(
+        update.view.unwrap().selection,
+        Some(SingleSelection {
+            active_cell: active,
+            range
+        })
+    );
+    assert!(!update.viewport_changed);
+}
+
+#[test]
+fn reveal_restores_the_engine_origin_when_the_pixels_stay_in_place() {
+    let (mut model, mut controller, identity) = setup();
+    model.set_top_left_visible_cell(4, 2).unwrap();
+    let input = GridInput::Command(GridCommand::Navigate(
+        iron_canvas_core::navigation::NavigationIntent::SheetStart,
+    ));
+    let update = handled(controller.dispatch_default(&mut model, identity, PANE, input));
+    assert!(update.result.is_ok());
+    assert!(!update.viewport_changed);
+    let view = model.get_selected_view();
+    assert_eq!((view.top_row, view.left_column), (1, 1));
+}
+
+#[test]
 fn shift_can_contract_a_pointer_selection_across_a_merge() {
     let (mut model, mut controller, identity) = setup();
     model
