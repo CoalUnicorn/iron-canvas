@@ -1,8 +1,8 @@
-use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
+use iron_canvas_core::{CellCoord, ScrollPosition, scene_geometry::GridRange};
 use iron_canvas_navigation::{
     DispatchOutcome, GridCommand, GridError, GridInput, GridUpdate, KeyBinding, KeyInput,
-    NavigationController, NavigationError, NavigationModifiers, Pane, RevealOutcome, SelectionMode,
-    SelectionReveal, SheetId, SingleSelection, ViewIdentity,
+    NavigationController, NavigationError, NavigationModifiers, Pane, RevealOutcome, RevealTarget,
+    SelectionMode, SelectionReveal, SheetId, SingleSelection, ViewIdentity,
 };
 use ironcalc_base::UserModel;
 
@@ -203,6 +203,146 @@ fn reveal_restores_the_engine_origin_when_the_pixels_stay_in_place() {
     assert!(!update.viewport_changed);
     let view = model.get_selected_view();
     assert_eq!((view.top_row, view.left_column), (1, 1));
+}
+
+#[test]
+fn reveal_keeps_the_visible_frozen_part_of_a_merge() {
+    use ironcalc_base::expressions::types::Area;
+
+    for (anchor, width, height, pane) in [
+        (
+            CellCoord { row: 2, col: 5 },
+            1,
+            2,
+            Pane {
+                frozen_rows: 2,
+                ..PANE
+            },
+        ),
+        (
+            CellCoord { row: 20, col: 2 },
+            2,
+            1,
+            Pane {
+                frozen_columns: 2,
+                ..PANE
+            },
+        ),
+    ] {
+        let (mut model, mut controller, identity) = setup();
+        model
+            .merge_cells(&Area {
+                sheet: 0,
+                row: anchor.row,
+                column: anchor.col,
+                width,
+                height,
+            })
+            .unwrap();
+        let hidden_cell = if pane.frozen_rows != 0 {
+            model.set_frozen_rows_count(0, pane.frozen_rows).unwrap();
+            model.set_rows_hidden(0, 3, 3, true).unwrap();
+            CellCoord { row: 3, col: 6 }
+        } else {
+            model
+                .set_frozen_columns_count(0, pane.frozen_columns)
+                .unwrap();
+            model.set_columns_hidden(0, 3, 3, true).unwrap();
+            CellCoord { row: 21, col: 3 }
+        };
+        let before = controller
+            .attach_primary(&mut model, identity, pane)
+            .unwrap()
+            .position;
+        let reveal = |cell| {
+            GridInput::Command(GridCommand::Reveal(RevealTarget {
+                first: cell,
+                last: cell,
+                focus: None,
+            }))
+        };
+
+        let update =
+            handled(controller.dispatch_default(&mut model, identity, pane, reveal(anchor)));
+        assert_eq!(update.result, Ok(RevealOutcome::Moved));
+        assert!(!update.selection_changed);
+        let after = update.view.unwrap().position;
+        if pane.frozen_rows != 0 {
+            assert_eq!(after.first_cell.row, before.first_cell.row);
+            assert_eq!(after.offset_y, before.offset_y);
+            assert!(after.first_cell.col > before.first_cell.col);
+        } else {
+            assert_eq!(after.first_cell.col, before.first_cell.col);
+            assert_eq!(after.offset_x, before.offset_x);
+            assert!(after.first_cell.row > before.first_cell.row);
+        }
+
+        let select = handled(controller.dispatch_default(
+            &mut model,
+            identity,
+            pane,
+            GridInput::Command(GridCommand::Select {
+                anchor,
+                focus: anchor,
+                reveal: SelectionReveal::RevealFocus,
+            }),
+        ));
+        assert_eq!(select.result, Ok(RevealOutcome::AlreadyVisible));
+        assert_eq!(select.view.unwrap().selection.unwrap().active_cell, anchor);
+        assert!(!select.viewport_changed);
+
+        let hidden =
+            handled(controller.dispatch_default(&mut model, identity, pane, reveal(hidden_cell)));
+        assert_eq!(hidden.result, Err(GridError::NotVisible));
+        assert_eq!(hidden.view, select.view);
+    }
+}
+
+#[test]
+fn reveal_normalizes_the_offset_after_a_row_height_change() {
+    let (mut model, mut controller, identity) = setup();
+    let pane = Pane { width: 220, ..PANE };
+    let scroll = handled(controller.dispatch_default(
+        &mut model,
+        identity,
+        pane,
+        GridInput::Command(GridCommand::Scroll { dx: 13.0, dy: 20.0 }),
+    ));
+    assert_eq!(
+        scroll.view.unwrap().position,
+        ScrollPosition {
+            first_cell: CellCoord { row: 1, col: 1 },
+            offset_x: 13,
+            offset_y: 20,
+        }
+    );
+
+    model.set_rows_height(0, 1, 1, 5.0).unwrap();
+    let target = CellCoord { row: 3, col: 2 };
+    let reveal = GridInput::Command(GridCommand::Reveal(RevealTarget {
+        first: target,
+        last: target,
+        focus: None,
+    }));
+    let update = handled(controller.dispatch_default(&mut model, identity, pane, reveal));
+
+    assert_eq!(update.result, Ok(RevealOutcome::Moved));
+    assert!(update.viewport_changed);
+    assert!(!update.selection_changed);
+    assert_eq!(
+        update.view.unwrap().position,
+        ScrollPosition {
+            first_cell: CellCoord { row: 2, col: 1 },
+            offset_x: 13,
+            offset_y: 15,
+        }
+    );
+    assert_eq!(model.get_selected_view().top_row, 2);
+
+    let repeated = handled(controller.dispatch_default(&mut model, identity, pane, reveal));
+    assert_eq!(repeated.result, Ok(RevealOutcome::AlreadyVisible));
+    assert!(!repeated.viewport_changed);
+    assert_eq!(repeated.view, update.view);
 }
 
 #[test]

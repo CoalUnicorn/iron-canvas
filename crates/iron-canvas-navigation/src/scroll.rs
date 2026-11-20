@@ -883,39 +883,28 @@ fn reveal_axis(
     window: ScrollAxisWindow,
     pane: i32,
 ) -> Result<AxisScroll, GridError> {
-    // An empty window has no scrolling cell. Every index is frozen. Represent
-    // the axis with the last legal index and zero offset, as normalize_axis does.
-    // Do not clamp here: clamp panics when the window bounds are inverted.
-    if window.is_empty() {
-        return Ok(AxisScroll {
-            first: window.last,
-            offset: 0,
-        });
-    }
-    let current = AxisScroll {
-        first: first.clamp(window.first, window.last),
-        offset,
-    };
+    // A dimension change can move the offset into a different cell.
+    let current = window.clamp_end(first, offset, axis, pane);
     if pane <= 0 {
         return Ok(current);
     }
-    // A frozen target needs no movement on this axis.
-    if target_last < window.first {
-        return Ok(current);
-    }
-    let target_first = target_first.max(window.first);
-    let target_last = target_last.min(window.last);
-    if target_first > target_last {
-        return Ok(current);
-    }
+
+    // Measure the whole target before clipping. Its frozen part can contain
+    // all visible pixels when the rest of the target is hidden.
     let base = axis.extent_before(window.first);
-    let start = distance(axis, window, current.first, current.offset);
     let target_start = axis.extent_before(target_first) - base;
     let target_end = axis.extent_before(target_last.saturating_add(1)) - base;
-    let span = target_end - target_start;
-    if span <= 0 {
+    if target_end <= target_start {
         return Err(GridError::NotVisible);
     }
+    if target_end <= 0 {
+        return Ok(current);
+    }
+
+    // The frozen part is already visible. Reveal the part in the scrolling pane.
+    let target_start = target_start.max(0);
+    let span = target_end - target_start;
+    let start = distance(axis, window, current.first, current.offset);
     let pane = i64::from(pane);
     let total = window.scrolling_extent(axis);
     let max = (total - pane).max(0);
