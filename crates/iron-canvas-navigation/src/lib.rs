@@ -7,6 +7,7 @@ mod areas;
 mod dispatch;
 mod scroll;
 mod selection;
+mod view_model;
 
 pub use dispatch::{DispatchOutcome, GridInput, GridUpdate, KeyBinding, KeyInput, ViewSnapshot};
 use iron_canvas_core::ScrollPosition;

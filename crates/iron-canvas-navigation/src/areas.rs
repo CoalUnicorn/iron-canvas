@@ -15,8 +15,8 @@ use ironcalc_base::{UserModel, types::Worksheet};
 
 use crate::{
     GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, NavigationError,
-    SelectionMode, SelectionSnapshot, SingleSelection, ViewIdentity, scroll::selected_sheet_id,
-    selection::in_bounds,
+    SelectionMode, SelectionSnapshot, SingleSelection, ViewIdentity, selection::in_bounds,
+    view_model::ViewModelExt,
 };
 
 #[derive(Clone)]
@@ -47,7 +47,7 @@ impl NavigationController {
     ) -> Option<SelectionSnapshot> {
         if !self.primary.is_some_and(|primary| {
             primary.workbook_id == identity.workbook_id && primary.view_id == identity.view_id
-        }) || selected_sheet_id(model).ok()? != identity.sheet_id
+        }) || model.selected_sheet_id().ok()? != identity.sheet_id
         {
             return None;
         }

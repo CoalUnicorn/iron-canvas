@@ -2,7 +2,7 @@
 
 use crate::{
     GridCommand, GridError, NavigationController, NavigationModifiers, Pane, RevealOutcome,
-    SingleSelection, ViewIdentity,
+    SingleSelection, ViewIdentity, view_model::ViewModelExt,
 };
 use iron_canvas_core::ScrollPosition;
 use iron_canvas_core::navigation::{BindingProfile, NavigationKey};
@@ -66,7 +66,7 @@ impl NavigationController {
     ) -> Option<ViewSnapshot> {
         let position = self.view_position(identity)?;
         let selection = (self.primary == Some(identity)
-            && crate::scroll::selected_sheet_id(model).ok() == Some(identity.sheet_id))
+            && model.selected_sheet_id().ok() == Some(identity.sheet_id))
         .then(|| SingleSelection::read(model));
         Some(ViewSnapshot {
             identity,

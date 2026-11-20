@@ -1,9 +1,10 @@
 //! Execute commands after the host input resolves to a grid command.
 
-use super::{current_axes, validate_reveal_target};
+use super::validate_reveal_target;
 use crate::{
     GridCommand, GridError, NavigationController, Outcome, Pane, RevealOutcome, RevealTarget,
     SelectionMode, SelectionReveal, SingleSelection, ViewIdentity, selection::SelectionModelExt,
+    view_model::ViewModelExt,
 };
 use iron_canvas_core::navigation::NavigationIntent;
 use ironcalc_base::UserModel;
@@ -76,7 +77,7 @@ impl NavigationController {
         if matches!(command, GridCommand::Navigate(NavigationIntent::Page(_))) && pane.height <= 0 {
             return Ok(unchanged());
         }
-        let current = current_axes(model, identity)?;
+        let (sheet, current) = model.worksheet_axes(identity.sheet_id)?;
         let axes = &current;
         if self.primary == Some(identity) && !matches!(command, GridCommand::Scroll { .. }) {
             self.forget_stale_selection(model, identity);
@@ -91,7 +92,7 @@ impl NavigationController {
                         last: focus,
                         focus: None,
                     };
-                    self.reveal_target(model, identity, &mut position, &target, axes, pane)?
+                    self.reveal_target(model, sheet, &mut position, &target, axes, pane)?
                 } else {
                     RevealOutcome::NotRequested
                 };
@@ -128,7 +129,7 @@ impl NavigationController {
                     let mut position = self.reconcile(model, state.position, axes, pane);
                     let reveal = self.reveal_target(
                         model,
-                        identity,
+                        sheet,
                         &mut position,
                         &navigation.target,
                         axes,
@@ -159,7 +160,7 @@ impl NavigationController {
                             focus: None,
                         };
                         validate_reveal_target(&target)?;
-                        self.reveal_target(model, identity, &mut position, &target, axes, pane)?
+                        self.reveal_target(model, sheet, &mut position, &target, axes, pane)?
                     }
                 };
                 // Check reveal before changing the area. The selection setters
@@ -182,7 +183,7 @@ impl NavigationController {
                 validate_reveal_target(&target)?;
                 let mut position = state.position;
                 let reveal =
-                    self.reveal_target(model, identity, &mut position, &target, axes, pane)?;
+                    self.reveal_target(model, sheet, &mut position, &target, axes, pane)?;
                 self.commit(model, identity, state, position, reveal)
             }
         }

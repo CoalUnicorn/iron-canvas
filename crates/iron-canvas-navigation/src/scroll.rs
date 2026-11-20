@@ -8,10 +8,11 @@ mod command;
 
 use crate::{
     GridError, LAST_COLUMN, LAST_ROW, NavigationController, Outcome, Pane, RevealOutcome,
-    RevealTarget, SkipReason, ViewIdentity, selection::in_bounds,
+    RevealTarget, SkipReason, ViewIdentity, selection::in_bounds, view_model::ViewModelExt,
 };
 use iron_canvas_core::{
     AxisExtents, AxisScroll, CellCoord, RunAxis, ScrollAxisWindow, ScrollExtents, ScrollPosition,
+    scene_geometry::GridRange,
 };
 use iron_canvas_ironcalc::{SheetId, SheetIndex, WorksheetAxes};
 use ironcalc_base::UserModel;
@@ -37,12 +38,6 @@ impl ViewState {
 }
 
 pub(crate) type ViewMap = HashMap<ViewIdentity, ViewState>;
-
-/// Build dimensions from the current sheet. Resolve its stable ID before use.
-fn current_axes(model: &UserModel<'_>, identity: ViewIdentity) -> Result<WorksheetAxes, GridError> {
-    let sheet = sheet_index(model, identity.sheet_id)?;
-    WorksheetAxes::from_model(model, sheet).map_err(|error| GridError::Engine(error.to_string()))
-}
 
 fn row_window(axes: &WorksheetAxes, frozen: i32) -> ScrollAxisWindow {
     ScrollAxisWindow::after_frozen(frozen, axes.rows.last_index())
@@ -90,7 +85,7 @@ impl NavigationController {
         identity: ViewIdentity,
         pane: Pane,
     ) -> Result<Outcome, GridError> {
-        if selected_sheet_id(model)? != identity.sheet_id {
+        if model.selected_sheet_id()? != identity.sheet_id {
             return Err(GridError::IdentityMismatch);
         }
         let previous = self.primary.replace(identity);
@@ -109,7 +104,7 @@ impl NavigationController {
         pane: Pane,
         origin: Option<CellCoord>,
     ) -> Result<Outcome, GridError> {
-        let current = current_axes(model, identity)?;
+        let (_, current) = model.worksheet_axes(identity.sheet_id)?;
         let axes = &current;
         let existing = self.views.get(&identity).copied();
         if let Some(state) = existing {
@@ -135,14 +130,14 @@ impl NavigationController {
                 reveal: RevealOutcome::NotRequested,
             });
         }
-        if selected_sheet_id(model)? != identity.sheet_id {
+        if model.selected_sheet_id()? != identity.sheet_id {
             return Err(GridError::IdentityMismatch);
         }
         let engine_position = origin.unwrap_or_else(|| {
-            let view = model.get_selected_view();
+            let origin = model.view_origin();
             CellCoord {
-                row: view.top_row.max(1),
-                col: view.left_column.max(1),
+                row: origin.row.max(1),
+                col: origin.col.max(1),
             }
         });
         let aligned = ScrollPosition::aligned(engine_position);
@@ -184,7 +179,7 @@ impl NavigationController {
         let Some(state) = self.views.get(&identity).copied() else {
             return Err(GridError::UnknownView(identity));
         };
-        if selected_sheet_id(model)? != identity.sheet_id {
+        if model.selected_sheet_id()? != identity.sheet_id {
             return Err(GridError::IdentityMismatch);
         }
         Ok(state)
@@ -281,7 +276,7 @@ impl NavigationController {
         pane: Pane,
     ) -> Result<Outcome, GridError> {
         let state = self.validated_state(model, identity)?;
-        let current = current_axes(model, identity)?;
+        let (_, current) = model.worksheet_axes(identity.sheet_id)?;
         let axes = &current;
         let position = self.reconcile(model, state.position, axes, pane);
         let changed = position != state.position;
@@ -313,7 +308,7 @@ impl NavigationController {
         let Some(state) = self.views.get(&identity).copied() else {
             return Err(GridError::UnknownView(identity));
         };
-        let current = current_axes(model, identity)?;
+        let (_, current) = model.worksheet_axes(identity.sheet_id)?;
         let axes = &current;
         let position = self.normalize(state.position, axes, pane, true);
         self.commit(
@@ -332,13 +327,13 @@ impl NavigationController {
         axes: &WorksheetAxes,
         pane: Pane,
     ) -> ScrollPosition {
-        let view = model.get_selected_view();
-        if view.top_row != position.first_cell.row {
-            position.first_cell.row = view.top_row.max(1);
+        let origin = model.view_origin();
+        if origin.row != position.first_cell.row {
+            position.first_cell.row = origin.row.max(1);
             position.offset_y = 0;
         }
-        if view.left_column != position.first_cell.col {
-            position.first_cell.col = view.left_column.max(1);
+        if origin.col != position.first_cell.col {
+            position.first_cell.col = origin.col.max(1);
             position.offset_x = 0;
         }
         self.normalize(position, axes, pane, true)
@@ -377,7 +372,7 @@ impl NavigationController {
     fn reveal_target(
         &self,
         model: &UserModel<'_>,
-        identity: ViewIdentity,
+        sheet: SheetIndex,
         position: &mut ScrollPosition,
         target: &RevealTarget,
         axes: &WorksheetAxes,
@@ -386,7 +381,16 @@ impl NavigationController {
         if let Some(reason) = skip_reason(target, pane) {
             return Ok(RevealOutcome::Skipped(reason));
         }
-        let (first, last) = resolve_reveal(model, identity, target)?;
+        let cell = target
+            .focus
+            .or((target.first == target.last).then_some(target.first));
+        let GridRange { first, last } = match cell {
+            Some(cell) => model.cell_or_merge_range(sheet, cell)?,
+            None => GridRange {
+                first: target.first,
+                last: target.last,
+            },
+        };
         let row = reveal_axis(
             position.first_cell.row,
             position.offset_y,
@@ -464,21 +468,6 @@ fn skip_reason(target: &RevealTarget, pane: Pane) -> Option<SkipReason> {
     None
 }
 
-fn resolve_reveal(
-    model: &UserModel<'_>,
-    identity: ViewIdentity,
-    target: &RevealTarget,
-) -> Result<(CellCoord, CellCoord), GridError> {
-    if let Some(focus) = target.focus {
-        return merged_range(model, identity, focus, focus);
-    }
-    if target.first == target.last {
-        merged_range(model, identity, target.first, target.last)
-    } else {
-        Ok((target.first, target.last))
-    }
-}
-
 impl NavigationController {
     /// Current accepted position for a view.
     pub fn view_position(&self, identity: ViewIdentity) -> Option<ScrollPosition> {
@@ -553,12 +542,11 @@ impl NavigationController {
             // selected engine sheet.
             return Ok(false);
         }
-        let sheet_id = selected_sheet_id(model)?;
+        let sheet_id = model.selected_sheet_id()?;
         if sheet_id != identity.sheet_id {
             return Ok(false);
         }
-        let view = model.get_selected_view();
-        if view.top_row == position.first_cell.row && view.left_column == position.first_cell.col {
+        if model.view_origin() == position.first_cell {
             return Ok(false);
         }
         #[cfg(test)]
@@ -570,61 +558,6 @@ impl NavigationController {
             .map_err(|error| GridError::Engine(error.to_string()))?;
         Ok(true)
     }
-}
-
-pub(crate) fn selected_sheet_id(model: &UserModel<'_>) -> Result<SheetId, GridError> {
-    let sheet = model.get_selected_sheet();
-    model
-        .get_model()
-        .workbook
-        .worksheet(sheet)
-        .map(|worksheet| SheetId::new(worksheet.sheet_id))
-        .map_err(|error| GridError::Engine(error.to_string()))
-}
-
-fn sheet_index(model: &UserModel<'_>, sheet_id: SheetId) -> Result<SheetIndex, GridError> {
-    model
-        .get_model()
-        .workbook
-        .worksheets
-        .iter()
-        .position(|worksheet| worksheet.sheet_id == sheet_id.get())
-        .and_then(|index| u32::try_from(index).ok())
-        .map(SheetIndex::new)
-        .ok_or(GridError::IdentityMismatch)
-}
-
-/// Expand a single-cell target to its merged bounds.
-fn merged_range(
-    model: &UserModel<'_>,
-    identity: ViewIdentity,
-    first: CellCoord,
-    last: CellCoord,
-) -> Result<(CellCoord, CellCoord), GridError> {
-    if first != last {
-        return Ok((first, last));
-    }
-    let sheet = sheet_index(model, identity.sheet_id)?;
-    let merges = model
-        .get_merged_cells(sheet.get())
-        .map_err(|error| GridError::Engine(error.to_string()))?;
-    for merge in merges {
-        if (merge.row..merge.row + merge.height).contains(&first.row)
-            && (merge.column..merge.column + merge.width).contains(&first.col)
-        {
-            return Ok((
-                CellCoord {
-                    row: merge.row,
-                    col: merge.column,
-                },
-                CellCoord {
-                    row: merge.last_row(),
-                    col: merge.last_column(),
-                },
-            ));
-        }
-    }
-    Ok((first, last))
 }
 
 /// True when the axis cannot move in the input direction.
@@ -1280,9 +1213,20 @@ mod tests {
     }
 
     #[test]
-    fn sheet_reordering_keeps_the_stable_identity_and_current_dimensions() {
+    fn sheet_reordering_keeps_the_stable_identity_for_scroll_and_reveal() {
+        use ironcalc_base::expressions::types::Area;
+
         let mut model = model();
         model.set_rows_height(0, 1, 5, 40.0).unwrap();
+        model
+            .merge_cells(&Area {
+                sheet: 0,
+                row: 4,
+                column: 1,
+                width: 1,
+                height: 2,
+            })
+            .unwrap();
         let identity = scope(&model, 0);
         let viewport = pane(90, 60);
         let mut controller = NavigationController::default();
@@ -1303,7 +1247,25 @@ mod tests {
             .unwrap();
         assert_eq!(moved.position.first_cell.row, 1);
         assert_eq!(moved.position.offset_y, 30);
-        assert_eq!(selected_sheet_id(&model).unwrap(), identity.sheet_id);
+        assert_eq!(model.selected_sheet_id().unwrap(), identity.sheet_id);
+
+        let covered = CellCoord { row: 5, col: 1 };
+        let revealed = controller
+            .command(
+                &mut model,
+                identity,
+                GridCommand::Reveal(RevealTarget {
+                    first: covered,
+                    last: covered,
+                    focus: None,
+                }),
+                viewport,
+            )
+            .unwrap();
+        // The merge is 80 px high. Align its nearer edge with the 60 px pane.
+        assert_eq!(revealed.position.first_cell.row, 4);
+        assert_eq!(revealed.position.offset_y, 0);
+        assert_eq!(revealed.reveal, RevealOutcome::Moved);
     }
 
     #[test]
