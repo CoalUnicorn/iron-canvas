@@ -63,6 +63,8 @@ impl NavigationController {
     /// The caller validates workbook and sheet identity before this call. An
     /// engine error can follow a partial view change, so the caller reads and
     /// presents the actual view even when this method returns an error.
+    /// A host that calls this method directly clears saved selections with
+    /// [`Self::discard_sheet_selections`] after changing the engine selection.
     pub fn apply(
         &mut self,
         model: &mut UserModel<'_>,
@@ -300,6 +302,8 @@ impl SelectionModelExt for UserModel<'_> {
 ///
 /// This also lets IronCalc adjust the scroll origin. A failed second write
 /// can leave the anchor selected. Validate the target before calling this.
+/// Use [`NavigationController::discard_sheet_selections`] after a write if
+/// the host has a controller for this worksheet.
 pub fn select_anchor_and_focus(
     model: &mut UserModel<'_>,
     anchor: CellCoord,

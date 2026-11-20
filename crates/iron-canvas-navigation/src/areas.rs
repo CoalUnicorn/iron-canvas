@@ -44,9 +44,13 @@ pub(crate) struct AreaChange {
 }
 
 impl NavigationController {
-    /// Read the full selection for the selected sheet in the primary view.
-    /// A model operation can replace the projected area outside navigation.
-    /// Import that area if it differs from the saved projection.
+    /// Read the full selection for the selected sheet of the primary host
+    /// view. The host can read a newly selected sheet before attachment.
+    ///
+    /// If the active cell or range differs from the saved area, this
+    /// read returns the current engine area. After an external selection write,
+    /// use [`Self::discard_sheet_selections`] to discard saved areas even
+    /// when the active cell and range are the same.
     pub fn selection_snapshot(
         &self,
         model: &UserModel<'_>,
@@ -78,10 +82,22 @@ impl NavigationController {
         .ok()
     }
 
-    /// Drop selection state after a host operation changes cell coordinates.
-    /// The next selection read imports the active area from the engine.
+    /// Clear the saved selection and mode for one view.
+    /// For a change to a shared worksheet, use [`Self::discard_sheet_selections`].
     pub fn discard_selection(&mut self, identity: ViewIdentity) {
         self.selections.remove(&identity);
+    }
+
+    /// Clear the saved selection and mode in every view of this worksheet.
+    ///
+    /// Call after a host operation that can replace the IronCalc selection.
+    /// Call before the next navigation command or selection read, including
+    /// after an error that can follow a partial write. IronCalc exposes the
+    /// active cell and range, so equal values can still follow a write.
+    pub fn discard_sheet_selections(&mut self, workbook_id: u64, sheet_id: crate::SheetId) {
+        self.selections.retain(|identity, _| {
+            identity.workbook_id != workbook_id || identity.sheet_id != sheet_id
+        });
     }
 
     /// Drop saved selections when a workbook operation can move cell coordinates

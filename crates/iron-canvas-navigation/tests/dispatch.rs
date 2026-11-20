@@ -639,6 +639,87 @@ fn add_and_extend_keep_earlier_areas_across_scroll_and_sheet_switch() {
 }
 
 #[test]
+fn external_selection_write_clears_saved_areas_for_the_affected_sheet() {
+    let (mut model, mut controller, first) = setup();
+    let second = ViewIdentity {
+        view_id: 2,
+        ..first
+    };
+    model.new_sheet().unwrap();
+    let other_sheet = view_identity(&model);
+    let active = CellCoord { row: 2, col: 2 };
+    let views = [(0, first), (0, second), (1, other_sheet)];
+    let positions = views.map(|(sheet, identity)| {
+        model.set_selected_sheet(sheet).unwrap();
+        controller
+            .attach_primary(&mut model, identity, PANE)
+            .unwrap();
+        let start = CellCoord { row: 1, col: 1 };
+        for command in [
+            GridCommand::Select {
+                anchor: start,
+                focus: start,
+                reveal: SelectionReveal::PreserveViewport,
+            },
+            GridCommand::AddArea {
+                anchor: active,
+                focus: active,
+            },
+            GridCommand::ToggleSelectionMode(SelectionMode::Add),
+            GridCommand::Scroll {
+                dx: 17.0,
+                dy: 121.0,
+            },
+        ] {
+            let update = handled(controller.dispatch_default(
+                &mut model,
+                identity,
+                PANE,
+                GridInput::Command(command),
+            ));
+            assert!(update.result.is_ok(), "{command:?}");
+        }
+        let saved = controller.selection_snapshot(&model, identity).unwrap();
+        assert_eq!(saved.areas().len(), 2);
+        assert_eq!(saved.mode(), SelectionMode::Add);
+        controller.view_position(identity).unwrap()
+    });
+    let saved_other = controller.selection_snapshot(&model, other_sheet).unwrap();
+
+    model.set_selected_sheet(0).unwrap();
+    controller.attach_primary(&mut model, first, PANE).unwrap();
+    let saved = controller.selection_snapshot(&model, first).unwrap();
+    assert_eq!(saved.areas().len(), 2);
+    let projection = controller.view_state(&model, first).unwrap().selection;
+
+    // The second write restores the visible projection, so an equality check
+    // cannot tell that the host replaced the selection.
+    model.set_selected_cell(3, 3).unwrap();
+    model.set_selected_cell(active.row, active.col).unwrap();
+    assert_eq!(
+        controller.view_state(&model, first).unwrap().selection,
+        projection
+    );
+    controller.discard_sheet_selections(first.workbook_id, first.sheet_id);
+
+    for ((sheet, identity), position) in views.into_iter().zip(positions) {
+        model.set_selected_sheet(sheet).unwrap();
+        controller
+            .attach_primary(&mut model, identity, PANE)
+            .unwrap();
+        assert_eq!(controller.view_position(identity), Some(position));
+        let selection = controller.selection_snapshot(&model, identity).unwrap();
+        if identity == other_sheet {
+            assert_eq!(selection, saved_other);
+        } else {
+            assert_eq!(selection.areas().len(), 1);
+            assert_eq!(selection.active_cell(), active);
+            assert_eq!(selection.mode(), SelectionMode::Normal);
+        }
+    }
+}
+
+#[test]
 fn keyboard_modes_move_the_active_area_and_escape_keeps_the_view() {
     let (mut model, mut controller, identity) = setup();
     let input = |controller: &mut NavigationController, model: &mut UserModel<'_>, input| {

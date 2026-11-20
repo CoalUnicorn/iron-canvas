@@ -2,6 +2,11 @@
 //!
 //! A host grants a short mutable model borrow for each command. The engine
 //! resolves merges and hidden axes. The caller owns frame presentation.
+//!
+//! Use [`NavigationController::dispatch`] for grid selection. If a host
+//! operation can replace the IronCalc selection directly, call
+//! [`NavigationController::discard_sheet_selections`] before the next
+//! navigation command or selection read.
 
 mod areas;
 mod dispatch;

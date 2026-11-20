@@ -510,7 +510,7 @@ impl NavigationController {
             identity.workbook_id == workbook_id && identity.sheet_id == sheet_id
         };
         self.views.retain(|identity, _| !same_sheet(*identity));
-        self.selections.retain(|identity, _| !same_sheet(*identity));
+        self.discard_sheet_selections(workbook_id, sheet_id);
         if self.primary.is_some_and(same_sheet) {
             self.primary = None;
         }
