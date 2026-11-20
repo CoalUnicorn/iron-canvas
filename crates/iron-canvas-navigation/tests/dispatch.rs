@@ -607,6 +607,55 @@ fn keyboard_modes_move_the_active_area_and_escape_keeps_the_view() {
 }
 
 #[test]
+fn mode_commands_leave_the_selection_and_view_in_place_when_axes_fail() {
+    let (mut model, mut controller, identity) = setup();
+    let input = |controller: &mut NavigationController, model: &mut UserModel<'_>, input| {
+        handled(controller.dispatch_default(model, identity, PANE, input))
+    };
+    let f8 = input(&mut controller, &mut model, key("F8"));
+    assert_eq!(f8.result, Ok(RevealOutcome::NotRequested));
+    let before = controller.selection_snapshot(&model, identity).unwrap();
+    assert_eq!(before.mode(), SelectionMode::Extend);
+
+    model.set_rows_height(0, 1, 1, f64::NAN).unwrap();
+    let add = GridInput::Key(KeyInput {
+        key: "F8",
+        modifiers: NavigationModifiers {
+            shift: true,
+            ..NavigationModifiers::default()
+        },
+    });
+    for (command, mode) in [
+        (key("Escape"), SelectionMode::Normal),
+        (key("F8"), SelectionMode::Extend),
+        (key("F8"), SelectionMode::Normal),
+        (add, SelectionMode::Add),
+        (
+            GridInput::Command(GridCommand::ToggleSelectionMode(SelectionMode::Normal)),
+            SelectionMode::Normal,
+        ),
+    ] {
+        let update = input(&mut controller, &mut model, command);
+        assert_eq!(update.result, Ok(RevealOutcome::NotRequested));
+        assert!(!update.selection_changed);
+        assert!(!update.viewport_changed);
+        assert_eq!(update.view, f8.view);
+        let selection = controller.selection_snapshot(&model, identity).unwrap();
+        assert_eq!(selection.mode(), mode);
+        assert_eq!(selection.areas(), before.areas());
+        assert_eq!(selection.active_cell(), before.active_cell());
+    }
+
+    let scroll = input(
+        &mut controller,
+        &mut model,
+        GridInput::Command(GridCommand::Scroll { dx: 0.0, dy: 20.0 }),
+    );
+    assert!(matches!(scroll.result, Err(GridError::Engine(_))));
+    assert_eq!(scroll.view, f8.view);
+}
+
+#[test]
 fn extending_an_added_area_skips_hidden_cells_and_contracts_over_a_merge() {
     let (mut model, mut controller, identity) = setup();
     model.set_columns_hidden(0, 2, 2, true).unwrap();

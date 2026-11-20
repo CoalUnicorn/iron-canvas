@@ -170,6 +170,41 @@ impl NavigationController {
         }
     }
 
+    pub(crate) fn toggle_selection_mode(
+        &mut self,
+        model: &UserModel<'_>,
+        identity: ViewIdentity,
+        requested: SelectionMode,
+    ) -> Result<(), GridError> {
+        self.forget_stale_selection(model, identity);
+        let previous = self.selections.get(&identity);
+        let current = previous.map_or(SelectionMode::Normal, |areas| areas.snapshot.mode());
+        let mode = if requested == current {
+            SelectionMode::Normal
+        } else {
+            requested
+        };
+        if mode == current {
+            return Ok(());
+        }
+        let has_exact_focus = previous.is_some_and(|areas| areas.has_exact_focus);
+        let snapshot = self
+            .selection_snapshot(model, identity)
+            .ok_or(GridError::ReadOnlyView)?;
+        let snapshot = snapshot
+            .propose(SelectionOperation::SetMode(mode), snapshot.active_target())
+            .map_err(GridError::Selection)?;
+        self.selections.insert(
+            identity,
+            Areas {
+                snapshot,
+                has_exact_focus,
+                keyboard_area: None,
+            },
+        );
+        Ok(())
+    }
+
     pub(crate) fn plan_areas(
         &self,
         model: &UserModel<'_>,
@@ -182,20 +217,12 @@ impl NavigationController {
         let previous = self.selections.get(&identity);
         let mode = previous.map_or(SelectionMode::Normal, |areas| areas.snapshot.mode());
         let has_exact_focus = previous.is_some_and(|areas| areas.has_exact_focus);
-        let toggle = match command {
-            C::ToggleSelectionMode(mode) => Some(mode),
-            C::Navigate(I::AddMode) => Some(SelectionMode::Add),
-            C::Navigate(I::ExtendMode) => Some(SelectionMode::Extend),
-            C::Navigate(I::Cancel) if mode != SelectionMode::Normal => Some(SelectionMode::Normal),
-            _ => None,
+        let relevant = match command {
+            C::AddArea { .. } | C::ExtendArea { .. } => true,
+            C::Navigate(I::Step(_)) => mode != SelectionMode::Normal,
+            C::Navigate(I::ExtendStep(_)) => has_exact_focus,
+            _ => false,
         };
-        let relevant = toggle.is_some()
-            || match command {
-                C::AddArea { .. } | C::ExtendArea { .. } => true,
-                C::Navigate(I::Step(_)) => mode != SelectionMode::Normal,
-                C::Navigate(I::ExtendStep(_)) => has_exact_focus,
-                _ => false,
-            };
         if !relevant {
             return Ok(None);
         }
@@ -205,25 +232,6 @@ impl NavigationController {
             .ok_or(GridError::ReadOnlyView)?;
         let mut keyboard_area = previous.and_then(|areas| areas.keyboard_area);
         let current = snapshot.active_target();
-        if let Some(mode) = toggle {
-            let mode = if mode == snapshot.mode() {
-                SelectionMode::Normal
-            } else {
-                mode
-            };
-            let snapshot = snapshot
-                .propose(SelectionOperation::SetMode(mode), current)
-                .map_err(GridError::Selection)?;
-            return Ok(Some(AreaChange {
-                areas: Areas {
-                    snapshot,
-                    has_exact_focus,
-                    keyboard_area: None,
-                },
-                reveal: None,
-                project: false,
-            }));
-        }
 
         let worksheet = model
             .get_model()

@@ -6,7 +6,8 @@
 
 use crate::{
     GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, Outcome, Pane,
-    RevealOutcome, RevealTarget, SelectionReveal, SingleSelection, SkipReason, ViewIdentity,
+    RevealOutcome, RevealTarget, SelectionMode, SelectionReveal, SingleSelection, SkipReason,
+    ViewIdentity,
     selection::{SelectionModelExt, in_bounds},
 };
 use iron_canvas_core::{
@@ -323,6 +324,20 @@ impl NavigationController {
             changed: false,
             reveal: RevealOutcome::NotRequested,
         };
+        // Mode changes use the current selection and preserve the viewport.
+        let requested_mode = match command {
+            GridCommand::Navigate(NavigationIntent::Cancel) => Some(SelectionMode::Normal),
+            GridCommand::Navigate(NavigationIntent::ExtendMode) => Some(SelectionMode::Extend),
+            GridCommand::Navigate(NavigationIntent::AddMode) => Some(SelectionMode::Add),
+            GridCommand::ToggleSelectionMode(mode) => Some(mode),
+            _ => None,
+        };
+        if let Some(mode) = requested_mode {
+            if self.primary == Some(identity) {
+                self.toggle_selection_mode(model, identity, mode)?;
+            }
+            return Ok(unchanged());
+        }
         if matches!(command, GridCommand::Navigate(NavigationIntent::Page(_))) && pane.height <= 0 {
             return Ok(unchanged());
         }
@@ -362,12 +377,10 @@ impl NavigationController {
             }
         }
         match command {
-            GridCommand::Navigate(
-                NavigationIntent::Cancel | NavigationIntent::ExtendMode | NavigationIntent::AddMode,
-            ) => Ok(unchanged()),
-            GridCommand::AddArea { .. }
-            | GridCommand::ExtendArea { .. }
-            | GridCommand::ToggleSelectionMode(_) => Err(GridError::ReadOnlyView),
+            GridCommand::ToggleSelectionMode(_) => unreachable!("handled before reading axes"),
+            GridCommand::AddArea { .. } | GridCommand::ExtendArea { .. } => {
+                Err(GridError::ReadOnlyView)
+            }
             GridCommand::Scroll { dx, dy } => {
                 self.scroll_pixels(model, identity, dx, dy, axes, pane)
             }
