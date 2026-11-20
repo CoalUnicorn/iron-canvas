@@ -902,6 +902,13 @@ fn a_range_that_excludes_the_merge_anchor_keeps_the_previous_selection() {
 #[test]
 fn extend_mode_keeps_the_engine_focus_of_an_imported_selection() {
     let (mut model, mut controller, identity) = setup();
+    let pane = Pane {
+        width: 400,
+        height: 40,
+        ..PANE
+    };
+    model.set_rows_height(0, 1, 5, 20.0).unwrap();
+    model.set_columns_width(0, 1, 5, 20.0).unwrap();
     model
         .merge_cells(&ironcalc_base::expressions::types::Area {
             sheet: 0,
@@ -914,6 +921,16 @@ fn extend_mode_keeps_the_engine_focus_of_an_imported_selection() {
     model.set_selected_cell(2, 1).unwrap();
     model.on_area_selecting(2, 2).unwrap();
     assert_eq!(model.get_selected_view().range, [2, 1, 3, 3]);
+    let scroll = handled(controller.dispatch_default(
+        &mut model,
+        identity,
+        pane,
+        GridInput::Command(GridCommand::Scroll { dx: 0.0, dy: 4.0 }),
+    ));
+    assert!(scroll.result.is_ok());
+    let before = scroll.view.unwrap().position;
+    assert_eq!(before.first_cell.row, 1);
+    assert_eq!(before.offset_y, 4);
 
     for (key_name, expected) in [
         ("F8", [2, 1, 3, 3]),
@@ -922,11 +939,53 @@ fn extend_mode_keeps_the_engine_focus_of_an_imported_selection() {
         ("ArrowDown", [2, 1, 4, 4]),
     ] {
         let update =
-            handled(controller.dispatch_default(&mut model, identity, PANE, key(key_name)));
+            handled(controller.dispatch_default(&mut model, identity, pane, key(key_name)));
         assert!(update.result.is_ok(), "{:?}", update.result);
         assert_eq!(model.get_selected_view().range, expected);
+        // Right moves the focus to D2. Only the merge puts row 3 in the range.
+        if key_name == "ArrowRight" {
+            assert!(!update.viewport_changed);
+            assert_eq!(update.view.unwrap().position, before);
+            assert_eq!(model.get_selected_view().top_row, 1);
+        }
         let selection = controller.selection_snapshot(&model, identity).unwrap();
         assert_eq!(selection.mode(), SelectionMode::Extend);
         assert_eq!(selection.active_cell(), CellCoord { row: 2, col: 1 });
     }
+}
+
+#[test]
+fn shift_extension_uses_the_engine_origin_for_the_current_pane() {
+    let (mut model, mut controller, identity) = setup();
+    let pane = Pane { width: 60, ..PANE };
+    model.set_columns_width(0, 1, 5, 20.0).unwrap();
+    model.set_window_width(400.0);
+    model.set_window_height(300.0);
+    model.set_selected_cell(2, 1).unwrap();
+    model.set_selected_range(2, 1, 2, 3).unwrap();
+
+    let update = handled(controller.dispatch_default(
+        &mut model,
+        identity,
+        pane,
+        GridInput::Key(KeyInput {
+            key: "ArrowRight",
+            modifiers: NavigationModifiers {
+                shift: true,
+                ..NavigationModifiers::default()
+            },
+        }),
+    ));
+    assert_eq!(update.result, Ok(RevealOutcome::Moved));
+    assert!(update.selection_changed);
+    assert!(update.viewport_changed);
+    assert_eq!(
+        update.view.unwrap().position,
+        ScrollPosition::aligned(CellCoord { row: 1, col: 2 })
+    );
+    let engine = model.get_selected_view();
+    assert_eq!(engine.range, [2, 1, 2, 4]);
+    assert_eq!(engine.left_column, 2);
+    assert_eq!(model.get_window_width(), Ok(400));
+    assert_eq!(model.get_window_height(), Ok(300));
 }

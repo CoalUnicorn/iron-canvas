@@ -1,7 +1,8 @@
 //! Read and apply single-area selection through IronCalc.
 
 use crate::{
-    LAST_COLUMN, LAST_ROW, NavigationController, NavigationError, NavigationResult, RevealTarget,
+    LAST_COLUMN, LAST_ROW, NavigationController, NavigationError, NavigationResult, Pane,
+    RevealTarget,
 };
 use iron_canvas_core::navigation::{
     Direction, NavigationIntent, PageDirection, TraversalAxis, TraversalDirection,
@@ -96,6 +97,13 @@ pub(crate) trait SelectionModelExt {
         &mut self,
         intent: NavigationIntent,
         pane_height: i32,
+    ) -> Result<(), NavigationError>;
+
+    /// Extend from the engine's focus with the current pane dimensions.
+    fn extend_selection_in_pane(
+        &mut self,
+        direction: Direction,
+        pane: Pane,
     ) -> Result<(), NavigationError>;
 }
 
@@ -263,6 +271,28 @@ impl SelectionModelExt for UserModel<'_> {
             }
             I::Cancel | I::ExtendMode | I::AddMode => Ok(()),
         }
+    }
+
+    fn extend_selection_in_pane(
+        &mut self,
+        direction: Direction,
+        pane: Pane,
+    ) -> Result<(), NavigationError> {
+        let intent = NavigationIntent::ExtendStep(direction);
+        if pane.width <= 0 || pane.height <= 0 {
+            return self.apply_navigation_intent(intent, pane.height);
+        }
+
+        // IronCalc uses its window size to scroll to the focus. Supply the
+        // current pane for this step and restore the host size even on error.
+        let width = self.get_window_width().map_err(NavigationError::Engine)?;
+        let height = self.get_window_height().map_err(NavigationError::Engine)?;
+        self.set_window_width(f64::from(pane.width));
+        self.set_window_height(f64::from(pane.height));
+        let result = self.apply_navigation_intent(intent, pane.height);
+        self.set_window_width(width as f64);
+        self.set_window_height(height as f64);
+        result
     }
 }
 

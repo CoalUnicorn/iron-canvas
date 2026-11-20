@@ -117,19 +117,36 @@ impl NavigationController {
             }
             GridCommand::Navigate(intent) => {
                 let result = (|| {
-                    let navigation = self
-                        .apply(model, intent, pane.height)
-                        .map_err(GridError::Navigation)?;
+                    let target = if let NavigationIntent::ExtendStep(direction) = intent {
+                        // Exact-focus extension already ran through the area
+                        // plan. For engine extension, use the engine origin.
+                        // A merge can change the public range without moving
+                        // the focus to a corner of that range.
+                        model
+                            .extend_selection_in_pane(direction, pane)
+                            .map_err(GridError::Navigation)?;
+                        None
+                    } else {
+                        Some(
+                            self.apply(model, intent, pane.height)
+                                .map_err(GridError::Navigation)?
+                                .target,
+                        )
+                    };
                     self.remember_single_selection(model, identity, command);
                     let mut position = self.reconcile(model, state.position, axes, pane);
-                    let reveal = self.reveal_target(
-                        model,
-                        sheet,
-                        &mut position,
-                        &RevealRequest::Target(navigation.target),
-                        axes,
-                        pane,
-                    )?;
+                    let reveal = match target {
+                        Some(target) => self.reveal_target(
+                            model,
+                            sheet,
+                            &mut position,
+                            &RevealRequest::Target(target),
+                            axes,
+                            pane,
+                        )?,
+                        None if position != state.position => RevealOutcome::Moved,
+                        None => RevealOutcome::NotRequested,
+                    };
                     self.commit(model, identity, state, position, reveal)
                 })();
                 if result.is_err() {
