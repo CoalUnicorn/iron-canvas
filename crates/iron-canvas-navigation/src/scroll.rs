@@ -6,10 +6,12 @@
 
 use crate::{
     GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, Outcome, Pane,
-    RevealOutcome, RevealTarget, SkipReason, ViewIdentity,
+    RevealOutcome, RevealTarget, SelectionReveal, SkipReason, ViewIdentity,
+    selection::{in_bounds, select_area},
 };
 use iron_canvas_core::{
     AxisExtents, AxisScroll, CellCoord, RunAxis, ScrollAxisWindow, ScrollExtents, ScrollPosition,
+    navigation::NavigationIntent,
 };
 use iron_canvas_ironcalc::{SheetId, SheetIndex, WorksheetAxes};
 use ironcalc_base::UserModel;
@@ -252,7 +254,8 @@ impl NavigationController {
         })
     }
 
-    /// Apply one grid input in order. Reveal inline for key and explicit input.
+    /// Apply a command through the legacy API. For new input routes, use
+    /// [`Self::dispatch`] to check the primary view and report selection changes.
     pub fn command(
         &mut self,
         model: &mut UserModel<'_>,
@@ -260,13 +263,48 @@ impl NavigationController {
         command: GridCommand,
         pane: Pane,
     ) -> Result<Outcome, GridError> {
-        // Background views can scroll. Selection commands use the selected sheet.
-        if matches!(command, GridCommand::Scroll { .. }) {
-            if !self.views.contains_key(&identity) {
-                return Err(GridError::UnknownView(identity));
-            }
+        self.execute_command(model, identity, command, pane, false)
+    }
+
+    pub(crate) fn execute_command(
+        &mut self,
+        model: &mut UserModel<'_>,
+        identity: ViewIdentity,
+        command: GridCommand,
+        pane: Pane,
+        require_primary: bool,
+    ) -> Result<Outcome, GridError> {
+        let state = if matches!(command, GridCommand::Scroll { .. }) {
+            self.views
+                .get(&identity)
+                .copied()
+                .ok_or(GridError::UnknownView(identity))?
         } else {
-            self.validated_state(model, identity)?;
+            self.validated_state(model, identity)?
+        };
+        // Keep the old command API during migration. Dispatch requires an
+        // active primary view before it can write to the engine selection.
+        let check_primary = match command {
+            GridCommand::Navigate(NavigationIntent::Cancel) => false,
+            GridCommand::Navigate(_) => require_primary,
+            GridCommand::Select { .. } => true,
+            GridCommand::Scroll { .. } | GridCommand::Reveal(_) => false,
+        };
+        if check_primary && self.primary != Some(identity) {
+            return Err(GridError::ReadOnlyView);
+        }
+        // Revealing the active cell on Cancel can undo a wheel scroll.
+        if matches!(command, GridCommand::Navigate(NavigationIntent::Cancel))
+            || (matches!(command, GridCommand::Navigate(NavigationIntent::Page(_)))
+                && pane.height <= 0)
+        {
+            return Ok(Outcome {
+                position: state.position,
+                generation: state.generation,
+                mirrored: false,
+                changed: false,
+                reveal: RevealOutcome::NotRequested,
+            });
         }
         let current = current_axes(model, identity)?;
         let axes = &current;
@@ -275,23 +313,53 @@ impl NavigationController {
                 self.scroll_pixels(model, identity, dx, dy, axes, pane)
             }
             GridCommand::Navigate(intent) => {
-                let result = match self.apply(model, intent, pane.height) {
-                    Ok(result) => result,
-                    Err(error) => {
-                        // The engine can move before it reports an error. Follow
-                        // the view it now shows, then report the failure.
-                        let _ = self.sync(model, identity, pane);
-                        return Err(GridError::Navigation(error));
+                let result = (|| {
+                    let navigation = self
+                        .apply(model, intent, pane.height)
+                        .map_err(GridError::Navigation)?;
+                    let mut position = self.reconcile(model, state.position, axes, pane);
+                    let reveal = self.reveal_target(
+                        model,
+                        identity,
+                        &mut position,
+                        &navigation.target,
+                        axes,
+                        pane,
+                    )?;
+                    self.commit(model, identity, state, position, reveal)
+                })();
+                if result.is_err() {
+                    // The engine can move before a later step fails. Import
+                    // its current origin so the caller can present the result.
+                    let _ = self.sync(model, identity, pane);
+                }
+                result
+            }
+            GridCommand::Select {
+                anchor,
+                focus,
+                reveal,
+            } => {
+                let mut position = state.position;
+                let reveal = match reveal {
+                    SelectionReveal::PreserveViewport => RevealOutcome::NotRequested,
+                    SelectionReveal::RevealFocus => {
+                        let target = RevealTarget {
+                            first: focus,
+                            last: focus,
+                            focus: None,
+                        };
+                        validate_reveal_target(&target)?;
+                        self.reveal_target(model, identity, &mut position, &target, axes, pane)?
                     }
                 };
-                let (state, mut position) = self.reconcile(model, identity, axes, pane)?;
-                let reveal =
-                    self.reveal_target(model, identity, &mut position, &result.target, axes, pane)?;
+                // Check reveal before changing the area. The selection setters
+                // leave the engine origin alone if a selection write fails.
+                select_area(model, anchor, focus).map_err(GridError::Navigation)?;
                 self.commit(model, identity, state, position, reveal)
             }
             GridCommand::Reveal(target) => {
                 validate_reveal_target(&target)?;
-                let state = self.validated_state(model, identity)?;
                 let mut position = state.position;
                 let reveal =
                     self.reveal_target(model, identity, &mut position, &target, axes, pane)?;
@@ -307,10 +375,10 @@ impl NavigationController {
         identity: ViewIdentity,
         pane: Pane,
     ) -> Result<Outcome, GridError> {
-        self.validated_state(model, identity)?;
+        let state = self.validated_state(model, identity)?;
         let current = current_axes(model, identity)?;
         let axes = &current;
-        let (state, position) = self.reconcile(model, identity, axes, pane)?;
+        let position = self.reconcile(model, state.position, axes, pane);
         let changed = position != state.position;
         let mut state = state;
         state.position = position;
@@ -355,13 +423,11 @@ impl NavigationController {
     fn reconcile(
         &self,
         model: &UserModel<'_>,
-        identity: ViewIdentity,
+        mut position: ScrollPosition,
         axes: &WorksheetAxes,
         pane: Pane,
-    ) -> Result<(ViewState, ScrollPosition), GridError> {
-        let state = self.validated_state(model, identity)?;
+    ) -> ScrollPosition {
         let view = model.get_selected_view();
-        let mut position = state.position;
         if view.top_row != position.first_cell.row {
             position.first_cell.row = view.top_row.max(1);
             position.offset_y = 0;
@@ -370,8 +436,7 @@ impl NavigationController {
             position.first_cell.col = view.left_column.max(1);
             position.offset_x = 0;
         }
-        position = self.normalize(position, axes, pane, true);
-        Ok((state, position))
+        self.normalize(position, axes, pane, true)
     }
 
     fn commit(
@@ -460,8 +525,8 @@ impl NavigationController {
 /// A clamped reveal would report `AlreadyVisible` for a cell that does not
 /// exist. Return `NotVisible` instead so the host sees the bad target.
 fn validate_reveal_target(target: &RevealTarget) -> Result<(), GridError> {
-    if !crate::in_bounds(target.first)
-        || !crate::in_bounds(target.last)
+    if !in_bounds(target.first)
+        || !in_bounds(target.last)
         || target.first.row > target.last.row
         || target.first.col > target.last.col
     {
@@ -470,7 +535,7 @@ fn validate_reveal_target(target: &RevealTarget) -> Result<(), GridError> {
     let focus_ok = match target.focus {
         None => true,
         Some(focus) => {
-            crate::in_bounds(focus)
+            in_bounds(focus)
                 && focus.row >= target.first.row
                 && focus.row <= target.last.row
                 && focus.col >= target.first.col
@@ -517,10 +582,23 @@ impl NavigationController {
         self.views.get(&identity).map(|state| state.position)
     }
 
+    /// Drop an attachment when the host closes its view.
+    pub fn remove_view(&mut self, identity: ViewIdentity) {
+        self.views.remove(&identity);
+        if self.primary == Some(identity) {
+            self.primary = None;
+        }
+    }
+
     /// Drop all positions for a deleted sheet.
     pub fn remove_sheet(&mut self, workbook_id: u64, sheet_id: SheetId) {
-        self.views
-            .retain(|scope, _| scope.workbook_id != workbook_id || scope.sheet_id != sheet_id);
+        let same_sheet = |identity: ViewIdentity| {
+            identity.workbook_id == workbook_id && identity.sheet_id == sheet_id
+        };
+        self.views.retain(|identity, _| !same_sheet(*identity));
+        if self.primary.is_some_and(same_sheet) {
+            self.primary = None;
+        }
     }
 
     /// Clear all saved positions on workbook replacement.
@@ -588,7 +666,7 @@ impl NavigationController {
     }
 }
 
-fn selected_sheet_id(model: &UserModel<'_>) -> Result<SheetId, GridError> {
+pub(crate) fn selected_sheet_id(model: &UserModel<'_>) -> Result<SheetId, GridError> {
     let sheet = model.get_selected_sheet();
     model
         .get_model()
@@ -1714,6 +1792,36 @@ mod tests {
         );
         assert!(matches!(result, Err(GridError::Engine(_))));
         assert_eq!(controller.view_position(scope), Some(before));
+        assert_eq!(model.get_selected_view().top_row, 1);
+    }
+
+    #[test]
+    fn dispatch_reports_selection_when_the_reveal_write_fails() {
+        use crate::{DispatchOutcome, GridInput};
+
+        let mut model = model();
+        let identity = scope(&model, 0);
+        let pane = pane(100, 100);
+        let mut controller = NavigationController::default();
+        controller.activate(identity);
+        controller.attach(&mut model, identity, pane, None).unwrap();
+        controller.fail_next_engine_write = true;
+
+        let cell = CellCoord { row: 30, col: 1 };
+        let input = GridInput::Command(GridCommand::Select {
+            anchor: cell,
+            focus: cell,
+            reveal: SelectionReveal::RevealFocus,
+        });
+        let DispatchOutcome::Handled(update) =
+            controller.dispatch_default(&mut model, identity, pane, input)
+        else {
+            panic!("expected a grid command result");
+        };
+        assert!(matches!(update.result, Err(GridError::Engine(_))));
+        assert!(update.selection_changed);
+        assert!(!update.viewport_changed);
+        assert_eq!(update.view.unwrap().selection.unwrap().active_cell, cell);
         assert_eq!(model.get_selected_view().top_row, 1);
     }
 }
