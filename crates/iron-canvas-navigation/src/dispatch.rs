@@ -2,7 +2,7 @@
 
 use crate::{
     GridCommand, GridError, NavigationController, NavigationModifiers, Pane, RevealOutcome,
-    SingleSelection, ViewIdentity, view_model::ViewModelExt,
+    SingleSelection, ViewIdentity, scroll::NavigationAccess, view_model::ViewModelExt,
 };
 use iron_canvas_core::ScrollPosition;
 use iron_canvas_core::navigation::{BindingProfile, NavigationKey};
@@ -36,6 +36,8 @@ pub enum KeyBinding<A> {
 pub struct ViewSnapshot {
     pub identity: ViewIdentity,
     pub position: ScrollPosition,
+    /// The IronCalc active cell and range for the exact primary view
+    /// when its sheet is selected.
     pub selection: Option<SingleSelection>,
 }
 
@@ -43,22 +45,37 @@ pub struct ViewSnapshot {
 /// Read `view` and both change flags on success and on error.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridUpdate {
+    /// The accepted viewport and any available IronCalc selection after the command.
     pub view: Option<ViewSnapshot>,
+    /// True when the area data, IronCalc active cell, or IronCalc range changes.
+    /// A change to the selection mode alone gives `false`.
     pub selection_changed: bool,
+    /// True when the accepted scroll position changes. This includes pixel offsets.
     pub viewport_changed: bool,
+    /// The reveal outcome or the command error.
     pub result: Result<RevealOutcome, GridError>,
 }
 
+/// The result of resolving host input.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DispatchOutcome<A> {
+    /// Leave the key available to the host.
     Unhandled,
+    /// Return a host action for the caller to run.
     Host(A),
+    /// The grid used the input. The update can contain a command error.
     Handled(GridUpdate),
 }
 
 impl NavigationController {
-    /// Read the accepted view before or after a frame. The host associates
-    /// each workbook ID with its model and removes state when the model ends.
+    /// Read the accepted position for an attached view. Return `None` if
+    /// the identity has no attachment.
+    ///
+    /// The snapshot includes the current IronCalc selection only for the
+    /// exact primary view of the selected sheet. Use
+    /// [`Self::selection_snapshot`] to read all selected areas.
+    /// The host associates each workbook ID with its model and removes
+    /// state when the model ends.
     pub fn view_state(
         &self,
         model: &UserModel<'_>,
@@ -75,8 +92,13 @@ impl NavigationController {
         })
     }
 
-    /// Apply grid input synchronously. Run returned host actions after this
-    /// call. The host handles editor input and composition before dispatch.
+    /// Apply grid input synchronously for an attached view. The primary
+    /// view owns selection writes. An attached background view can scroll.
+    ///
+    /// The host handles editor input and composition before dispatch. For a
+    /// key input, the host binding can use the shared key map, supply a
+    /// command, or return a host action. Run a returned host action after
+    /// this call. Use both change flags even when the command reports an error.
     pub fn dispatch<A>(
         &mut self,
         model: &mut UserModel<'_>,
@@ -108,7 +130,13 @@ impl NavigationController {
             .then(|| self.selection_snapshot(model, identity))
             .flatten();
         let result = self
-            .execute_command(model, identity, command, pane, true)
+            .execute_command(
+                model,
+                identity,
+                command,
+                pane,
+                NavigationAccess::PrimaryOnly,
+            )
             .map(|outcome| outcome.reveal);
         let view = self.view_state(model, identity);
         let after_areas = can_change_selection

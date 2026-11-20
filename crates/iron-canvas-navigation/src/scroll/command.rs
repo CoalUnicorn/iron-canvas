@@ -11,9 +11,24 @@ use crate::{
 use iron_canvas_core::{ScrollPosition, navigation::NavigationIntent};
 use ironcalc_base::UserModel;
 
+/// Ownership rule for a `Navigate` command on the selected sheet.
+pub(crate) enum NavigationAccess {
+    PrimaryOnly,
+    AttachedView,
+}
+
 impl NavigationController {
-    /// Apply a command through the legacy API. For new input routes, use
-    /// [`Self::dispatch`] to check the primary view and report selection changes.
+    /// Apply a classified command and report the viewport result.
+    ///
+    /// The legacy `Navigate` path accepts any attached view of the selected
+    /// sheet. Mode shortcuts act on the primary view. Explicit selection
+    /// commands require the primary view.
+    ///
+    /// Call [`Self::discard_sheet_selections`] after a selection write from
+    /// a background view to clear any saved selection for that sheet.
+    ///
+    /// Use [`Self::dispatch`] for primary-view checks on keyboard navigation
+    /// and for selection change reporting.
     pub fn command(
         &mut self,
         model: &mut UserModel<'_>,
@@ -21,7 +36,13 @@ impl NavigationController {
         command: GridCommand,
         pane: Pane,
     ) -> Result<Outcome, GridError> {
-        self.execute_command(model, identity, command, pane, false)
+        self.execute_command(
+            model,
+            identity,
+            command,
+            pane,
+            NavigationAccess::AttachedView,
+        )
     }
 
     pub(crate) fn execute_command(
@@ -30,7 +51,7 @@ impl NavigationController {
         identity: ViewIdentity,
         command: GridCommand,
         pane: Pane,
-        require_primary: bool,
+        navigation_access: NavigationAccess,
     ) -> Result<Outcome, GridError> {
         let state = if matches!(command, GridCommand::Scroll { .. }) {
             self.views
@@ -40,11 +61,9 @@ impl NavigationController {
         } else {
             self.validated_state(model, identity)?
         };
-        // Keep the old command API during migration. Dispatch requires an
-        // active primary view before it can write to the engine selection.
-        let check_primary = match command {
+        let requires_primary = match command {
             GridCommand::Navigate(NavigationIntent::Cancel) => false,
-            GridCommand::Navigate(_) => require_primary,
+            GridCommand::Navigate(_) => matches!(navigation_access, NavigationAccess::PrimaryOnly),
             GridCommand::Select { .. }
             | GridCommand::SelectRange { .. }
             | GridCommand::AddArea { .. }
@@ -52,7 +71,7 @@ impl NavigationController {
             | GridCommand::ToggleSelectionMode(_) => true,
             GridCommand::Scroll { .. } | GridCommand::Reveal(_) => false,
         };
-        if check_primary && self.primary != Some(identity) {
+        if requires_primary && self.primary != Some(identity) {
             return Err(GridError::ReadOnlyView);
         }
         // Mode changes use the current selection and preserve the viewport.

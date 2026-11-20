@@ -1,12 +1,31 @@
 //! Shared IronCalc navigation for hosts of the read-only canvas session.
 //!
-//! A host grants a short mutable model borrow for each command. The engine
-//! resolves merges and hidden axes. The caller owns frame presentation.
+//! A host grants a short mutable model borrow for each command. The controller
+//! tracks the accepted viewport and selection. The host presents the frame.
 //!
-//! Use [`NavigationController::dispatch`] for grid selection. If a host
-//! operation can replace the IronCalc selection directly, call
+//! ## Host input and reads
+//!
+//! Attach the selected sheet with [`NavigationController::attach_primary`].
+//! Send grid input through [`NavigationController::dispatch`]. Use
+//! [`NavigationController::dispatch_default`] for the shared key map.
+//!
+//! Read [`NavigationController::view_state`] for an attached view's accepted
+//! viewport and its single-area IronCalc selection, when available. Read
+//! [`NavigationController::selection_snapshot`] for all selected areas and
+//! the selection mode.
+//!
+//! ## Compatibility entry points
+//!
+//! [`NavigationController::command`] accepts a classified command and
+//! reports the viewport result. Its legacy keyboard path can write to the
+//! selected sheet from an attached background view.
+//! [`NavigationController::apply`] and [`select_anchor_and_focus`] write
+//! directly to IronCalc and can move the engine origin.
+//!
+//! After a direct selection write, call
 //! [`NavigationController::discard_sheet_selections`] before the next
-//! navigation command or selection read.
+//! navigation command or selection read. Use [`NavigationController::sync`]
+//! to import a change to the engine origin.
 
 mod areas;
 mod dispatch;
@@ -197,7 +216,7 @@ impl std::fmt::Display for GridError {
 
 impl std::error::Error for GridError {}
 
-/// Owns the accepted scroll position for each view.
+/// Tracks the accepted scroll position and saved selection for each view.
 #[derive(Default)]
 pub struct NavigationController {
     views: ViewMap,
@@ -208,7 +227,9 @@ pub struct NavigationController {
 }
 
 impl NavigationController {
-    /// Select the view that mirrors engine indices.
+    /// Choose the primary view for selection writes and the engine origin.
+    /// Use [`Self::attach_primary`] to choose and attach the selected sheet
+    /// in one call.
     pub fn activate(&mut self, identity: ViewIdentity) {
         self.primary = Some(identity);
     }

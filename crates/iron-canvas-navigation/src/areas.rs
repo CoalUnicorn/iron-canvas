@@ -46,8 +46,10 @@ pub(crate) enum AreaChange {
 }
 
 impl NavigationController {
-    /// Read the full selection for the selected sheet of the primary host
-    /// view. The host can read a newly selected sheet before attachment.
+    /// Read all selected areas and the selection mode for the selected sheet.
+    /// Use the primary view's workbook and view IDs and the selected
+    /// IronCalc sheet ID. This permits a read of a newly selected sheet
+    /// before attachment.
     ///
     /// If the active cell or range differs from the saved area, this
     /// read returns the current engine area. After an external selection write,

@@ -508,7 +508,9 @@ fn page_movement_uses_the_current_pane_and_restores_the_host_height() {
 }
 
 #[test]
-fn background_view_on_the_same_sheet_can_scroll_but_cannot_edit_selection() {
+fn dispatch_requires_primary_selection_and_legacy_navigation_allows_a_background_view() {
+    use iron_canvas_core::navigation::{Direction, NavigationIntent};
+
     let (mut model, mut controller, primary) = setup();
     let background = ViewIdentity {
         view_id: 2,
@@ -530,8 +532,26 @@ fn background_view_on_the_same_sheet_can_scroll_but_cannot_edit_selection() {
     ));
     assert!(scroll.viewport_changed);
     assert!(scroll.view.unwrap().selection.is_none());
+    assert!(controller.selection_snapshot(&model, background).is_none());
     assert_eq!(model.get_selected_cell(), (0, 1, 1));
     assert_eq!(model.get_selected_view().top_row, 1);
+
+    let cell = CellCoord { row: 2, col: 1 };
+    let selection = GridCommand::Select {
+        anchor: cell,
+        focus: cell,
+        reveal: SelectionReveal::PreserveViewport,
+    };
+    assert_eq!(
+        controller.command(&mut model, background, selection, PANE),
+        Err(GridError::ReadOnlyView)
+    );
+
+    let navigation = GridCommand::Navigate(NavigationIntent::Step(Direction::Down));
+    controller
+        .command(&mut model, background, navigation, PANE)
+        .unwrap();
+    assert_eq!(model.get_selected_cell(), (0, 2, 1));
 }
 
 #[test]
@@ -621,14 +641,13 @@ fn add_and_extend_keep_earlier_areas_across_scroll_and_sheet_switch() {
 
     model.new_sheet().unwrap();
     let other = view_identity(&model);
+    assert!(controller.view_state(&model, other).is_none());
+    let before_attach = controller.selection_snapshot(&model, other).unwrap();
+    assert_eq!(before_attach.areas().len(), 1);
     controller.attach_primary(&mut model, other, PANE).unwrap();
     assert_eq!(
-        controller
-            .selection_snapshot(&model, other)
-            .unwrap()
-            .areas()
-            .len(),
-        1
+        controller.selection_snapshot(&model, other),
+        Some(before_attach)
     );
     model.set_selected_sheet(0).unwrap();
     controller

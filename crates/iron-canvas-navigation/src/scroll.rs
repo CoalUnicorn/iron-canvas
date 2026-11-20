@@ -6,6 +6,8 @@
 
 mod command;
 
+pub(crate) use command::NavigationAccess;
+
 use crate::{
     GridError, LAST_COLUMN, LAST_ROW, NavigationController, Outcome, Pane, RevealOutcome,
     RevealTarget, SkipReason, ViewIdentity, selection::in_bounds, view_model::ViewModelExt,

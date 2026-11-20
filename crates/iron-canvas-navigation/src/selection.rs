@@ -58,11 +58,12 @@ impl SingleSelection {
 }
 
 impl NavigationController {
-    /// Apply one classified command to the host model.
+    /// Apply one navigation intent directly to the selected IronCalc sheet.
     ///
-    /// The caller validates workbook and sheet identity before this call. An
-    /// engine error can follow a partial view change, so the caller reads and
-    /// presents the actual view even when this method returns an error.
+    /// Validate the workbook and sheet before the call. IronCalc can move the
+    /// engine origin. The result has the reveal target for the caller to use.
+    /// Read the actual engine view after an error because the engine can
+    /// change part of the view before the error.
     /// A host that calls this method directly clears saved selections with
     /// [`Self::discard_sheet_selections`] after changing the engine selection.
     pub fn apply(
