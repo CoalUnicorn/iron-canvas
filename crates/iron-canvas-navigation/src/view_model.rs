@@ -3,9 +3,10 @@
 use crate::{GridError, SheetId, SheetIndex};
 use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
 use iron_canvas_ironcalc::WorksheetAxes;
-use ironcalc_base::UserModel;
+use ironcalc_base::{UserModel, types::Worksheet};
 
 pub(crate) trait ViewModelExt {
+    fn selected_worksheet(&self) -> Result<&Worksheet, GridError>;
     fn selected_sheet_id(&self) -> Result<SheetId, GridError>;
     fn view_origin(&self) -> CellCoord;
 
@@ -20,12 +21,15 @@ pub(crate) trait ViewModelExt {
 }
 
 impl ViewModelExt for UserModel<'_> {
-    fn selected_sheet_id(&self) -> Result<SheetId, GridError> {
+    fn selected_worksheet(&self) -> Result<&Worksheet, GridError> {
         self.get_model()
             .workbook
             .worksheet(self.get_selected_sheet())
-            .map(|worksheet| SheetId::new(worksheet.sheet_id))
             .map_err(GridError::Engine)
+    }
+
+    fn selected_sheet_id(&self) -> Result<SheetId, GridError> {
+        Ok(SheetId::new(self.selected_worksheet()?.sheet_id))
     }
 
     fn view_origin(&self) -> CellCoord {

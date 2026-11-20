@@ -1,13 +1,27 @@
 //! Execute commands after the host input resolves to a grid command.
 
-use super::{RevealRequest, validate_reveal_target};
+use super::{RevealRequest, ViewState, validate_reveal_target};
 use crate::{
     GridCommand, GridError, NavigationController, Outcome, Pane, RevealOutcome, RevealTarget,
-    SelectionMode, SelectionReveal, SingleSelection, ViewIdentity, selection::SelectionModelExt,
+    SelectionMode, SelectionReveal, SingleSelection, ViewIdentity,
+    areas::{AreaChange, AreaInput},
+    selection::SelectionModelExt,
     view_model::ViewModelExt,
 };
-use iron_canvas_core::navigation::NavigationIntent;
+use iron_canvas_core::{ScrollPosition, navigation::NavigationIntent};
 use ironcalc_base::UserModel;
+
+impl ViewState {
+    fn unchanged(self) -> Outcome {
+        Outcome {
+            position: self.position,
+            generation: self.generation,
+            mirrored: false,
+            changed: false,
+            reveal: RevealOutcome::NotRequested,
+        }
+    }
+}
 
 impl NavigationController {
     /// Apply a command through the legacy API. For new input routes, use
@@ -26,7 +40,7 @@ impl NavigationController {
         &mut self,
         model: &mut UserModel<'_>,
         identity: ViewIdentity,
-        mut command: GridCommand,
+        command: GridCommand,
         pane: Pane,
         require_primary: bool,
     ) -> Result<Outcome, GridError> {
@@ -53,13 +67,6 @@ impl NavigationController {
         if check_primary && self.primary != Some(identity) {
             return Err(GridError::ReadOnlyView);
         }
-        let unchanged = || Outcome {
-            position: state.position,
-            generation: state.generation,
-            mirrored: false,
-            changed: false,
-            reveal: RevealOutcome::NotRequested,
-        };
         // Mode changes use the current selection and preserve the viewport.
         let requested_mode = match command {
             GridCommand::Navigate(NavigationIntent::Cancel) => Some(SelectionMode::Normal),
@@ -72,50 +79,39 @@ impl NavigationController {
             if self.primary == Some(identity) {
                 self.toggle_selection_mode(model, identity, mode)?;
             }
-            return Ok(unchanged());
+            return Ok(state.unchanged());
         }
         if matches!(command, GridCommand::Navigate(NavigationIntent::Page(_))) && pane.height <= 0 {
-            return Ok(unchanged());
-        }
-        let (sheet, current) = model.worksheet_axes(identity.sheet_id)?;
-        let axes = &current;
-        if self.primary == Some(identity) && !matches!(command, GridCommand::Scroll { .. }) {
-            self.forget_stale_selection(model, identity);
-            if let GridCommand::Navigate(intent) = &mut command {
-                *intent = self.resolve_extension_intent(identity, *intent);
-            }
-            if let Some(change) = self.plan_areas(model, identity, command, axes)? {
-                let mut position = state.position;
-                let reveal = if let Some(request) = &change.reveal {
-                    self.reveal_target(model, sheet, &mut position, request, axes, pane)?
-                } else {
-                    RevealOutcome::NotRequested
-                };
-                if change.project {
-                    let snapshot = &change.areas.snapshot;
-                    model
-                        .project_selection(SingleSelection {
-                            active_cell: snapshot.active_cell(),
-                            range: snapshot.active_target().range(),
-                        })
-                        .map_err(GridError::Navigation)?;
-                }
-                self.selections.insert(identity, change.areas);
-                if !change.project && change.reveal.is_none() {
-                    return Ok(unchanged());
-                }
-                return self.commit(model, identity, state, position, reveal);
-            }
+            return Ok(state.unchanged());
         }
         match command {
             GridCommand::ToggleSelectionMode(_) => unreachable!("handled before reading axes"),
-            GridCommand::AddArea { .. } | GridCommand::ExtendArea { .. } => {
-                Err(GridError::ReadOnlyView)
+            GridCommand::AddArea { anchor, focus } => {
+                self.apply_pointer_area(model, identity, state, AreaInput::Add { anchor, focus })
+            }
+            GridCommand::ExtendArea { focus } => {
+                self.apply_pointer_area(model, identity, state, AreaInput::Extend { focus })
             }
             GridCommand::Scroll { dx, dy } => {
-                self.scroll_pixels(model, identity, dx, dy, axes, pane)
+                let (_, axes) = model.worksheet_axes(identity.sheet_id)?;
+                self.scroll_pixels(model, identity, dx, dy, &axes, pane)
             }
-            GridCommand::Navigate(intent) => {
+            GridCommand::Navigate(mut intent) => {
+                let (sheet, axes) = model.worksheet_axes(identity.sheet_id)?;
+                if self.primary == Some(identity) {
+                    self.forget_stale_selection(model, identity);
+                    intent = self.resolve_extension_intent(identity, intent);
+                    if let Some(change) = self.plan_keyboard_area(model, identity, intent, &axes)? {
+                        let mut position = state.position;
+                        let reveal = if let Some(request) = &change.reveal {
+                            self.reveal_target(model, sheet, &mut position, request, &axes, pane)?
+                        } else {
+                            RevealOutcome::NotRequested
+                        };
+                        return self
+                            .apply_area_change(model, identity, state, change, position, reveal);
+                    }
+                }
                 let result = (|| {
                     let target = if let NavigationIntent::ExtendStep(direction) = intent {
                         // Exact-focus extension already ran through the area
@@ -133,15 +129,15 @@ impl NavigationController {
                                 .target,
                         )
                     };
-                    self.remember_single_selection(model, identity, command);
-                    let mut position = self.reconcile(model, state.position, axes, pane);
+                    self.remember_single_selection(model, identity, GridCommand::Navigate(intent));
+                    let mut position = self.reconcile(model, state.position, &axes, pane);
                     let reveal = match target {
                         Some(target) => self.reveal_target(
                             model,
                             sheet,
                             &mut position,
                             &RevealRequest::Target(target),
-                            axes,
+                            &axes,
                             pane,
                         )?,
                         None if position != state.position => RevealOutcome::Moved,
@@ -162,25 +158,31 @@ impl NavigationController {
                 reveal,
                 ..
             } => {
+                // A selection write uses cell coordinates. Read axis sizes
+                // only when the command also asks to move the viewport.
+                let reveal_axes = match reveal {
+                    SelectionReveal::PreserveViewport => None,
+                    SelectionReveal::RevealFocus => Some(model.worksheet_axes(identity.sheet_id)?),
+                };
+                self.forget_stale_selection(model, identity);
                 let mut position = state.position;
-                let reveal = match reveal {
-                    SelectionReveal::PreserveViewport => RevealOutcome::NotRequested,
-                    SelectionReveal::RevealFocus => {
-                        let target = RevealTarget {
-                            first: focus,
-                            last: focus,
-                            focus: None,
-                        };
-                        validate_reveal_target(&target)?;
-                        self.reveal_target(
-                            model,
-                            sheet,
-                            &mut position,
-                            &RevealRequest::Target(target),
-                            axes,
-                            pane,
-                        )?
-                    }
+                let reveal = if let Some((sheet, axes)) = reveal_axes {
+                    let target = RevealTarget {
+                        first: focus,
+                        last: focus,
+                        focus: None,
+                    };
+                    validate_reveal_target(&target)?;
+                    self.reveal_target(
+                        model,
+                        sheet,
+                        &mut position,
+                        &RevealRequest::Target(target),
+                        &axes,
+                        pane,
+                    )?
+                } else {
+                    RevealOutcome::NotRequested
                 };
                 // Check reveal before changing the area. The selection setters
                 // leave the engine origin alone if a selection write fails.
@@ -199,6 +201,10 @@ impl NavigationController {
                 self.commit(model, identity, state, position, reveal)
             }
             GridCommand::Reveal(target) => {
+                let (sheet, axes) = model.worksheet_axes(identity.sheet_id)?;
+                if self.primary == Some(identity) {
+                    self.forget_stale_selection(model, identity);
+                }
                 validate_reveal_target(&target)?;
                 let mut position = state.position;
                 let reveal = self.reveal_target(
@@ -206,11 +212,54 @@ impl NavigationController {
                     sheet,
                     &mut position,
                     &RevealRequest::Target(target),
-                    axes,
+                    &axes,
                     pane,
                 )?;
                 self.commit(model, identity, state, position, reveal)
             }
         }
+    }
+
+    fn apply_pointer_area(
+        &mut self,
+        model: &mut UserModel<'_>,
+        identity: ViewIdentity,
+        state: ViewState,
+        input: AreaInput<'_>,
+    ) -> Result<Outcome, GridError> {
+        self.forget_stale_selection(model, identity);
+        let change = self.plan_area(model, identity, input)?;
+        self.apply_area_change(
+            model,
+            identity,
+            state,
+            change,
+            state.position,
+            RevealOutcome::NotRequested,
+        )
+    }
+
+    fn apply_area_change(
+        &mut self,
+        model: &mut UserModel<'_>,
+        identity: ViewIdentity,
+        state: ViewState,
+        change: AreaChange,
+        position: ScrollPosition,
+        reveal: RevealOutcome,
+    ) -> Result<Outcome, GridError> {
+        if !change.project {
+            self.selections.insert(identity, change.areas);
+            return Ok(state.unchanged());
+        }
+        let snapshot = &change.areas.snapshot;
+        model
+            .project_selection(SingleSelection {
+                active_cell: snapshot.active_cell(),
+                range: snapshot.active_target().range(),
+            })
+            .map_err(GridError::Navigation)?;
+        self.selections.insert(identity, change.areas);
+        self.commit(model, identity, state, position, reveal)
     }
 }

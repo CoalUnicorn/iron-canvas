@@ -748,6 +748,142 @@ fn mode_commands_leave_the_selection_and_view_in_place_when_axes_fail() {
 }
 
 #[test]
+fn selection_commands_can_preserve_the_viewport_when_axes_fail() {
+    let (mut model, mut controller, identity) = setup();
+    let cell = |row, col| CellCoord { row, col };
+    model
+        .merge_cells(&ironcalc_base::expressions::types::Area {
+            sheet: 0,
+            row: 3,
+            column: 2,
+            height: 1,
+            width: 2,
+        })
+        .unwrap();
+    let background = ViewIdentity {
+        view_id: 2,
+        ..identity
+    };
+    controller
+        .attach(&mut model, background, PANE, None)
+        .unwrap();
+    let scroll = handled(controller.dispatch_default(
+        &mut model,
+        identity,
+        PANE,
+        GridInput::Command(GridCommand::Scroll {
+            dx: 17.0,
+            dy: 111.0,
+        }),
+    ));
+    assert_eq!(scroll.result, Ok(RevealOutcome::NotRequested));
+    assert!(scroll.viewport_changed);
+    let position = scroll.view.unwrap().position;
+    model.set_rows_height(0, 1, 1, f64::NAN).unwrap();
+    model.set_top_left_visible_cell(1, 1).unwrap();
+
+    let select = GridCommand::Select {
+        anchor: cell(2, 1),
+        focus: cell(2, 1),
+        reveal: SelectionReveal::PreserveViewport,
+    };
+    let rejected = handled(controller.dispatch_default(
+        &mut model,
+        background,
+        PANE,
+        GridInput::Command(select),
+    ));
+    assert_eq!(rejected.result, Err(GridError::ReadOnlyView));
+    assert!(!rejected.selection_changed);
+
+    let range = GridRange {
+        first: cell(4, 4),
+        last: cell(5, 5),
+    };
+    for (command, active_cell, last, area_count) in [
+        (select, cell(2, 1), cell(2, 1), 1),
+        (
+            GridCommand::SelectRange {
+                active: range.first,
+                range,
+                reveal: SelectionReveal::PreserveViewport,
+            },
+            range.first,
+            range.last,
+            1,
+        ),
+        (
+            GridCommand::AddArea {
+                anchor: cell(3, 3),
+                focus: cell(3, 3),
+            },
+            cell(3, 2),
+            cell(3, 3),
+            2,
+        ),
+        (
+            GridCommand::ExtendArea { focus: cell(4, 4) },
+            cell(3, 2),
+            cell(4, 4),
+            2,
+        ),
+    ] {
+        let update = handled(controller.dispatch_default(
+            &mut model,
+            identity,
+            PANE,
+            GridInput::Command(command),
+        ));
+        assert_eq!(
+            update.result,
+            Ok(RevealOutcome::NotRequested),
+            "{command:?}"
+        );
+        assert!(update.selection_changed);
+        assert!(!update.viewport_changed);
+        let view = update.view.unwrap();
+        assert_eq!(view.position, position);
+        assert_eq!(
+            view.selection,
+            Some(SingleSelection {
+                active_cell,
+                range: GridRange {
+                    first: active_cell,
+                    last,
+                },
+            }),
+        );
+        let snapshot = controller.selection_snapshot(&model, identity).unwrap();
+        assert_eq!(snapshot.areas().len(), area_count);
+        assert_eq!(snapshot.active_target().range().last, last);
+        let engine = model.get_selected_view();
+        assert_eq!(engine.top_row, position.first_cell.row);
+        assert_eq!(engine.left_column, position.first_cell.col);
+    }
+
+    let before = controller.view_state(&model, identity);
+    for command in [
+        GridCommand::Scroll { dx: 0.0, dy: 20.0 },
+        GridCommand::Select {
+            anchor: cell(2, 1),
+            focus: cell(2, 1),
+            reveal: SelectionReveal::RevealFocus,
+        },
+    ] {
+        let update = handled(controller.dispatch_default(
+            &mut model,
+            identity,
+            PANE,
+            GridInput::Command(command),
+        ));
+        assert!(matches!(update.result, Err(GridError::Engine(_))));
+        assert!(!update.selection_changed);
+        assert!(!update.viewport_changed);
+        assert_eq!(update.view, before);
+    }
+}
+
+#[test]
 fn extending_an_added_area_skips_hidden_cells_and_contracts_over_a_merge() {
     let (mut model, mut controller, identity) = setup();
     model.set_columns_hidden(0, 2, 2, true).unwrap();

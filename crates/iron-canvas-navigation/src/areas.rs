@@ -30,6 +30,13 @@ pub(crate) struct Areas {
 
 pub(crate) type Selections = HashMap<ViewIdentity, Areas>;
 
+pub(crate) enum AreaInput<'a> {
+    Add { anchor: CellCoord, focus: CellCoord },
+    Extend { focus: CellCoord },
+    AddStep(Direction, &'a WorksheetAxes),
+    ExtendStep(Direction, &'a WorksheetAxes),
+}
+
 pub(crate) struct AreaChange {
     pub(crate) areas: Areas,
     pub(crate) reveal: Option<RevealRequest>,
@@ -205,53 +212,59 @@ impl NavigationController {
         Ok(())
     }
 
-    pub(crate) fn plan_areas(
+    pub(crate) fn plan_keyboard_area(
         &self,
         model: &UserModel<'_>,
         identity: ViewIdentity,
-        command: GridCommand,
+        intent: NavigationIntent,
         axes: &WorksheetAxes,
     ) -> Result<Option<AreaChange>, GridError> {
-        use GridCommand as C;
-        use NavigationIntent as I;
-        let previous = self.selections.get(&identity);
-        let mode = previous.map_or(SelectionMode::Normal, |areas| areas.snapshot.mode());
-        let has_exact_focus = previous.is_some_and(|areas| areas.has_exact_focus);
-        let relevant = match command {
-            C::AddArea { .. } | C::ExtendArea { .. } => true,
-            C::Navigate(I::Step(_)) => mode != SelectionMode::Normal,
-            C::Navigate(I::ExtendStep(_)) => has_exact_focus,
-            _ => false,
-        };
-        if !relevant {
+        let Some(previous) = self.selections.get(&identity) else {
             return Ok(None);
-        }
+        };
+        let input = match intent {
+            NavigationIntent::Step(direction) => match previous.snapshot.mode() {
+                SelectionMode::Normal => return Ok(None),
+                SelectionMode::Add => AreaInput::AddStep(direction, axes),
+                SelectionMode::Extend => AreaInput::ExtendStep(direction, axes),
+            },
+            NavigationIntent::ExtendStep(direction) if previous.has_exact_focus => {
+                AreaInput::ExtendStep(direction, axes)
+            }
+            _ => return Ok(None),
+        };
+        self.plan_area(model, identity, input).map(Some)
+    }
 
+    pub(crate) fn plan_area(
+        &self,
+        model: &UserModel<'_>,
+        identity: ViewIdentity,
+        input: AreaInput<'_>,
+    ) -> Result<AreaChange, GridError> {
+        let previous = self.selections.get(&identity);
+        let has_exact_focus = previous.is_some_and(|areas| areas.has_exact_focus);
         let snapshot = self
             .selection_snapshot(model, identity)
             .ok_or(GridError::ReadOnlyView)?;
         let mut keyboard_area = previous.and_then(|areas| areas.keyboard_area);
         let current = snapshot.active_target();
 
-        let worksheet = model
-            .get_model()
-            .workbook
-            .worksheet(model.get_selected_sheet())
-            .map_err(GridError::Engine)?;
-        let (operation, anchor, focus, reveal) = match command {
-            C::AddArea { anchor, focus } => {
+        let worksheet = model.selected_worksheet()?;
+        let (operation, anchor, focus, reveal) = match input {
+            AreaInput::Add { anchor, focus } => {
                 keyboard_area = None;
                 (SelectionOperation::Add, anchor, focus, false)
             }
-            C::ExtendArea { focus } => (
+            AreaInput::Extend { focus } => (
                 SelectionOperation::ExtendActive,
                 current.anchor(),
                 focus,
                 false,
             ),
-            C::Navigate(I::Step(direction)) if mode == SelectionMode::Add => {
+            AreaInput::AddStep(direction, axes) => {
                 let Some(focus) = step(worksheet, axes, snapshot.active_cell(), direction) else {
-                    return Ok(Some(unchanged(snapshot, keyboard_area, has_exact_focus)));
+                    return Ok(unchanged(snapshot, keyboard_area, has_exact_focus));
                 };
                 let operation = if keyboard_area == Some(snapshot.active_area()) {
                     SelectionOperation::ReplaceActive
@@ -260,7 +273,7 @@ impl NavigationController {
                 };
                 (operation, focus, focus, true)
             }
-            C::Navigate(I::ExtendStep(direction) | I::Step(direction)) => {
+            AreaInput::ExtendStep(direction, axes) => {
                 let range = current.range();
                 let full_axis = match direction {
                     Direction::Up | Direction::Down => {
@@ -274,7 +287,7 @@ impl NavigationController {
                     .then(|| step(worksheet, axes, current.focus(), direction))
                     .flatten();
                 let Some(focus) = focus else {
-                    return Ok(Some(unchanged(snapshot, keyboard_area, has_exact_focus)));
+                    return Ok(unchanged(snapshot, keyboard_area, has_exact_focus));
                 };
                 (
                     SelectionOperation::ExtendActive,
@@ -283,7 +296,6 @@ impl NavigationController {
                     true,
                 )
             }
-            _ => return Ok(None),
         };
 
         let extend = operation == SelectionOperation::ExtendActive;
@@ -299,15 +311,15 @@ impl NavigationController {
             .and_then(|candidate| candidate.with_active_cell(active))
             .map_err(GridError::Selection)?;
         if candidate == snapshot {
-            return Ok(Some(unchanged(snapshot, keyboard_area, true)));
+            return Ok(unchanged(snapshot, keyboard_area, true));
         }
         let candidate = candidate
             .with_next_revision()
             .map_err(GridError::Selection)?;
-        if matches!(command, C::Navigate(I::Step(_))) && mode == SelectionMode::Add {
+        if matches!(input, AreaInput::AddStep(..)) {
             keyboard_area = Some(candidate.active_area());
         }
-        Ok(Some(AreaChange {
+        Ok(AreaChange {
             areas: Areas {
                 snapshot: candidate,
                 has_exact_focus: true,
@@ -321,7 +333,7 @@ impl NavigationController {
                 _ => RevealRequest::cell(focus),
             }),
             project: true,
-        }))
+        })
     }
 }
 
