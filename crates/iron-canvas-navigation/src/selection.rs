@@ -69,119 +69,213 @@ impl NavigationController {
         pane_height: i32,
     ) -> Result<NavigationResult, NavigationError> {
         let before = SingleSelection::read(model);
-        apply_intent(model, intent, pane_height)?;
+        model.apply_navigation_intent(intent, pane_height)?;
         Ok(NavigationResult {
             target: navigation_target(before, SingleSelection::read(model)),
         })
     }
 }
 
-fn apply_intent(
-    model: &mut UserModel<'_>,
-    intent: NavigationIntent,
-    pane_height: i32,
-) -> Result<(), NavigationError> {
-    use NavigationIntent as I;
-    match intent {
-        I::Step(direction) => {
-            // Plain movement starts from the selected cell, not the old range.
-            let (_, row, col) = model.get_selected_cell();
-            model
-                .set_selected_cell(row, col)
+/// Apply navigation and selection writes to the current IronCalc sheet.
+pub(crate) trait SelectionModelExt {
+    /// Select the area between the anchor and focus. Preserve the engine origin.
+    fn select_area(&mut self, anchor: CellCoord, focus: CellCoord) -> Result<(), NavigationError>;
+
+    /// Validate and write the active cell and range. Preserve the engine origin.
+    fn project_selection(&mut self, selection: SingleSelection) -> Result<(), NavigationError>;
+
+    /// Let IronCalc move the engine origin during selection.
+    fn select_area_with_engine_scroll(
+        &mut self,
+        anchor: CellCoord,
+        focus: CellCoord,
+    ) -> Result<(), NavigationError>;
+
+    /// Apply a movement or extension through IronCalc.
+    fn apply_navigation_intent(
+        &mut self,
+        intent: NavigationIntent,
+        pane_height: i32,
+    ) -> Result<(), NavigationError>;
+}
+
+impl SelectionModelExt for UserModel<'_> {
+    fn select_area(&mut self, anchor: CellCoord, focus: CellCoord) -> Result<(), NavigationError> {
+        validate_selection_points(anchor, focus)?;
+        self.set_selected_cell(anchor.row, anchor.col)
+            .map_err(NavigationError::Engine)?;
+        if anchor != focus {
+            // The engine can move the anchor to the first cell of a merge. Start
+            // there so the new range contains the active cell. The range setter
+            // sets focus and closes merges without scrolling the viewport.
+            let (_, row, col) = self.get_selected_cell();
+            self.set_selected_range(row, col, focus.row, focus.col)
                 .map_err(NavigationError::Engine)?;
-            match direction {
-                Direction::Up => model.on_arrow_up(),
-                Direction::Down => model.on_arrow_down(),
-                Direction::Left => model.on_arrow_left(),
-                Direction::Right => model.on_arrow_right(),
-            }
-            .map_err(NavigationError::Engine)
         }
-        I::ExtendStep(direction) => model
-            .on_expand_selected_range(match direction {
-                Direction::Up => "ArrowUp",
-                Direction::Down => "ArrowDown",
-                Direction::Left => "ArrowLeft",
-                Direction::Right => "ArrowRight",
-            })
-            .map_err(NavigationError::Engine),
-        I::DataEdge(direction) => {
-            let (_, row, col) = model.get_selected_cell();
-            model
-                .set_selected_cell(row, col)
-                .map_err(NavigationError::Engine)?;
-            model
-                .on_navigate_to_edge_in_direction(match direction {
+        Ok(())
+    }
+
+    fn project_selection(&mut self, selection: SingleSelection) -> Result<(), NavigationError> {
+        let SingleSelection {
+            active_cell: active,
+            range,
+        } = selection;
+        let range = range.normalized();
+        let GridRange { first, last } = range;
+        if !in_bounds(first) || !in_bounds(last) || !range.contains(active) {
+            return Err(NavigationError::InvalidTarget);
+        }
+        if first == last {
+            // A single-cell request selects the whole merge at that cell.
+            return self
+                .set_selected_cell(active.row, active.col)
+                .map_err(NavigationError::Engine);
+        }
+
+        // The range setter checks the resolved active cell before merge
+        // expansion. Check that cell now so a rejected range leaves the view intact.
+        let worksheet = self
+            .get_model()
+            .workbook
+            .worksheet(self.get_selected_sheet())
+            .map_err(NavigationError::Engine)?;
+        let (row, col) = worksheet.merge_anchor(active.row, active.col);
+        if !range.contains(CellCoord { row, col }) {
+            return Err(NavigationError::InvalidTarget);
+        }
+        self.set_selected_cell(active.row, active.col)
+            .map_err(NavigationError::Engine)?;
+        self.set_selected_range(first.row, first.col, last.row, last.col)
+            .map_err(NavigationError::Engine)
+    }
+
+    fn select_area_with_engine_scroll(
+        &mut self,
+        anchor: CellCoord,
+        focus: CellCoord,
+    ) -> Result<(), NavigationError> {
+        validate_selection_points(anchor, focus)?;
+        self.set_selected_cell(anchor.row, anchor.col)
+            .map_err(NavigationError::Engine)?;
+        self.on_area_selecting(focus.row, focus.col)
+            .map_err(NavigationError::Engine)
+    }
+
+    fn apply_navigation_intent(
+        &mut self,
+        intent: NavigationIntent,
+        pane_height: i32,
+    ) -> Result<(), NavigationError> {
+        use NavigationIntent as I;
+        match intent {
+            I::Step(direction) => {
+                // Reset the range to the active cell before plain movement.
+                let (_, row, col) = self.get_selected_cell();
+                self.set_selected_cell(row, col)
+                    .map_err(NavigationError::Engine)?;
+                match direction {
+                    Direction::Up => self.on_arrow_up(),
+                    Direction::Down => self.on_arrow_down(),
+                    Direction::Left => self.on_arrow_left(),
+                    Direction::Right => self.on_arrow_right(),
+                }
+                .map_err(NavigationError::Engine)
+            }
+            I::ExtendStep(direction) => self
+                .on_expand_selected_range(match direction {
+                    Direction::Up => "ArrowUp",
+                    Direction::Down => "ArrowDown",
+                    Direction::Left => "ArrowLeft",
+                    Direction::Right => "ArrowRight",
+                })
+                .map_err(NavigationError::Engine),
+            I::DataEdge(direction) => {
+                let (_, row, col) = self.get_selected_cell();
+                self.set_selected_cell(row, col)
+                    .map_err(NavigationError::Engine)?;
+                self.on_navigate_to_edge_in_direction(match direction {
                     Direction::Up => NavigationDirection::Up,
                     Direction::Down => NavigationDirection::Down,
                     Direction::Left => NavigationDirection::Left,
                     Direction::Right => NavigationDirection::Right,
                 })
                 .map_err(NavigationError::Engine)
-        }
-        I::Traverse { axis, direction } => apply_intent(
-            model,
-            I::Step(match (axis, direction) {
-                (TraversalAxis::Rows, TraversalDirection::Forward) => Direction::Right,
-                (TraversalAxis::Rows, TraversalDirection::Backward) => Direction::Left,
-                (TraversalAxis::Columns, TraversalDirection::Forward) => Direction::Down,
-                (TraversalAxis::Columns, TraversalDirection::Backward) => Direction::Up,
-            }),
-            pane_height,
-        ),
-        I::Page(_) if pane_height <= 0 => Ok(()),
-        I::Page(direction) => {
-            let (_, row, col) = model.get_selected_cell();
-            model
-                .set_selected_cell(row, col)
-                .map_err(NavigationError::Engine)?;
-            // Page movement reads the engine window height. Use the current
-            // pane for this operation and restore the host's window value.
-            let height = model.get_window_height().map_err(NavigationError::Engine)?;
-            model.set_window_height(f64::from(pane_height));
-            let result = match direction {
-                PageDirection::Up => model.on_page_up(),
-                PageDirection::Down => model.on_page_down(),
-            };
-            model.set_window_height(height as f64);
-            result.map_err(NavigationError::Engine)
-        }
-        I::RowStart => {
-            let (_, row, _) = model.get_selected_cell();
-            model
-                .set_selected_cell(row, 1)
-                .map_err(NavigationError::Engine)
-        }
-        I::RowEnd => apply_intent(model, I::DataEdge(Direction::Right), pane_height),
-        I::SheetStart => model
-            .set_selected_cell(1, 1)
-            .map_err(NavigationError::Engine),
-        I::UsedEnd | I::SelectUsedRange => {
-            let sheet = model.get_selected_sheet();
-            let dimension = model
-                .get_model()
-                .workbook
-                .worksheet(sheet)
-                .map_err(NavigationError::Engine)?
-                .dimension();
-            if intent == I::UsedEnd {
-                model
-                    .set_selected_cell(dimension.max_row, dimension.max_column)
-                    .map_err(NavigationError::Engine)
-            } else {
-                let first = CellCoord {
-                    row: dimension.min_row,
-                    col: dimension.min_column,
-                };
-                let last = CellCoord {
-                    row: dimension.max_row,
-                    col: dimension.max_column,
-                };
-                select_range(model, first, GridRange { first, last })
             }
+            I::Traverse { axis, direction } => self.apply_navigation_intent(
+                I::Step(match (axis, direction) {
+                    (TraversalAxis::Rows, TraversalDirection::Forward) => Direction::Right,
+                    (TraversalAxis::Rows, TraversalDirection::Backward) => Direction::Left,
+                    (TraversalAxis::Columns, TraversalDirection::Forward) => Direction::Down,
+                    (TraversalAxis::Columns, TraversalDirection::Backward) => Direction::Up,
+                }),
+                pane_height,
+            ),
+            I::Page(_) if pane_height <= 0 => Ok(()),
+            I::Page(direction) => {
+                let (_, row, col) = self.get_selected_cell();
+                self.set_selected_cell(row, col)
+                    .map_err(NavigationError::Engine)?;
+                // Page movement reads the engine window height. Use the current
+                // pane for this operation and restore the host's window value.
+                let height = self.get_window_height().map_err(NavigationError::Engine)?;
+                self.set_window_height(f64::from(pane_height));
+                let result = match direction {
+                    PageDirection::Up => self.on_page_up(),
+                    PageDirection::Down => self.on_page_down(),
+                };
+                self.set_window_height(height as f64);
+                result.map_err(NavigationError::Engine)
+            }
+            I::RowStart => {
+                let (_, row, _) = self.get_selected_cell();
+                self.set_selected_cell(row, 1)
+                    .map_err(NavigationError::Engine)
+            }
+            I::RowEnd => self.apply_navigation_intent(I::DataEdge(Direction::Right), pane_height),
+            I::SheetStart => self
+                .set_selected_cell(1, 1)
+                .map_err(NavigationError::Engine),
+            I::UsedEnd | I::SelectUsedRange => {
+                let sheet = self.get_selected_sheet();
+                let dimension = self
+                    .get_model()
+                    .workbook
+                    .worksheet(sheet)
+                    .map_err(NavigationError::Engine)?
+                    .dimension();
+                if intent == I::UsedEnd {
+                    self.set_selected_cell(dimension.max_row, dimension.max_column)
+                        .map_err(NavigationError::Engine)
+                } else {
+                    let first = CellCoord {
+                        row: dimension.min_row,
+                        col: dimension.min_column,
+                    };
+                    let last = CellCoord {
+                        row: dimension.max_row,
+                        col: dimension.max_column,
+                    };
+                    self.project_selection(SingleSelection {
+                        active_cell: first,
+                        range: GridRange { first, last },
+                    })
+                }
+            }
+            I::Cancel | I::ExtendMode | I::AddMode => Ok(()),
         }
-        I::Cancel | I::ExtendMode | I::AddMode => Ok(()),
     }
+}
+
+/// Set an explicit anchor and focus with the existing engine operation.
+///
+/// This also lets IronCalc adjust the scroll origin. A failed second write
+/// can leave the anchor selected. Validate the target before calling this.
+pub fn select_anchor_and_focus(
+    model: &mut UserModel<'_>,
+    anchor: CellCoord,
+    focus: CellCoord,
+) -> Result<(), NavigationError> {
+    model.select_area_with_engine_scroll(anchor, focus)
 }
 
 /// Compute one reveal target from the selection before and after the command.
@@ -239,84 +333,11 @@ fn navigation_target(before: SingleSelection, after: SingleSelection) -> RevealT
     }
 }
 
-pub(crate) fn select_area(
-    model: &mut UserModel<'_>,
-    anchor: CellCoord,
-    focus: CellCoord,
-) -> Result<(), NavigationError> {
-    select_anchor(model, anchor, focus)?;
-    if anchor != focus {
-        // The engine can move the anchor to the first cell of a merge. Start
-        // there so the new range contains the active cell. The range setter
-        // sets focus and closes merges without scrolling the viewport.
-        let (_, row, col) = model.get_selected_cell();
-        model
-            .set_selected_range(row, col, focus.row, focus.col)
-            .map_err(NavigationError::Engine)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn select_range(
-    model: &mut UserModel<'_>,
-    active: CellCoord,
-    range: GridRange,
-) -> Result<(), NavigationError> {
-    let range = range.normalized();
-    let GridRange { first, last } = range;
-    if !in_bounds(first) || !in_bounds(last) || !range.contains(active) {
-        return Err(NavigationError::InvalidTarget);
-    }
-    if first == last {
-        // A single-cell request selects the whole merge at that cell.
-        return select_anchor(model, active, active);
-    }
-
-    // The range setter checks the resolved active cell before merge
-    // expansion. Check that cell now so a rejected range leaves the view intact.
-    let worksheet = model
-        .get_model()
-        .workbook
-        .worksheet(model.get_selected_sheet())
-        .map_err(NavigationError::Engine)?;
-    let (row, col) = worksheet.merge_anchor(active.row, active.col);
-    if !range.contains(CellCoord { row, col }) {
-        return Err(NavigationError::InvalidTarget);
-    }
-    model
-        .set_selected_cell(active.row, active.col)
-        .map_err(NavigationError::Engine)?;
-    model
-        .set_selected_range(first.row, first.col, last.row, last.col)
-        .map_err(NavigationError::Engine)
-}
-
-/// Set an explicit anchor and focus with the existing engine operation.
-///
-/// This also lets IronCalc adjust the scroll origin. The two engine calls
-/// are not atomic. Use this only after the host validates the target.
-pub fn select_anchor_and_focus(
-    model: &mut UserModel<'_>,
-    anchor: CellCoord,
-    focus: CellCoord,
-) -> Result<(), NavigationError> {
-    select_anchor(model, anchor, focus)?;
-    model
-        .on_area_selecting(focus.row, focus.col)
-        .map_err(NavigationError::Engine)
-}
-
-fn select_anchor(
-    model: &mut UserModel<'_>,
-    anchor: CellCoord,
-    focus: CellCoord,
-) -> Result<(), NavigationError> {
+fn validate_selection_points(anchor: CellCoord, focus: CellCoord) -> Result<(), NavigationError> {
     if !in_bounds(anchor) || !in_bounds(focus) {
         return Err(NavigationError::InvalidTarget);
     }
-    model
-        .set_selected_cell(anchor.row, anchor.col)
-        .map_err(NavigationError::Engine)
+    Ok(())
 }
 
 pub(crate) fn in_bounds(coord: CellCoord) -> bool {

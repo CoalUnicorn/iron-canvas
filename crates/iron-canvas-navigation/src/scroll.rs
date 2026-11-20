@@ -6,8 +6,8 @@
 
 use crate::{
     GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, Outcome, Pane,
-    RevealOutcome, RevealTarget, SelectionReveal, SkipReason, ViewIdentity,
-    selection::{in_bounds, select_area, select_range},
+    RevealOutcome, RevealTarget, SelectionReveal, SingleSelection, SkipReason, ViewIdentity,
+    selection::{SelectionModelExt, in_bounds},
 };
 use iron_canvas_core::{
     AxisExtents, AxisScroll, CellCoord, RunAxis, ScrollAxisWindow, ScrollExtents, ScrollPosition,
@@ -347,12 +347,12 @@ impl NavigationController {
                 };
                 if change.project {
                     let snapshot = &change.areas.snapshot;
-                    select_range(
-                        model,
-                        snapshot.active_cell(),
-                        snapshot.active_target().range(),
-                    )
-                    .map_err(GridError::Navigation)?;
+                    model
+                        .project_selection(SingleSelection {
+                            active_cell: snapshot.active_cell(),
+                            range: snapshot.active_target().range(),
+                        })
+                        .map_err(GridError::Navigation)?;
                 }
                 self.selections.insert(identity, change.areas);
                 if !change.project && change.reveal.is_none() {
@@ -417,8 +417,13 @@ impl NavigationController {
                 // Check reveal before changing the area. The selection setters
                 // leave the engine origin alone if a selection write fails.
                 match command {
-                    GridCommand::Select { anchor, .. } => select_area(model, anchor, focus),
-                    GridCommand::SelectRange { range, .. } => select_range(model, focus, range),
+                    GridCommand::Select { anchor, .. } => model.select_area(anchor, focus),
+                    GridCommand::SelectRange { range, .. } => {
+                        model.project_selection(SingleSelection {
+                            active_cell: focus,
+                            range,
+                        })
+                    }
                     _ => unreachable!("selection command checked above"),
                 }
                 .map_err(GridError::Navigation)?;
