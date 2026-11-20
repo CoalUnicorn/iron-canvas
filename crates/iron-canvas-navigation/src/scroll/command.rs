@@ -11,18 +11,6 @@ use crate::{
 use iron_canvas_core::{ScrollPosition, navigation::NavigationIntent};
 use ironcalc_base::UserModel;
 
-impl ViewState {
-    fn unchanged(self) -> Outcome {
-        Outcome {
-            position: self.position,
-            generation: self.generation,
-            mirrored: false,
-            changed: false,
-            reveal: RevealOutcome::NotRequested,
-        }
-    }
-}
-
 impl NavigationController {
     /// Apply a command through the legacy API. For new input routes, use
     /// [`Self::dispatch`] to check the primary view and report selection changes.
@@ -103,7 +91,11 @@ impl NavigationController {
                     intent = self.resolve_extension_intent(identity, intent);
                     if let Some(change) = self.plan_keyboard_area(model, identity, intent, &axes)? {
                         let mut position = state.position;
-                        let reveal = if let Some(request) = &change.reveal {
+                        let reveal = if let AreaChange::Project {
+                            reveal: Some(request),
+                            ..
+                        } = &change
+                        {
                             self.reveal_target(model, sheet, &mut position, request, &axes, pane)?
                         } else {
                             RevealOutcome::NotRequested
@@ -130,7 +122,7 @@ impl NavigationController {
                         )
                     };
                     self.remember_single_selection(model, identity, GridCommand::Navigate(intent));
-                    let mut position = self.reconcile(model, state.position, &axes, pane);
+                    let mut position = Self::reconcile(model, state.position, &axes, pane);
                     let reveal = match target {
                         Some(target) => self.reveal_target(
                             model,
@@ -248,18 +240,21 @@ impl NavigationController {
         position: ScrollPosition,
         reveal: RevealOutcome,
     ) -> Result<Outcome, GridError> {
-        if !change.project {
-            self.selections.insert(identity, change.areas);
-            return Ok(state.unchanged());
-        }
-        let snapshot = &change.areas.snapshot;
+        let areas = match change {
+            AreaChange::StateOnly(areas) => {
+                self.selections.insert(identity, areas);
+                return Ok(state.unchanged());
+            }
+            AreaChange::Project { areas, .. } => areas,
+        };
+        let snapshot = &areas.snapshot;
         model
             .project_selection(SingleSelection {
                 active_cell: snapshot.active_cell(),
                 range: snapshot.active_target().range(),
             })
             .map_err(GridError::Navigation)?;
-        self.selections.insert(identity, change.areas);
+        self.selections.insert(identity, areas);
         self.commit(model, identity, state, position, reveal)
     }
 }

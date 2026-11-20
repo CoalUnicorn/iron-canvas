@@ -37,10 +37,12 @@ pub(crate) enum AreaInput<'a> {
     ExtendStep(Direction, &'a WorksheetAxes),
 }
 
-pub(crate) struct AreaChange {
-    pub(crate) areas: Areas,
-    pub(crate) reveal: Option<RevealRequest>,
-    pub(crate) project: bool,
+pub(crate) enum AreaChange {
+    StateOnly(Areas),
+    Project {
+        areas: Areas,
+        reveal: Option<RevealRequest>,
+    },
 }
 
 impl NavigationController {
@@ -335,7 +337,7 @@ impl NavigationController {
         if matches!(input, AreaInput::AddStep(..)) {
             keyboard_area = Some(candidate.active_area());
         }
-        Ok(AreaChange {
+        Ok(AreaChange::Project {
             areas: Areas {
                 snapshot: candidate,
                 has_exact_focus: true,
@@ -348,7 +350,6 @@ impl NavigationController {
                 Some(SelectionKind::Columns) => RevealRequest::Column(focus.col),
                 _ => RevealRequest::cell(focus),
             }),
-            project: true,
         })
     }
 }
@@ -358,15 +359,11 @@ fn unchanged(
     keyboard_area: Option<AreaId>,
     has_exact_focus: bool,
 ) -> AreaChange {
-    AreaChange {
-        areas: Areas {
-            snapshot,
-            has_exact_focus,
-            keyboard_area,
-        },
-        reveal: None,
-        project: false,
-    }
+    AreaChange::StateOnly(Areas {
+        snapshot,
+        has_exact_focus,
+        keyboard_area,
+    })
 }
 
 fn matches_projection(snapshot: &SelectionSnapshot, projection: SingleSelection) -> bool {

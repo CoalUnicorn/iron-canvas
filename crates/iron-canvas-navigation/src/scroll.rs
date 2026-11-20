@@ -35,6 +35,32 @@ impl ViewState {
             generation: 0,
         }
     }
+
+    fn update_position(&mut self, position: ScrollPosition) -> Result<bool, GridError> {
+        if position == self.position {
+            return Ok(false);
+        }
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(GridError::GenerationExhausted)?;
+        self.position = position;
+        Ok(true)
+    }
+
+    fn outcome(self, changed: bool, mirrored: bool, reveal: RevealOutcome) -> Outcome {
+        Outcome {
+            position: self.position,
+            generation: self.generation,
+            mirrored,
+            changed,
+            reveal,
+        }
+    }
+
+    fn unchanged(self) -> Outcome {
+        self.outcome(false, false, RevealOutcome::NotRequested)
+    }
 }
 
 pub(crate) type ViewMap = HashMap<ViewIdentity, ViewState>;
@@ -55,12 +81,21 @@ impl RevealRequest {
     }
 }
 
-fn row_window(axes: &WorksheetAxes, frozen: i32) -> ScrollAxisWindow {
-    ScrollAxisWindow::after_frozen(frozen, axes.rows.last_index())
+fn scroll_extents(axes: &WorksheetAxes, pane: Pane) -> ScrollExtents<'_, RunAxis, RunAxis> {
+    ScrollExtents::new(
+        &axes.rows,
+        ScrollAxisWindow::after_frozen(pane.frozen_rows, axes.rows.last_index()),
+        &axes.cols,
+        ScrollAxisWindow::after_frozen(pane.frozen_columns, axes.cols.last_index()),
+    )
 }
 
-fn column_window(axes: &WorksheetAxes, frozen: i32) -> ScrollAxisWindow {
-    ScrollAxisWindow::after_frozen(frozen, axes.cols.last_index())
+fn clamp_end_position(
+    position: ScrollPosition,
+    axes: &WorksheetAxes,
+    pane: Pane,
+) -> ScrollPosition {
+    position.moved(0, 0, scroll_extents(axes, pane), pane.width, pane.height)
 }
 
 fn distance(axis: &RunAxis, window: ScrollAxisWindow, first: i32, offset: i32) -> i64 {
@@ -122,29 +157,15 @@ impl NavigationController {
     ) -> Result<Outcome, GridError> {
         let (_, current) = model.worksheet_axes(identity.sheet_id)?;
         let axes = &current;
-        let existing = self.views.get(&identity).copied();
-        if let Some(state) = existing {
-            let position = self.normalize(state.position, axes, pane, true);
-            let changed = position != state.position;
-            let mut state = state;
-            state.position = position;
-            if changed {
-                state.generation = state
-                    .generation
-                    .checked_add(1)
-                    .ok_or(GridError::GenerationExhausted)?;
-            }
-            // Restore the engine indices when this view is primary, even when
-            // the saved position did not change.
-            let mirrored = self.mirror(model, identity, position)?;
-            self.views.insert(identity, state);
-            return Ok(Outcome {
+        if let Some(state) = self.views.get(&identity).copied() {
+            let position = clamp_end_position(state.position, axes, pane);
+            return self.commit(
+                model,
+                identity,
+                state,
                 position,
-                generation: state.generation,
-                mirrored,
-                changed,
-                reveal: RevealOutcome::NotRequested,
-            });
+                RevealOutcome::NotRequested,
+            );
         }
         if model.selected_sheet_id()? != identity.sheet_id {
             return Err(GridError::IdentityMismatch);
@@ -157,30 +178,16 @@ impl NavigationController {
             }
         });
         let aligned = ScrollPosition::aligned(engine_position);
-        let position = aligned.normalized(ScrollExtents::new(
-            &axes.rows,
-            row_window(axes, pane.frozen_rows),
-            &axes.cols,
-            column_window(axes, pane.frozen_columns),
-        ));
-        let mut state = ViewState::new(position);
-        let changed = position != aligned;
-        if changed {
-            state.generation = state
-                .generation
-                .checked_add(1)
-                .ok_or(GridError::GenerationExhausted)?;
-        }
-        let generation = state.generation;
-        let mirrored = self.mirror(model, identity, position)?;
-        self.views.insert(identity, state);
-        Ok(Outcome {
+        // The first attachment imports the origin. A restore applies the
+        // pane end limit to the saved position.
+        let position = aligned.normalized(scroll_extents(axes, pane));
+        self.commit(
+            model,
+            identity,
+            ViewState::new(aligned),
             position,
-            generation,
-            mirrored,
-            changed,
-            reveal: RevealOutcome::NotRequested,
-        })
+            RevealOutcome::NotRequested,
+        )
     }
 
     /// Validate the view and the selected sheet before an engine read or write.
@@ -216,9 +223,9 @@ impl NavigationController {
         if !dx.is_finite() || !dy.is_finite() {
             return Err(GridError::InvalidDelta);
         }
-        let mut position = state.position;
-        let row_window = row_window(axes, pane.frozen_rows);
-        let column_window = column_window(axes, pane.frozen_columns);
+        let extents = scroll_extents(axes, pane);
+        let row_window = extents.row_window;
+        let column_window = extents.column_window;
         let row_limit = row_window.scrolling_extent(&axes.rows) + i64::from(pane.height.max(0));
         let column_limit =
             column_window.scrolling_extent(&axes.cols) + i64::from(pane.width.max(0));
@@ -228,20 +235,16 @@ impl NavigationController {
         let (whole_x, remainder_x) = split_delta(total_x, column_limit);
         state.fractional_y = remainder_y;
         state.fractional_x = remainder_x;
-        let next = position.moved(
-            whole_x,
-            whole_y,
-            ScrollExtents::new(&axes.rows, row_window, &axes.cols, column_window),
-            pane.width,
-            pane.height,
-        );
+        let position = state
+            .position
+            .moved(whole_x, whole_y, extents, pane.width, pane.height);
         // Clear only input that pushes outward from a boundary. A half-pixel
         // event that moves away from the boundary must stay for the next event.
         if clears_fraction(
             &axes.rows,
             row_window,
-            next.first_cell.row,
-            next.offset_y,
+            position.first_cell.row,
+            position.offset_y,
             pane.height,
             total_y,
         ) {
@@ -250,38 +253,22 @@ impl NavigationController {
         if clears_fraction(
             &axes.cols,
             column_window,
-            next.first_cell.col,
-            next.offset_x,
+            position.first_cell.col,
+            position.offset_x,
             pane.width,
             total_x,
         ) {
             state.fractional_x = 0.0;
         }
-        let changed = next != position;
-        position = next;
-        state.position = position;
-        let generation = if changed {
-            state
-                .generation
-                .checked_add(1)
-                .ok_or(GridError::GenerationExhausted)?
-        } else {
-            state.generation
-        };
-        state.generation = generation;
+        let changed = state.update_position(position)?;
         let mirrored = if changed {
             self.mirror(model, identity, position)?
         } else {
             false
         };
+        // Keep the remainder even when this event moves less than one pixel.
         self.views.insert(identity, state);
-        Ok(Outcome {
-            position,
-            generation,
-            mirrored,
-            changed,
-            reveal: RevealOutcome::NotRequested,
-        })
+        Ok(state.outcome(changed, mirrored, RevealOutcome::NotRequested))
     }
 
     /// Reconcile an engine origin that moved outside the command path.
@@ -291,27 +278,13 @@ impl NavigationController {
         identity: ViewIdentity,
         pane: Pane,
     ) -> Result<Outcome, GridError> {
-        let state = self.validated_state(model, identity)?;
+        let mut state = self.validated_state(model, identity)?;
         let (_, current) = model.worksheet_axes(identity.sheet_id)?;
         let axes = &current;
-        let position = self.reconcile(model, state.position, axes, pane);
-        let changed = position != state.position;
-        let mut state = state;
-        state.position = position;
-        if changed {
-            state.generation = state
-                .generation
-                .checked_add(1)
-                .ok_or(GridError::GenerationExhausted)?;
-        }
+        let position = Self::reconcile(model, state.position, axes, pane);
+        let changed = state.update_position(position)?;
         self.views.insert(identity, state);
-        Ok(Outcome {
-            position,
-            generation: state.generation,
-            mirrored: false,
-            changed,
-            reveal: RevealOutcome::NotRequested,
-        })
+        Ok(state.outcome(changed, false, RevealOutcome::NotRequested))
     }
 
     /// Normalize and end-clamp before the next frame.
@@ -326,7 +299,7 @@ impl NavigationController {
         };
         let (_, current) = model.worksheet_axes(identity.sheet_id)?;
         let axes = &current;
-        let position = self.normalize(state.position, axes, pane, true);
+        let position = clamp_end_position(state.position, axes, pane);
         self.commit(
             model,
             identity,
@@ -337,7 +310,6 @@ impl NavigationController {
     }
 
     fn reconcile(
-        &self,
         model: &UserModel<'_>,
         mut position: ScrollPosition,
         axes: &WorksheetAxes,
@@ -352,7 +324,7 @@ impl NavigationController {
             position.first_cell.col = origin.col.max(1);
             position.offset_x = 0;
         }
-        self.normalize(position, axes, pane, true)
+        clamp_end_position(position, axes, pane)
     }
 
     fn commit(
@@ -363,26 +335,12 @@ impl NavigationController {
         position: ScrollPosition,
         reveal: RevealOutcome,
     ) -> Result<Outcome, GridError> {
-        let changed = position != state.position;
-        state.position = position;
-        if changed {
-            state.generation = state
-                .generation
-                .checked_add(1)
-                .ok_or(GridError::GenerationExhausted)?;
-        }
-        let generation = state.generation;
-        // Engine navigation can move the aligned origin before reveal restores
-        // the accepted position. Check the model even when the pixels stay put.
+        let changed = state.update_position(position)?;
+        // Restore and engine navigation can leave the engine origin at a
+        // different cell even when the accepted pixels stay put.
         let mirrored = self.mirror(model, identity, position)?;
         self.views.insert(identity, state);
-        Ok(Outcome {
-            position,
-            generation,
-            mirrored,
-            changed,
-            reveal,
-        })
+        Ok(state.outcome(changed, mirrored, reveal))
     }
 
     fn reveal_target(
@@ -417,20 +375,21 @@ impl NavigationController {
                 (Some((first.row, last.row)), Some((first.col, last.col)))
             }
         };
+        let extents = scroll_extents(axes, pane);
         let row = reveal_axis(
             position.first_cell.row,
             position.offset_y,
             rows,
-            &axes.rows,
-            row_window(axes, pane.frozen_rows),
+            extents.rows,
+            extents.row_window,
             pane.height,
         )?;
         let column = reveal_axis(
             position.first_cell.col,
             position.offset_x,
             columns,
-            &axes.cols,
-            column_window(axes, pane.frozen_columns),
+            extents.columns,
+            extents.column_window,
             pane.width,
         )?;
         let next = ScrollPosition {
@@ -523,35 +482,6 @@ impl NavigationController {
         self.primary = None;
     }
 
-    fn normalize(
-        &self,
-        position: ScrollPosition,
-        axes: &WorksheetAxes,
-        pane: Pane,
-        clamp_end: bool,
-    ) -> ScrollPosition {
-        let row_window = row_window(axes, pane.frozen_rows);
-        let column_window = column_window(axes, pane.frozen_columns);
-        let normalized = position.normalized(ScrollExtents::new(
-            &axes.rows,
-            row_window,
-            &axes.cols,
-            column_window,
-        ));
-        if clamp_end {
-            clamp_end_position(
-                normalized,
-                axes,
-                row_window,
-                column_window,
-                pane.width,
-                pane.height,
-            )
-        } else {
-            normalized
-        }
-    }
-
     fn mirror(
         &mut self,
         model: &mut UserModel<'_>,
@@ -601,63 +531,6 @@ fn clears_fraction(
     let max = (total - i64::from(pane)).max(0);
     let current = distance(axis, window, first, offset);
     (current <= 0 && delta < 0.0) || (current >= max && delta > 0.0)
-}
-
-fn clamp_end_position(
-    position: ScrollPosition,
-    axes: &WorksheetAxes,
-    row_window: ScrollAxisWindow,
-    column_window: ScrollAxisWindow,
-    width: i32,
-    height: i32,
-) -> ScrollPosition {
-    let row = clamp_axis(
-        position.first_cell.row,
-        position.offset_y,
-        &axes.rows,
-        row_window,
-        height,
-    );
-    let column = clamp_axis(
-        position.first_cell.col,
-        position.offset_x,
-        &axes.cols,
-        column_window,
-        width,
-    );
-    ScrollPosition {
-        first_cell: CellCoord {
-            row: row.first,
-            col: column.first,
-        },
-        offset_x: column.offset,
-        offset_y: row.offset,
-    }
-}
-
-fn clamp_axis(
-    first: i32,
-    offset: i32,
-    axis: &RunAxis,
-    window: ScrollAxisWindow,
-    pane: i32,
-) -> AxisScroll {
-    if pane <= 0 || window.is_empty() {
-        return AxisScroll { first, offset };
-    }
-    let total = window.scrolling_extent(axis);
-    if total <= 0 {
-        return AxisScroll {
-            first: window.first,
-            offset: 0,
-        };
-    }
-    let max = (total - i64::from(pane)).max(0);
-    let current = distance(axis, window, first, offset);
-    if current <= max {
-        return AxisScroll { first, offset };
-    }
-    located(axis, window, max)
 }
 
 /// Reveal a target interval on one axis. With no target, only normalize.
@@ -1093,6 +966,46 @@ mod tests {
         assert!(!update.changed);
         assert_eq!(update.generation, 0);
         assert_eq!(update.position.first_cell, CellCoord { row: 2, col: 2 });
+    }
+
+    #[test]
+    fn first_attach_normalizes_the_origin_and_restore_applies_the_pane_limit() {
+        let mut model = model();
+        model
+            .set_rows_height(0, LAST_ROW - 3, LAST_ROW, 20.0)
+            .unwrap();
+        model
+            .set_columns_width(0, LAST_COLUMN - 3, LAST_COLUMN, 30.0)
+            .unwrap();
+        model
+            .set_top_left_visible_cell(LAST_ROW, LAST_COLUMN)
+            .unwrap();
+        let identity = scope(&model, 0);
+        let viewport = pane(90, 60);
+        let mut controller = NavigationController::default();
+
+        let first = controller
+            .attach_primary(&mut model, identity, viewport)
+            .unwrap();
+        assert_eq!(first.position.first_cell.row, LAST_ROW);
+        assert_eq!(first.position.first_cell.col, LAST_COLUMN);
+        assert_eq!(first.generation, 0);
+        assert!(!first.changed);
+        assert!(!first.mirrored);
+
+        let restored = controller
+            .attach_primary(&mut model, identity, viewport)
+            .unwrap();
+        assert_eq!(
+            restored.position,
+            ScrollPosition::aligned(CellCoord {
+                row: LAST_ROW - 2,
+                col: LAST_COLUMN - 2,
+            })
+        );
+        assert_eq!(restored.generation, 1);
+        assert!(restored.changed);
+        assert!(restored.mirrored);
     }
 
     #[test]
