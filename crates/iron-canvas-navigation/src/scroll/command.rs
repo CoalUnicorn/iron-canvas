@@ -1,6 +1,6 @@
 //! Execute commands after the host input resolves to a grid command.
 
-use super::validate_reveal_target;
+use super::{RevealRequest, validate_reveal_target};
 use crate::{
     GridCommand, GridError, NavigationController, Outcome, Pane, RevealOutcome, RevealTarget,
     SelectionMode, SelectionReveal, SingleSelection, ViewIdentity, selection::SelectionModelExt,
@@ -86,13 +86,8 @@ impl NavigationController {
             }
             if let Some(change) = self.plan_areas(model, identity, command, axes)? {
                 let mut position = state.position;
-                let reveal = if let Some(focus) = change.reveal {
-                    let target = RevealTarget {
-                        first: focus,
-                        last: focus,
-                        focus: None,
-                    };
-                    self.reveal_target(model, sheet, &mut position, &target, axes, pane)?
+                let reveal = if let Some(request) = &change.reveal {
+                    self.reveal_target(model, sheet, &mut position, request, axes, pane)?
                 } else {
                     RevealOutcome::NotRequested
                 };
@@ -131,7 +126,7 @@ impl NavigationController {
                         model,
                         sheet,
                         &mut position,
-                        &navigation.target,
+                        &RevealRequest::Target(navigation.target),
                         axes,
                         pane,
                     )?;
@@ -160,7 +155,14 @@ impl NavigationController {
                             focus: None,
                         };
                         validate_reveal_target(&target)?;
-                        self.reveal_target(model, sheet, &mut position, &target, axes, pane)?
+                        self.reveal_target(
+                            model,
+                            sheet,
+                            &mut position,
+                            &RevealRequest::Target(target),
+                            axes,
+                            pane,
+                        )?
                     }
                 };
                 // Check reveal before changing the area. The selection setters
@@ -182,8 +184,14 @@ impl NavigationController {
             GridCommand::Reveal(target) => {
                 validate_reveal_target(&target)?;
                 let mut position = state.position;
-                let reveal =
-                    self.reveal_target(model, sheet, &mut position, &target, axes, pane)?;
+                let reveal = self.reveal_target(
+                    model,
+                    sheet,
+                    &mut position,
+                    &RevealRequest::Target(target),
+                    axes,
+                    pane,
+                )?;
                 self.commit(model, identity, state, position, reveal)
             }
         }

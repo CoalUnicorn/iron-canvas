@@ -39,6 +39,22 @@ impl ViewState {
 
 pub(crate) type ViewMap = HashMap<ViewIdentity, ViewState>;
 
+pub(crate) enum RevealRequest {
+    Target(RevealTarget),
+    Row(i32),
+    Column(i32),
+}
+
+impl RevealRequest {
+    pub(crate) fn cell(cell: CellCoord) -> Self {
+        Self::Target(RevealTarget {
+            first: cell,
+            last: cell,
+            focus: None,
+        })
+    }
+}
+
 fn row_window(axes: &WorksheetAxes, frozen: i32) -> ScrollAxisWindow {
     ScrollAxisWindow::after_frozen(frozen, axes.rows.last_index())
 }
@@ -374,28 +390,37 @@ impl NavigationController {
         model: &UserModel<'_>,
         sheet: SheetIndex,
         position: &mut ScrollPosition,
-        target: &RevealTarget,
+        request: &RevealRequest,
         axes: &WorksheetAxes,
         pane: Pane,
     ) -> Result<RevealOutcome, GridError> {
-        if let Some(reason) = skip_reason(target, pane) {
-            return Ok(RevealOutcome::Skipped(reason));
+        if pane.width <= 0 || pane.height <= 0 {
+            return Ok(RevealOutcome::Skipped(SkipReason::EmptyPane));
         }
-        let cell = target
-            .focus
-            .or((target.first == target.last).then_some(target.first));
-        let GridRange { first, last } = match cell {
-            Some(cell) => model.cell_or_merge_range(sheet, cell)?,
-            None => GridRange {
-                first: target.first,
-                last: target.last,
-            },
+        let (rows, columns) = match request {
+            RevealRequest::Row(row) => (Some((*row, *row)), None),
+            RevealRequest::Column(col) => (None, Some((*col, *col))),
+            RevealRequest::Target(target) => {
+                if let Some(reason) = full_axis_skip(target) {
+                    return Ok(RevealOutcome::Skipped(reason));
+                }
+                let cell = target
+                    .focus
+                    .or((target.first == target.last).then_some(target.first));
+                let GridRange { first, last } = match cell {
+                    Some(cell) => model.cell_or_merge_range(sheet, cell)?,
+                    None => GridRange {
+                        first: target.first,
+                        last: target.last,
+                    },
+                };
+                (Some((first.row, last.row)), Some((first.col, last.col)))
+            }
         };
         let row = reveal_axis(
             position.first_cell.row,
             position.offset_y,
-            first.row,
-            last.row,
+            rows,
             &axes.rows,
             row_window(axes, pane.frozen_rows),
             pane.height,
@@ -403,8 +428,7 @@ impl NavigationController {
         let column = reveal_axis(
             position.first_cell.col,
             position.offset_x,
-            first.col,
-            last.col,
+            columns,
             &axes.cols,
             column_window(axes, pane.frozen_columns),
             pane.width,
@@ -455,10 +479,7 @@ fn validate_reveal_target(target: &RevealTarget) -> Result<(), GridError> {
     Ok(())
 }
 
-fn skip_reason(target: &RevealTarget, pane: Pane) -> Option<SkipReason> {
-    if pane.width <= 0 || pane.height <= 0 {
-        return Some(SkipReason::EmptyPane);
-    }
+fn full_axis_skip(target: &RevealTarget) -> Option<SkipReason> {
     if target.first.col == 1 && target.last.col == LAST_COLUMN {
         return Some(SkipReason::FullRow);
     }
@@ -639,21 +660,20 @@ fn clamp_axis(
     located(axis, window, max)
 }
 
-/// Reveal a target interval on one axis. `pane <= 0` keeps the position.
+/// Reveal a target interval on one axis. With no target, only normalize.
 fn reveal_axis(
     first: i32,
     offset: i32,
-    target_first: i32,
-    target_last: i32,
+    target: Option<(i32, i32)>,
     axis: &RunAxis,
     window: ScrollAxisWindow,
     pane: i32,
 ) -> Result<AxisScroll, GridError> {
     // A dimension change can move the offset into a different cell.
     let current = window.clamp_end(first, offset, axis, pane);
-    if pane <= 0 {
+    let Some((target_first, target_last)) = target else {
         return Ok(current);
-    }
+    };
 
     // Measure the whole target before clipping. Its frozen part can contain
     // all visible pixels when the rest of the target is hidden.

@@ -192,6 +192,98 @@ fn header_selection_keeps_the_active_cell_inside_the_full_range() {
 }
 
 #[test]
+fn extending_full_rows_and_columns_reveals_only_the_moving_axis() {
+    use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
+
+    let cell = |row, col| CellCoord { row, col };
+    let cases = [
+        (
+            GridRange {
+                first: cell(5, 1),
+                last: cell(5, LAST_COLUMN),
+            },
+            "ArrowDown",
+            [cell(6, LAST_COLUMN), cell(7, LAST_COLUMN)],
+            ScrollPosition {
+                first_cell: cell(3, 3),
+                offset_x: 5,
+                offset_y: 0,
+            },
+        ),
+        (
+            GridRange {
+                first: cell(1, 9),
+                last: cell(LAST_ROW, 9),
+            },
+            "ArrowRight",
+            [cell(LAST_ROW, 10), cell(LAST_ROW, 11)],
+            ScrollPosition {
+                first_cell: cell(2, 4),
+                offset_x: 0,
+                offset_y: 3,
+            },
+        ),
+    ];
+    let initial = ScrollPosition {
+        first_cell: cell(2, 3),
+        offset_x: 5,
+        offset_y: 3,
+    };
+
+    for (range, direction, [visible, clipped], revealed) in cases {
+        let (mut model, mut controller, identity) = setup();
+        model.set_rows_height(0, 1, 32, 20.0).unwrap();
+        model.set_columns_width(0, 1, 32, 20.0).unwrap();
+        let mut input =
+            |input| handled(controller.dispatch_default(&mut model, identity, PANE, input));
+        let scroll = input(GridInput::Command(GridCommand::Scroll {
+            dx: 45.0,
+            dy: 23.0,
+        }));
+        assert_eq!(scroll.view.unwrap().position, initial);
+        input(GridInput::Command(GridCommand::SelectRange {
+            active: range.first,
+            range,
+            reveal: SelectionReveal::PreserveViewport,
+        }))
+        .result
+        .unwrap();
+
+        // The first extension fits in the pane. The second needs to scroll.
+        for (last, position, outcome) in [
+            (visible, initial, RevealOutcome::AlreadyVisible),
+            (clipped, revealed, RevealOutcome::Moved),
+        ] {
+            let update = input(GridInput::Key(KeyInput {
+                key: direction,
+                modifiers: NavigationModifiers {
+                    shift: true,
+                    ..NavigationModifiers::default()
+                },
+            }));
+            assert_eq!(update.result, Ok(outcome), "{direction} to {last:?}");
+            assert!(update.selection_changed);
+            assert_eq!(update.viewport_changed, position != initial);
+            let view = update.view.unwrap();
+            assert_eq!(view.position, position);
+            assert_eq!(
+                view.selection,
+                Some(SingleSelection {
+                    active_cell: range.first,
+                    range: GridRange {
+                        first: range.first,
+                        last,
+                    },
+                }),
+            );
+        }
+        let engine = model.get_selected_view();
+        assert_eq!(engine.top_row, revealed.first_cell.row);
+        assert_eq!(engine.left_column, revealed.first_cell.col);
+    }
+}
+
+#[test]
 fn reveal_restores_the_engine_origin_when_the_pixels_stay_in_place() {
     let (mut model, mut controller, identity) = setup();
     model.set_top_left_visible_cell(4, 2).unwrap();

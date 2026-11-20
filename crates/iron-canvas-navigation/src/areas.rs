@@ -15,8 +15,8 @@ use ironcalc_base::{UserModel, types::Worksheet};
 
 use crate::{
     GridCommand, GridError, LAST_COLUMN, LAST_ROW, NavigationController, NavigationError,
-    SelectionMode, SelectionSnapshot, SingleSelection, ViewIdentity, selection::in_bounds,
-    view_model::ViewModelExt,
+    SelectionMode, SelectionSnapshot, SingleSelection, ViewIdentity, scroll::RevealRequest,
+    selection::in_bounds, view_model::ViewModelExt,
 };
 
 #[derive(Clone)]
@@ -32,7 +32,7 @@ pub(crate) type Selections = HashMap<ViewIdentity, Areas>;
 
 pub(crate) struct AreaChange {
     pub(crate) areas: Areas,
-    pub(crate) reveal: Option<CellCoord>,
+    pub(crate) reveal: Option<RevealRequest>,
     pub(crate) project: bool,
 }
 
@@ -313,7 +313,13 @@ impl NavigationController {
                 has_exact_focus: true,
                 keyboard_area,
             },
-            reveal: reveal.then_some(focus),
+            // The focus of a full row or column can be at the worksheet edge
+            // on the other axis. Reveal only the end of the axis that extends.
+            reveal: reveal.then(|| match kind {
+                Some(SelectionKind::Rows) => RevealRequest::Row(focus.row),
+                Some(SelectionKind::Columns) => RevealRequest::Column(focus.col),
+                _ => RevealRequest::cell(focus),
+            }),
             project: true,
         }))
     }
