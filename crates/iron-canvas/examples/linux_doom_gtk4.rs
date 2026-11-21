@@ -13,7 +13,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::{cell::RefCell, env, fs, path::Path, rc::Rc};
+    use std::{cell::RefCell, collections::HashMap, env, fs, path::Path, rc::Rc};
 
     use gtk4::{
         Application, ApplicationWindow, DrawingArea, EventControllerKey, Label, Orientation,
@@ -21,25 +21,37 @@ mod linux {
     };
     use iron_canvas::{CanvasSession, RenderRequest, RevisionToken, SheetIndex};
     use iron_canvas_core::{CanvasTheme, CellCoord};
-    use iron_canvas_ironcalc::WorksheetViewport;
+    use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, WorksheetViewport};
     use iron_canvas_native::NativeSceneBackend;
     use ironcalc::import::load_from_xlsx_bytes;
     use ironcalc_base::{
         Model, UserModel,
         cell::CellValue,
         cf_types::{CfRule, Cfvo},
-        expressions::types::Area,
+        expressions::{
+            lexer::{Lexer, LexerMode},
+            token::TokenType,
+            types::Area,
+        },
+        language::get_language,
+        locale::get_locale,
     };
 
     const WORKBOOK_FILE: &str = "Doom.cf-formula.xlsx";
     const SCREEN_ROWS: i32 = 62;
     const SCREEN_COLUMNS: i32 = 101;
-    const FIRST_ACTION_ROW: i32 = 19;
-    const LAST_ACTION_ROW: i32 = 24;
-    const STATS_ROW: i32 = 23;
-    const NEW_POSITION_COLUMN: i32 = 21;
+    const ACTION_KEYS: [(char, &str); 8] = [
+        ('w', "Forward"),
+        ('s', "Backward"),
+        ('a', "StrafeLeft"),
+        ('d', "StrafeRight"),
+        ('e', "TLeft"),
+        ('q', "TRight"),
+        (' ', "Shoot"),
+        ('r', "Reload"),
+    ];
 
-    fn action_column(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<i32> {
+    fn action_name(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<&'static str> {
         if modifiers.intersects(
             gdk::ModifierType::CONTROL_MASK
                 | gdk::ModifierType::ALT_MASK
@@ -48,23 +60,95 @@ mod linux {
         ) {
             return None;
         }
-        // These columns contain the named ranges on Displacements.
-        Some(match key.to_unicode()?.to_ascii_lowercase() {
-            'w' => 6,  // Forward
-            's' => 7,  // Backward
-            'a' => 8,  // StrafeLeft
-            'd' => 9,  // StrafeRight
-            'e' => 10, // TLeft
-            'q' => 11, // TRight
-            ' ' => 12, // Shoot
-            'r' => 13, // Reload
-            _ => return None,
-        })
+        let key = key.to_unicode()?.to_ascii_lowercase();
+        ACTION_KEYS
+            .iter()
+            .find_map(|&(binding, name)| (key == binding).then_some(name))
+    }
+
+    struct ActionRanges {
+        new_position: Area,
+        sources: HashMap<&'static str, Area>,
+    }
+
+    impl ActionRanges {
+        fn read(workbook: &UserModel<'_>, displacements: u32) -> Result<Self, String> {
+            let names = workbook.get_defined_name_list();
+            let locale = get_locale(&workbook.get_locale())?;
+            let language = get_language(&workbook.get_language())?;
+            let resolve = |name: &str| {
+                let (_, _, formula) = names
+                    .iter()
+                    .find(|(defined, scope, _)| {
+                        scope.is_none() && defined.eq_ignore_ascii_case(name)
+                    })
+                    .ok_or_else(|| format!("Missing workbook name {name}."))?;
+                let formula = formula.trim();
+                let mut lexer = Lexer::new(
+                    formula.strip_prefix('=').unwrap_or(formula),
+                    LexerMode::A1,
+                    locale,
+                    language,
+                );
+                let invalid = || {
+                    format!("The name {name} needs a fixed, single-column range on Displacements.")
+                };
+                // Read one complete range so a formula or a list of ranges
+                // cannot supply part of the paste area.
+                let TokenType::Range {
+                    sheet: Some(sheet),
+                    left,
+                    right,
+                } = lexer.next_token()
+                else {
+                    return Err(invalid());
+                };
+                let first = left.row.min(right.row);
+                let last = left.row.max(right.row);
+                if lexer.next_token() != TokenType::EOF
+                    || !sheet.eq_ignore_ascii_case("Displacements")
+                    || !(left.absolute_row
+                        && right.absolute_row
+                        && left.absolute_column
+                        && right.absolute_column)
+                    || left.column != right.column
+                    || !(1..=LAST_COLUMN).contains(&left.column)
+                    || first < 1
+                    || last > LAST_ROW
+                    || (first == 1 && last == LAST_ROW)
+                {
+                    return Err(invalid());
+                }
+                Ok(Area {
+                    sheet: displacements,
+                    row: first,
+                    column: left.column,
+                    width: 1,
+                    height: last - first + 1,
+                })
+            };
+
+            let new_position = resolve("NewPosition")?;
+            let mut sources = HashMap::new();
+            for (_, name) in ACTION_KEYS {
+                let area = resolve(name)?;
+                if area.height != new_position.height {
+                    return Err(format!(
+                        "The ranges {name} and NewPosition need the same height."
+                    ));
+                }
+                sources.insert(name, area);
+            }
+            Ok(Self {
+                new_position,
+                sources,
+            })
+        }
     }
 
     struct Game {
         workbook: UserModel<'static>,
-        displacements: u32,
+        actions: ActionRanges,
         session: CanvasSession<NativeSceneBackend>,
         request: RenderRequest,
     }
@@ -102,11 +186,13 @@ mod linux {
             }
 
             let mut workbook = UserModel::from_model(Model::from_workbook(workbook, "en")?);
+            let actions = ActionRanges::read(&workbook, displacements)?;
             workbook.evaluate();
             // The paste operation needs the selected cell inside its target
             // range. The render request specifies Screen separately.
-            workbook.set_selected_sheet(displacements)?;
-            workbook.set_selected_cell(FIRST_ACTION_ROW, NEW_POSITION_COLUMN)?;
+            let target = &actions.new_position;
+            workbook.set_selected_sheet(target.sheet)?;
+            workbook.set_selected_cell(target.row, target.column)?;
 
             let backend = NativeSceneBackend::new(1.0).map_err(|error| error.to_string())?;
             let mut session = CanvasSession::new(backend);
@@ -128,7 +214,7 @@ mod linux {
             );
             Ok(Self {
                 workbook,
-                displacements,
+                actions,
                 session,
                 request: RenderRequest {
                     sheet: screen,
@@ -143,50 +229,43 @@ mod linux {
             })
         }
 
-        fn apply_action(&mut self, column: i32) -> Result<(), String> {
-            // Read all six results before changing NewPosition. The source
+        fn apply_action(&mut self, name: &str) -> Result<(), String> {
+            let source = self
+                .actions
+                .sources
+                .get(name)
+                .ok_or_else(|| format!("Unknown action {name}."))?;
+            // Read all results before changing NewPosition. The source
             // formulas read NewPosition when the workbook recalculates.
             let mut paste = String::new();
-            for row in FIRST_ACTION_ROW..=LAST_ACTION_ROW {
+            for row in source.row..source.row + source.height {
                 let value = self.workbook.get_model().get_cell_value_by_index(
-                    self.displacements,
+                    source.sheet,
                     row,
-                    column,
+                    source.column,
                 )?;
                 match value {
-                    CellValue::Number(value) if row != STATS_ROW && value.is_finite() => {
+                    CellValue::Number(value) if value.is_finite() => {
                         paste.push_str(&value.to_string());
                     }
                     // The stats row contains numbers with semicolons between
                     // them. Copy it as text in one field of the paste.
                     CellValue::String(value)
-                        if row == STATS_ROW
-                            && value.contains(';')
-                            && !value.contains(['\t', '\n', '\r', '"']) =>
+                        if value.contains(';') && !value.contains(['\t', '\n', '\r', '"']) =>
                     {
                         paste.push('\'');
                         paste.push_str(&value);
                     }
                     _ => {
-                        return Err(format!(
-                            "Invalid action value in row {row}, column {column}."
-                        ));
+                        return Err(format!("Invalid value in {name} at row {row}."));
                     }
                 }
                 paste.push('\n');
             }
 
-            // One paste writes the six rows and runs one recalculation.
-            self.workbook.paste_csv_string(
-                &Area {
-                    sheet: self.displacements,
-                    row: FIRST_ACTION_ROW,
-                    column: NEW_POSITION_COLUMN,
-                    width: 1,
-                    height: LAST_ACTION_ROW - FIRST_ACTION_ROW + 1,
-                },
-                &paste,
-            )?;
+            // One paste writes the range and runs one recalculation.
+            self.workbook
+                .paste_csv_string(&self.actions.new_position, &paste)?;
             self.request.revision.revision += 1;
             Ok(())
         }
@@ -268,10 +347,10 @@ mod linux {
             keys.set_propagation_phase(PropagationPhase::Capture);
             let key_game = Rc::clone(&game);
             keys.connect_key_pressed(move |_, key, _, modifiers| {
-                let Some(column) = action_column(key, modifiers) else {
+                let Some(name) = action_name(key, modifiers) else {
                     return glib::Propagation::Proceed;
                 };
-                match key_game.borrow_mut().apply_action(column) {
+                match key_game.borrow_mut().apply_action(name) {
                     Ok(()) => screen.queue_draw(),
                     Err(error) => eprintln!("Could not apply the action. {error}"),
                 }
@@ -294,6 +373,40 @@ mod linux {
         use super::*;
 
         #[test]
+        fn action_names_follow_moved_ranges_and_check_their_height() {
+            let mut workbook = UserModel::new_empty("actions", "en", "UTC", "en").unwrap();
+            workbook.rename_sheet(0, "Displacements").unwrap();
+            workbook
+                .new_defined_name("NewPosition", None, "Displacements!$X$70:$X$71")
+                .unwrap();
+            for (_, name) in ACTION_KEYS {
+                workbook
+                    .new_defined_name(name, None, "Displacements!$D$35:$D$36")
+                    .unwrap();
+            }
+            let ranges = ActionRanges::read(&workbook, 0).unwrap();
+            let source = &ranges.sources["Forward"];
+            let target = &ranges.new_position;
+            assert_eq!((source.row, source.column, source.height), (35, 4, 2));
+            assert_eq!((target.row, target.column, target.height), (70, 24, 2));
+
+            workbook
+                .update_defined_name(
+                    "Forward",
+                    None,
+                    "Forward",
+                    None,
+                    "Displacements!$D$35:$D$37",
+                )
+                .unwrap();
+            let result = ActionRanges::read(&workbook, 0);
+            assert_eq!(
+                result.err().as_deref(),
+                Some("The ranges Forward and NewPosition need the same height.")
+            );
+        }
+
+        #[test]
         #[ignore = "requires Doom.cf-formula.xlsx in the repository root"]
         fn workbook_actions_copy_values_and_refresh_screen() {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -312,34 +425,31 @@ mod linux {
                 pixels
             };
             let first_frame = draw(&mut game);
-            for (key, column) in [
-                (gdk::Key::q, 11),
-                (gdk::Key::E, 10),
-                (gdk::Key::w, 6),
-                (gdk::Key::a, 8),
-                (gdk::Key::s, 7),
-                (gdk::Key::d, 9),
-                (gdk::Key::space, 12),
-                (gdk::Key::r, 13),
+            let sheet = game.actions.new_position.sheet;
+            for (key, expected_action, column) in [
+                (gdk::Key::q, "TRight", 11),
+                (gdk::Key::E, "TLeft", 10),
+                (gdk::Key::w, "Forward", 6),
+                (gdk::Key::a, "StrafeLeft", 8),
+                (gdk::Key::s, "Backward", 7),
+                (gdk::Key::d, "StrafeRight", 9),
+                (gdk::Key::space, "Shoot", 12),
+                (gdk::Key::r, "Reload", 13),
             ] {
-                let action = action_column(key, gdk::ModifierType::empty()).unwrap();
-                assert_eq!(action, column);
-                let expected = (FIRST_ACTION_ROW..=LAST_ACTION_ROW)
+                let action = action_name(key, gdk::ModifierType::empty()).unwrap();
+                assert_eq!(action, expected_action);
+                let expected = (19..=24)
                     .map(|row| {
                         game.workbook
                             .get_model()
-                            .get_cell_value_by_index(game.displacements, row, column)
+                            .get_cell_value_by_index(sheet, row, column)
                             .unwrap()
                     })
                     .collect::<Vec<_>>();
                 game.apply_action(action).unwrap();
                 let model = game.workbook.get_model();
-                let actual = (FIRST_ACTION_ROW..=LAST_ACTION_ROW)
-                    .map(|row| {
-                        model
-                            .get_cell_value_by_index(game.displacements, row, NEW_POSITION_COLUMN)
-                            .unwrap()
-                    })
+                let actual = (19..=24)
+                    .map(|row| model.get_cell_value_by_index(sheet, row, 21).unwrap())
                     .collect::<Vec<_>>();
                 assert_eq!(actual, expected, "wrong values for {key:?}");
                 if key == gdk::Key::q {
