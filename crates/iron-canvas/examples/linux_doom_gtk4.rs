@@ -13,7 +13,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::{cell::RefCell, collections::HashMap, env, fs, path::Path, rc::Rc};
+    use std::{cell::RefCell, collections::HashMap, env, fs, path::Path, rc::Rc, time::Duration};
 
     use gtk4::{
         Application, ApplicationWindow, DrawingArea, EventControllerKey, Label, Orientation,
@@ -45,8 +45,8 @@ mod linux {
         ('s', "Backward"),
         ('a', "StrafeLeft"),
         ('d', "StrafeRight"),
-        ('e', "TLeft"),
-        ('q', "TRight"),
+        ('q', "TLeft"),
+        ('e', "TRight"),
         (' ', "Shoot"),
         ('r', "Reload"),
     ];
@@ -64,6 +64,38 @@ mod linux {
         ACTION_KEYS
             .iter()
             .find_map(|&(binding, name)| (key == binding).then_some(name))
+    }
+
+    #[derive(Default)]
+    struct HeldKeys {
+        keys: Vec<(u32, &'static str)>,
+        pending: Option<&'static str>,
+    }
+
+    impl HeldKeys {
+        fn press(&mut self, code: u32, action: &'static str) -> bool {
+            if self.keys.iter().any(|&(key, _)| key == code) {
+                return false;
+            }
+            self.keys.push((code, action));
+            // Keep the latest new press while an action runs. The held keys
+            // supply repeats, so key repeat events never add work.
+            self.pending = Some(action);
+            true
+        }
+
+        fn release(&mut self, code: u32) {
+            self.keys.retain(|&(key, _)| key != code);
+        }
+
+        fn next_action(&mut self) -> Option<&'static str> {
+            self.pending.take().or_else(|| {
+                self.keys
+                    .iter()
+                    .rev()
+                    .find_map(|&(_, action)| (action != "Reload").then_some(action))
+            })
+        }
     }
 
     struct ActionRanges {
@@ -149,12 +181,10 @@ mod linux {
     struct Game {
         workbook: UserModel<'static>,
         actions: ActionRanges,
-        session: CanvasSession<NativeSceneBackend>,
-        request: RenderRequest,
     }
 
     impl Game {
-        fn open(path: &Path) -> Result<Self, String> {
+        fn open(path: &Path) -> Result<(Self, GameScreen), String> {
             let bytes =
                 fs::read(path).map_err(|error| format!("Could not read the file. {error}"))?;
             let mut workbook = load_from_xlsx_bytes(&bytes, WORKBOOK_FILE, "en", "UTC")
@@ -194,39 +224,8 @@ mod linux {
             workbook.set_selected_sheet(target.sheet)?;
             workbook.set_selected_cell(target.row, target.column)?;
 
-            let backend = NativeSceneBackend::new(1.0).map_err(|error| error.to_string())?;
-            let mut session = CanvasSession::new(backend);
-            let mut width = 0;
-            for column in 1..=SCREEN_COLUMNS {
-                width += workbook.get_column_width(screen.get(), column)?.round() as i32;
-            }
-            let mut height = 0;
-            for row in 1..=SCREEN_ROWS {
-                height += workbook.get_row_height(screen.get(), row)?.round() as i32;
-            }
-            // Give the headers space on the render surface. Present only the
-            // worksheet area in GTK.
-            let pane = session.scrollable_pane(&workbook, screen, width, height)?;
-            let viewport = WorksheetViewport::aligned(
-                CellCoord { row: 1, col: 1 },
-                width + (width - pane.width),
-                height + (height - pane.height),
-            );
-            Ok(Self {
-                workbook,
-                actions,
-                session,
-                request: RenderRequest {
-                    sheet: screen,
-                    revision: RevisionToken {
-                        workbook_id: 1,
-                        revision: 1,
-                    },
-                    viewport,
-                    theme: CanvasTheme::light(),
-                    overlays: Default::default(),
-                },
-            })
+            let screen = GameScreen::new(&workbook, screen)?;
+            Ok((Self { workbook, actions }, screen))
         }
 
         fn apply_action(&mut self, name: &str) -> Result<(), String> {
@@ -265,20 +264,61 @@ mod linux {
 
             // One paste writes the range and runs one recalculation.
             self.workbook
-                .paste_csv_string(&self.actions.new_position, &paste)?;
+                .paste_csv_string(&self.actions.new_position, &paste)
+        }
+    }
+
+    struct GameScreen {
+        session: CanvasSession<NativeSceneBackend>,
+        request: RenderRequest,
+    }
+
+    impl GameScreen {
+        fn new(workbook: &UserModel<'_>, sheet: SheetIndex) -> Result<Self, String> {
+            let backend = NativeSceneBackend::new(1.0).map_err(|error| error.to_string())?;
+            let mut session = CanvasSession::new(backend);
+            let mut width = 0;
+            for column in 1..=SCREEN_COLUMNS {
+                width += workbook.get_column_width(sheet.get(), column)?.round() as i32;
+            }
+            let mut height = 0;
+            for row in 1..=SCREEN_ROWS {
+                height += workbook.get_row_height(sheet.get(), row)?.round() as i32;
+            }
+            // Give the headers space on the render surface. Present only the
+            // worksheet area in GTK.
+            let pane = session.scrollable_pane(workbook, sheet, width, height)?;
+            let viewport = WorksheetViewport::aligned(
+                CellCoord { row: 1, col: 1 },
+                width + (width - pane.width),
+                height + (height - pane.height),
+            );
+            let mut screen = Self {
+                session,
+                request: RenderRequest {
+                    sheet,
+                    revision: RevisionToken {
+                        workbook_id: 1,
+                        revision: 0,
+                    },
+                    viewport,
+                    theme: CanvasTheme::light(),
+                    overlays: Default::default(),
+                },
+            };
+            screen.update(workbook)?;
+            Ok(screen)
+        }
+
+        fn update(&mut self, workbook: &UserModel<'_>) -> Result<(), String> {
             self.request.revision.revision += 1;
+            self.session
+                .render(workbook, &self.request)
+                .map_err(|error| error.to_string())?;
             Ok(())
         }
 
-        fn draw(
-            &mut self,
-            context: &cairo::Context,
-            width: i32,
-            height: i32,
-        ) -> Result<(), String> {
-            self.session
-                .render(&self.workbook, &self.request)
-                .map_err(|error| error.to_string())?;
+        fn draw(&self, context: &cairo::Context, width: i32, height: i32) -> Result<(), String> {
             let screen = self.session.scroll_pane_rect().ok_or("No screen area.")?;
             let surface = self.session.backend().surface().ok_or("No screen image.")?;
             if width <= 0 || height <= 0 || screen.width <= 0 || screen.height <= 0 {
@@ -304,14 +344,60 @@ mod linux {
         }
     }
 
+    struct PlayState {
+        game: Option<Game>,
+        keys: HeldKeys,
+        frame: GameScreen,
+    }
+
+    async fn run_actions(
+        state: Rc<RefCell<PlayState>>,
+        screen: glib::WeakRef<DrawingArea>,
+        mut game: Game,
+    ) {
+        loop {
+            let action = state.borrow_mut().keys.next_action();
+            let Some(action) = action else { break };
+            // The worker owns the workbook during recalculation. GTK can
+            // process releases and draw the last frame while it runs.
+            let update = gio::spawn_blocking(move || {
+                let result = game.apply_action(action);
+                (game, result)
+            })
+            .await;
+            let Ok((next_game, result)) = update else {
+                eprintln!("The workbook action stopped unexpectedly.");
+                return;
+            };
+            game = next_game;
+
+            let Some(screen) = screen.upgrade() else {
+                return;
+            };
+            let result = result.and_then(|()| state.borrow_mut().frame.update(&game.workbook));
+            if let Err(error) = result {
+                eprintln!("Could not apply the action. {error}");
+                break;
+            }
+            screen.queue_draw();
+            // Give GTK time to display this frame before submitting another action.
+            glib::timeout_future(Duration::from_millis(16)).await;
+        }
+        state.borrow_mut().game = Some(game);
+    }
+
     pub(super) fn run() -> Result<(), String> {
         let path = env::args_os()
             .nth(1)
             .unwrap_or_else(|| WORKBOOK_FILE.into());
         let path = Path::new(&path);
-        let game = Game::open(path)
+        let (game, frame) = Game::open(path)
             .map_err(|error| format!("Could not open {}. {error}", path.display()))?;
-        let game = Rc::new(RefCell::new(game));
+        let state = Rc::new(RefCell::new(PlayState {
+            game: Some(game),
+            keys: HeldKeys::default(),
+            frame,
+        }));
         let application = Application::builder()
             .application_id("org.ironcanvas.Doom")
             .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -323,7 +409,7 @@ mod linux {
                 .focusable(true)
                 .build();
             let controls = Label::new(Some(
-                "WASD Move     Q Turn right     E Turn left     Space Shoot     R Reload",
+                "WASD Move     Q Turn left     E Turn right     Space Shoot     R Reload",
             ));
             let content = gtk4::Box::new(Orientation::Vertical, 6);
             content.append(&screen);
@@ -337,24 +423,41 @@ mod linux {
                 .focus_widget(&screen)
                 .build();
 
-            let draw_game = Rc::clone(&game);
+            let draw_state = Rc::clone(&state);
             screen.set_draw_func(move |_, context, width, height| {
-                if let Err(error) = draw_game.borrow_mut().draw(context, width, height) {
+                if let Err(error) = draw_state.borrow().frame.draw(context, width, height) {
                     eprintln!("Could not draw Screen. {error}");
                 }
             });
             let keys = EventControllerKey::new();
             keys.set_propagation_phase(PropagationPhase::Capture);
-            let key_game = Rc::clone(&game);
-            keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let key_state = Rc::clone(&state);
+            let action_screen = screen.downgrade();
+            keys.connect_key_pressed(move |_, key, code, modifiers| {
                 let Some(name) = action_name(key, modifiers) else {
                     return glib::Propagation::Proceed;
                 };
-                match key_game.borrow_mut().apply_action(name) {
-                    Ok(()) => screen.queue_draw(),
-                    Err(error) => eprintln!("Could not apply the action. {error}"),
+                let mut state = key_state.borrow_mut();
+                if state.keys.press(code, name)
+                    && let Some(game) = state.game.take()
+                {
+                    glib::spawn_future_local(run_actions(
+                        Rc::clone(&key_state),
+                        action_screen.clone(),
+                        game,
+                    ));
                 }
                 glib::Propagation::Stop
+            });
+            let release_state = Rc::clone(&state);
+            keys.connect_key_released(move |_, _, code, _| {
+                release_state.borrow_mut().keys.release(code);
+            });
+            let focus_state = Rc::clone(&state);
+            window.connect_is_active_notify(move |window| {
+                if !window.is_active() {
+                    focus_state.borrow_mut().keys = HeldKeys::default();
+                }
             });
             window.add_controller(keys);
             window.present();
@@ -371,6 +474,41 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn held_keys_repeat_in_press_order_until_release() {
+            let mut keys = HeldKeys::default();
+            assert!(keys.press(25, "Forward"));
+            assert_eq!(keys.next_action(), Some("Forward"));
+            assert_eq!(keys.next_action(), Some("Forward"));
+
+            assert!(keys.press(24, "TLeft"));
+            assert!(!keys.press(25, "Forward"));
+            assert_eq!(keys.next_action(), Some("TLeft"));
+            assert_eq!(keys.next_action(), Some("TLeft"));
+            keys.release(24);
+            assert_eq!(keys.next_action(), Some("Forward"));
+            keys.release(25);
+            assert_eq!(keys.next_action(), None);
+        }
+
+        #[test]
+        fn reload_and_quick_taps_run_once() {
+            let mut keys = HeldKeys::default();
+            assert!(keys.press(25, "Forward"));
+            assert_eq!(keys.next_action(), Some("Forward"));
+            assert!(keys.press(27, "Reload"));
+            assert_eq!(keys.next_action(), Some("Reload"));
+            assert!(!keys.press(27, "Reload"));
+            assert_eq!(keys.next_action(), Some("Forward"));
+            keys.release(25);
+            assert_eq!(keys.next_action(), None);
+
+            assert!(keys.press(65, "Shoot"));
+            keys.release(65);
+            assert_eq!(keys.next_action(), Some("Shoot"));
+            assert_eq!(keys.next_action(), None);
+        }
 
         #[test]
         fn action_names_follow_moved_ranges_and_check_their_height() {
@@ -412,23 +550,23 @@ mod linux {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
                 .join(WORKBOOK_FILE);
-            let mut game = Game::open(&path).unwrap();
+            let (mut game, mut frame) = Game::open(&path).unwrap();
             let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 740, 460).unwrap();
-            let draw = |game: &mut Game| {
+            let draw = |frame: &GameScreen| {
                 // Use a fresh context so each draw starts with the same clip and scale.
                 let context = cairo::Context::new(&surface).unwrap();
-                game.draw(&context, 740, 460).unwrap();
+                frame.draw(&context, 740, 460).unwrap();
                 let mut pixels = Vec::new();
                 surface
                     .with_data(|data| pixels.extend_from_slice(data))
                     .unwrap();
                 pixels
             };
-            let first_frame = draw(&mut game);
+            let first_frame = draw(&frame);
             let sheet = game.actions.new_position.sheet;
             for (key, expected_action, column) in [
-                (gdk::Key::q, "TRight", 11),
-                (gdk::Key::E, "TLeft", 10),
+                (gdk::Key::q, "TLeft", 10),
+                (gdk::Key::E, "TRight", 11),
                 (gdk::Key::w, "Forward", 6),
                 (gdk::Key::a, "StrafeLeft", 8),
                 (gdk::Key::s, "Backward", 7),
@@ -453,7 +591,8 @@ mod linux {
                     .collect::<Vec<_>>();
                 assert_eq!(actual, expected, "wrong values for {key:?}");
                 if key == gdk::Key::q {
-                    assert_ne!(draw(&mut game), first_frame);
+                    frame.update(&game.workbook).unwrap();
+                    assert_ne!(draw(&frame), first_frame);
                 }
             }
         }
