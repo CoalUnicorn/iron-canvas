@@ -1,0 +1,33 @@
+[package]
+name = "iron-canvas-doom-web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+iron-canvas = { path = "../../crates/iron-canvas" }
+iron-canvas-canvas2d = { path = "../../crates/iron-canvas-canvas2d" }
+iron-canvas-core = { path = "../../crates/iron-canvas-core" }
+iron-canvas-ironcalc = { path = "../../crates/iron-canvas-ironcalc" }
+ironcalc = { git = "https://github.com/ironcalc/IronCalc", rev = "b063c523df47413fbb26070545912485d9116e80" }
+ironcalc_base = { git = "https://github.com/ironcalc/IronCalc", rev = "b063c523df47413fbb26070545912485d9116e80" }
+leptos = { version = "=0.8.19", features = ["csr"] }
+wasm-bindgen = "=0.2.125"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Blob", "DedicatedWorkerGlobalScope", "Document", "ErrorEvent",
+    "Event", "EventTarget", "File", "FileList", "FocusEvent", "HtmlCanvasElement",
+    "HtmlInputElement", "KeyboardEvent", "Location", "MessageEvent",
+    "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "Performance",
+    "Window", "Worker", "WorkerOptions", "WorkerType", "WorkerGlobalScope", "console",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[lints.rust]
+unsafe_code = "forbid"
