@@ -14,9 +14,14 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "CanvasGradient",
     "CanvasRenderingContext2d",
+    "CssStyleDeclaration",
+    "Document",
+    "Element",
     "HtmlCanvasElement",
+    "OffscreenCanvas",
+    "OffscreenCanvasRenderingContext2d",
     "TextMetrics",
-    "Window","Element", "Document", "CssStyleDeclaration"
+    "Window",
 ] }
 
 [lints]
