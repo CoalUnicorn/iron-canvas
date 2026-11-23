@@ -1,6 +1,6 @@
 //! Complete scene drawing and publication to a fixed-size browser canvas.
 //!
-//! The backend keeps the grid layer of the last staged frame. An overlay-only
+//! The backend keeps the grid layer of the last committed frame. An overlay-only
 //! update redraws the overlay layer and composites it over those retained
 //! grid pixels, so grid commands and grid rasterization do not repeat.
 use crate::CanvasPainter;
@@ -30,6 +30,8 @@ pub struct Canvas2dStagedFrame {
 impl Canvas2dSceneBackend {
     /// Initialize an empty target. Dimensions stay fixed for this session.
     /// Construct a new backend to change them; construction clears the target.
+    /// The backend owns the target's pixels and drawing-state stack. Use the
+    /// canvas handle for DOM access or readback while the backend owns it.
     pub fn new(canvas: HtmlCanvasElement, metrics: CanvasMetrics) -> Result<Self, JsValue> {
         let context = canvas
             .get_context("2d")?
@@ -45,6 +47,7 @@ impl Canvas2dSceneBackend {
         canvas.set_height(height);
         context.set_global_composite_operation("copy")?;
         context.set_image_smoothing_enabled(false);
+        context.save();
         Ok(Self {
             canvas,
             context,
@@ -59,16 +62,6 @@ impl Canvas2dSceneBackend {
 
     /// Draw a complete scene into a detached canvas of the target size.
     fn draw_scene(&self, scene: &GridScene) -> Result<HtmlCanvasElement, JsValue> {
-        let (width, height) = self.metrics.logical_extent();
-        if scene.clip
-            != (PixelRect {
-                top_left: Point { x: 0, y: 0 },
-                width,
-                height,
-            })
-        {
-            return Err(JsValue::from_str("scene dimensions differ from the target"));
-        }
         // Draw into a separate canvas to preserve the visible frame on failure.
         let canvas = detached(&self.canvas)?;
         let (painter, context) = attach_painter(&canvas, self.metrics)?;
@@ -112,6 +105,22 @@ impl RenderBackend for Canvas2dSceneBackend {
         frame: &FrameScene<'_>,
         change: FrameChange,
     ) -> Result<Canvas2dStagedFrame, JsValue> {
+        let (backing_width, backing_height) = self.metrics.backing_size();
+        if backing_width == 0 || backing_height == 0 {
+            return Err(JsValue::from_str("A canvas backing dimension is zero."));
+        }
+        let (width, height) = self.metrics.logical_extent();
+        if frame.grid.clip
+            != (PixelRect {
+                top_left: Point::default(),
+                width,
+                height,
+            })
+        {
+            return Err(JsValue::from_str(
+                "Scene dimensions differ from the target.",
+            ));
+        }
         // Draw the grid when its inputs changed, or when no grid image is
         // retained yet. Only a retained grid makes an overlay-only update valid.
         let draw_grid = change == FrameChange::Full || self.grid.is_none();
@@ -143,8 +152,15 @@ impl RenderBackend for Canvas2dSceneBackend {
     }
 
     fn commit_frame(&mut self, staged: Canvas2dStagedFrame) -> Result<(), JsValue> {
-        // No resize occurs here. A failed copy leaves the previous pixels intact.
+        if (self.canvas.width(), self.canvas.height()) != self.metrics.backing_size() {
+            return Err(JsValue::from_str("Canvas backing dimensions changed."));
+        }
+        // Restore the unclipped copy state without clearing the previous image.
+        self.context.restore();
+        // A write to the canvas dimensions can clear the saved state even
+        // when the dimensions stay the same. Set copy again for that case.
         self.context.set_global_composite_operation("copy")?;
+        self.context.save();
         self.context
             .draw_image_with_html_canvas_element(&staged.composite, 0.0, 0.0)?;
         if let Some(grid) = staged.grid {

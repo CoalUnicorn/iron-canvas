@@ -2,7 +2,7 @@
 
 //! Check explicit painter state after clipping and external context changes.
 
-use iron_canvas_canvas2d::{Canvas2dSceneBackend, CanvasPainter};
+use iron_canvas_canvas2d::{Canvas2dSceneBackend, CanvasPainter, OffscreenSceneBackend};
 use iron_canvas_core::{
     CanvasMetrics, CanvasSize, PixelRect, Point,
     painter::{Painter, TextAlign, TextBaseline, TextMetrics},
@@ -43,6 +43,136 @@ fn rect() -> PixelRect {
 
 fn pixel(ctx: &CanvasRenderingContext2d) -> Vec<u8> {
     ctx.get_image_data(2.0, 2.0, 1.0, 1.0).unwrap().data().0
+}
+
+fn fill_scene(bounds: PixelRect, color: &str) -> GridScene {
+    let mut builder = SceneBuilder::default();
+    builder.rect_fill(bounds, color);
+    GridScene {
+        clip: rect(),
+        passes: vec![builder.finish()],
+    }
+}
+
+#[wasm_bindgen_test]
+fn overlay_only_rejects_a_mismatched_grid_viewport_with_an_empty_overlay() {
+    let ctx = context();
+    let metrics = CanvasMetrics::new(CanvasSize { w: 8.0, h: 8.0 }, 1.0).unwrap();
+    let mut backend = Canvas2dSceneBackend::new(ctx.canvas().unwrap(), metrics).unwrap();
+    let mut grid = fill_scene(rect(), "red");
+    let staged = backend.stage_frame(&grid).unwrap();
+    backend.commit_frame(staged).unwrap();
+
+    grid.clip.width = 4;
+    let overlay = grid.empty_like();
+    let frame = FrameScene {
+        grid: &grid,
+        overlay: &overlay,
+    };
+    assert!(
+        backend
+            .stage_layers(&frame, FrameChange::OverlayOnly)
+            .is_err()
+    );
+    assert_eq!(pixel(&ctx), [255, 0, 0, 255]);
+}
+
+#[wasm_bindgen_test]
+fn commit_restores_the_presentation_context() {
+    let ctx = context();
+    let metrics = CanvasMetrics::new(CanvasSize { w: 8.0, h: 8.0 }, 1.0).unwrap();
+    let mut backend = Canvas2dSceneBackend::new(ctx.canvas().unwrap(), metrics).unwrap();
+    for (color, expected) in [("red", [255, 0, 0, 255]), ("blue", [0, 0, 255, 255])] {
+        let staged = backend.stage_frame(&fill_scene(rect(), color)).unwrap();
+        ctx.begin_path();
+        ctx.rect(0.0, 0.0, 1.0, 1.0);
+        ctx.clip();
+        ctx.translate(1.0, 1.0).unwrap();
+        ctx.set_global_alpha(0.5);
+        ctx.set_global_composite_operation("source-over").unwrap();
+
+        backend.commit_frame(staged).unwrap();
+        assert_eq!(pixel(&ctx), expected);
+    }
+}
+
+#[wasm_bindgen_test]
+fn commit_rejects_a_changed_backing_size() {
+    let ctx = context();
+    let canvas = ctx.canvas().unwrap();
+    let metrics = CanvasMetrics::new(CanvasSize { w: 8.0, h: 8.0 }, 1.0).unwrap();
+    let mut backend = Canvas2dSceneBackend::new(canvas.clone(), metrics).unwrap();
+    let staged = backend.stage_frame(&fill_scene(rect(), "red")).unwrap();
+
+    canvas.set_width(4);
+    assert!(backend.commit_frame(staged).is_err());
+    assert_eq!(canvas.width(), 4);
+    assert_eq!(pixel(&ctx), [0, 0, 0, 0]);
+}
+
+#[wasm_bindgen_test]
+fn both_backends_reject_an_empty_backing_dimension() {
+    for (w, h) in [(0.0, 8.0), (8.0, 0.0), (0.5, 8.0), (8.0, 0.5)] {
+        let metrics = CanvasMetrics::new(CanvasSize { w, h }, 1.0).unwrap();
+        let mut html = Canvas2dSceneBackend::new(context().canvas().unwrap(), metrics).unwrap();
+        let mut offscreen = OffscreenSceneBackend::new(metrics).unwrap();
+        let (width, height) = metrics.logical_extent();
+        let scene = GridScene {
+            clip: PixelRect {
+                width,
+                height,
+                ..rect()
+            },
+            passes: Vec::new(),
+        };
+        assert!(html.stage_frame(&scene).is_err());
+        assert!(offscreen.stage_frame(&scene).is_err());
+        assert!(offscreen.surface().is_none());
+    }
+}
+
+#[wasm_bindgen_test]
+fn removing_an_overlay_restores_transparent_grid_pixels() {
+    let ctx = context();
+    let metrics = CanvasMetrics::new(CanvasSize { w: 8.0, h: 8.0 }, 1.0).unwrap();
+    let mut backend = Canvas2dSceneBackend::new(ctx.canvas().unwrap(), metrics).unwrap();
+    let grid = fill_scene(
+        PixelRect {
+            width: 1,
+            height: 1,
+            ..rect()
+        },
+        "blue",
+    );
+    let overlay = fill_scene(rect(), "red");
+    let staged = backend
+        .stage_layers(
+            &FrameScene {
+                grid: &grid,
+                overlay: &overlay,
+            },
+            FrameChange::Full,
+        )
+        .unwrap();
+    backend.commit_frame(staged).unwrap();
+    assert_eq!(pixel(&ctx), [255, 0, 0, 255]);
+
+    let empty_overlay = overlay.empty_like();
+    let staged = backend
+        .stage_layers(
+            &FrameScene {
+                grid: &grid,
+                overlay: &empty_overlay,
+            },
+            FrameChange::OverlayOnly,
+        )
+        .unwrap();
+    backend.commit_frame(staged).unwrap();
+    assert_eq!(pixel(&ctx), [0, 0, 0, 0]);
+    assert_eq!(
+        ctx.get_image_data(0.0, 0.0, 1.0, 1.0).unwrap().data().0,
+        [0, 0, 255, 255]
+    );
 }
 
 #[wasm_bindgen_test]

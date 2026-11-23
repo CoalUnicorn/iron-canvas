@@ -51,6 +51,9 @@ impl RenderBackend for OffscreenSceneBackend {
             ));
         }
         let (width, height) = self.metrics.backing_size();
+        if width == 0 || height == 0 {
+            return Err(JsValue::from_str("A canvas backing dimension is zero."));
+        }
         let canvas = OffscreenCanvas::new(width, height)?;
         let painter = painter(&canvas)?;
         painter.apply_dpr_transform(self.metrics.dpr());
