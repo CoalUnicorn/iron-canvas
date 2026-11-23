@@ -9,6 +9,10 @@ use crate::{Line, PixelRect};
 use std::collections::HashSet;
 use std::rc::Rc;
 
+mod frame;
+
+pub use frame::{FrameChange, FrameScene, RenderBackend};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneStroke {
     pub width: f64,
@@ -17,6 +21,28 @@ pub struct SceneStroke {
     pub miter_limit: f64,
     /// Owned dash lengths. Cloning this style copies the slice.
     pub dash: Box<[f64]>,
+}
+
+impl SceneStroke {
+    fn from_style(style: &StrokeStyle<'_>) -> Self {
+        Self {
+            width: style.width,
+            cap: style.cap,
+            join: style.join,
+            miter_limit: style.miter_limit,
+            dash: Box::from(style.dash),
+        }
+    }
+
+    fn as_style(&self) -> StrokeStyle<'_> {
+        StrokeStyle {
+            width: self.width,
+            cap: self.cap,
+            join: self.join,
+            miter_limit: self.miter_limit,
+            dash: &self.dash,
+        }
+    }
 }
 
 /// One drawing command. A clone copies path and dash buffers.
@@ -112,49 +138,15 @@ impl GridScene {
     }
 }
 
-/// The two resolved layers of one frame.
-///
-/// The grid layer holds persistent worksheet content. The overlay layer holds
-/// transient interaction paint above it. The overlay layer is empty when the
-/// request has no overlay input.
-#[derive(Debug, Clone, Copy)]
-pub struct FrameScene<'a> {
-    pub grid: &'a GridScene,
-    pub overlay: &'a GridScene,
-}
-impl FrameScene<'_> {
-    /// One scene with the overlay passes after the grid passes.
-    pub fn combined(&self) -> GridScene {
-        self.grid.stack(self.overlay)
-    }
-}
-
-/// Which layers a staged frame replaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameChange {
-    /// The grid and overlay layers were both resolved again.
-    Full,
-    /// Only overlay paint changed. A backend that keeps grid pixels keeps
-    /// them and redraws only the overlay layer.
-    OverlayOnly,
-}
 impl Primitive {
     fn paint(&self, painter: &impl Painter) {
         match self {
             Primitive::RectFill { rect, color } => painter.rect_fill(*rect, color),
             Primitive::Gradient { rect, from, to } => painter.rect_fill_hgradient(*rect, from, to),
             Primitive::FillPath { path, color } => painter.fill_path(&Path::new(path), color),
-            Primitive::StrokePath { path, color, style } => painter.stroke_path(
-                &Path::new(path),
-                color,
-                &StrokeStyle {
-                    width: style.width,
-                    cap: style.cap,
-                    join: style.join,
-                    miter_limit: style.miter_limit,
-                    dash: &style.dash,
-                },
-            ),
+            Primitive::StrokePath { path, color, style } => {
+                painter.stroke_path(&Path::new(path), color, &style.as_style());
+            }
             Primitive::Circle {
                 cx,
                 cy,
@@ -273,13 +265,7 @@ impl SceneBuilder {
         self.ops.push(Primitive::StrokePath {
             path: Box::from(path.cmds()),
             color,
-            style: SceneStroke {
-                width: style.width,
-                cap: style.cap,
-                join: style.join,
-                miter_limit: style.miter_limit,
-                dash: Box::from(style.dash),
-            },
+            style: SceneStroke::from_style(style),
         });
     }
     pub fn fill_circle(&mut self, cx: f64, cy: f64, radius: f64, color: &str) {
@@ -332,32 +318,4 @@ impl SceneBuilder {
             baseline,
         });
     }
-}
-
-/// A backend stages drawing output without changing visible output.
-/// A failed stage or commit preserves the previous visible frame.
-/// A successful commit publishes the staged output in one operation.
-pub trait RenderBackend {
-    type StagedFrame;
-    type Error;
-    fn metrics(&self) -> &dyn crate::painter::TextMetrics;
-
-    /// Draw a complete scene into staged output. Exports use this path.
-    fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error>;
-
-    /// Stage one frame as a grid layer plus an overlay layer.
-    ///
-    /// A backend that keeps the grid pixels of the previous frame draws only
-    /// the overlay layer when `change` is [`FrameChange::OverlayOnly`]. The
-    /// default draws the combined scene again.
-    fn stage_layers(
-        &mut self,
-        frame: &FrameScene<'_>,
-        change: FrameChange,
-    ) -> Result<Self::StagedFrame, Self::Error> {
-        let _ = change;
-        self.stage_frame(&frame.combined())
-    }
-
-    fn commit_frame(&mut self, staged: Self::StagedFrame) -> Result<(), Self::Error>;
 }
