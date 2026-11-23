@@ -79,6 +79,23 @@ impl Model {
             .map_err(|error| JsValue::from_str(&error))
     }
 
+    /// Recalculate the workbook, including volatile formulas such as TODAY.
+    pub fn evaluate(&mut self) {
+        self.inner.evaluate();
+    }
+
+    #[wasm_bindgen(js_name = "formattedCellValue")]
+    pub fn formatted_cell_value(
+        &self,
+        sheet: u32,
+        row: i32,
+        column: i32,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .get_formatted_cell_value(sheet, row, column)
+            .map_err(js_error)
+    }
+
     /// Add a sheet and select it.
     #[wasm_bindgen(js_name = "newSheet")]
     pub fn new_sheet(&mut self) -> Result<(), JsValue> {
@@ -196,6 +213,13 @@ impl WorksheetRenderer {
     #[wasm_bindgen(js_name = "fontsChanged")]
     pub fn fonts_changed(&mut self) {
         self.session.invalidate_grid();
+    }
+
+    /// Return [left, top, width, height] in CSS pixels from the last drawn frame.
+    #[wasm_bindgen(js_name = "cellRect")]
+    pub fn cell_rect(&self, row: i32, column: i32) -> Option<Box<[i32]>> {
+        let rect = self.session.cell_rect(row, column)?;
+        Some(Box::new([rect.left(), rect.top(), rect.width, rect.height]))
     }
 
     /// Draw the current view. Change the ID for a new model and the revision

@@ -13,3 +13,6 @@ pub use canvas_painter::CanvasPainter;
 
 mod scene;
 pub use scene::Canvas2dSceneBackend;
+
+mod offscreen;
+pub use offscreen::OffscreenSceneBackend;
