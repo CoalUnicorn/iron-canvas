@@ -838,6 +838,57 @@ fn active_cell_overlay_draws_an_autofill_handle() {
             ))
     );
 }
+
+#[test]
+fn autofill_handle_stays_in_the_scrolling_pane() {
+    for frozen_columns in [0, 2] {
+        let mut w = workbook();
+        w.set_frozen_columns_count(0, frozen_columns).unwrap();
+        let mut request = request();
+        request.viewport.scroll.offset_x = w.get_column_width(0, 5).unwrap().round() as i32 - 2;
+        let cell = coord(5, 5);
+        let range = GridRange {
+            first: cell,
+            last: cell,
+        };
+        request.overlays.selection_snapshot = Some(
+            iron_canvas::SelectionSnapshot::for_active_cell(
+                request.sheet_ref(),
+                request.revision.revision,
+                cell,
+            )
+            .unwrap(),
+        );
+        let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
+        session.render(&w, &request).unwrap();
+
+        let pane_left = session.scroll_pane_rect().unwrap().left();
+        let anchor = session.autofill_handle(range).expect("handle anchor");
+        assert_eq!(anchor.x, pane_left + 2);
+        let handle = session.autofill_handle_rect(range).expect("visible handle");
+        assert_eq!(handle.left(), pane_left);
+        assert_eq!(handle.width, 2);
+        assert_eq!(handle.height, iron_canvas::AUTOFILL_HANDLE_PX);
+
+        let handle_fills: Vec<_> = session
+            .backend()
+            .scene()
+            .passes
+            .iter()
+            .flat_map(|pass| pass.iter())
+            .filter_map(|command| match command {
+                Primitive::RectFill { rect, color }
+                    if color.as_ref() == request.theme.selection_color.as_ref() =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(handle_fills, [handle]);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn native_stages_the_shared_scene_and_rejects_invalid_sizes_without_publication() {

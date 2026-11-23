@@ -144,10 +144,14 @@ impl GridGeometry {
     /// the walked extent. A frozen row and a scrolling column resolve through
     /// the pane that owns both.
     pub fn cell_rect(&self, row: i32, col: i32) -> Option<PixelRect> {
+        self.cell_rect_and_pane(row, col).map(|(rect, _)| rect)
+    }
+
+    fn cell_rect_and_pane(&self, row: i32, col: i32) -> Option<(PixelRect, &GridPane)> {
         self.panes.iter().find_map(|pane| {
             let r = pane.rows.iter().find(|r| r.index == row)?;
             let c = pane.columns.iter().find(|c| c.index == col)?;
-            Some(PixelRect::from_axis(r, c))
+            Some((PixelRect::from_axis(r, c), pane))
         })
     }
 
@@ -169,35 +173,47 @@ impl GridGeometry {
     /// the viewport. The host must suppress the handle at the model's last
     /// row/column; core does not know engine bounds.
     pub fn autofill_handle(&self, range: GridRange) -> Option<Point> {
-        let range = range.normalized();
-        let Some(rect) = self.cell_rect(range.last.row, range.last.col) else {
-            let fragment = self.fragments(range).into_iter().find(|fragment| {
-                fragment.edges[Side::Right.index()] && fragment.edges[Side::Bottom.index()]
-            })?;
-            return Some(Point {
-                x: fragment.rect.right(),
-                y: fragment.rect.bottom(),
-            });
-        };
-        Some(Point {
-            x: rect.right(),
-            y: rect.bottom(),
-        })
+        self.autofill_anchor(range).map(|(corner, _)| corner)
     }
 
-    /// Handle square around [`autofill_handle`](Self::autofill_handle)'s
-    /// bottom-right corner. `handle_px` is the size on each side of the
-    /// corner. The result is not clipped to the viewport.
+    fn autofill_anchor(&self, range: GridRange) -> Option<(Point, PixelRect)> {
+        let range = range.normalized();
+        let (rect, pane) = match self.cell_rect_and_pane(range.last.row, range.last.col) {
+            Some(cell) => cell,
+            None => {
+                // A visible corner represents hidden end cells only when
+                // both edges reach the end of the range.
+                let fragment = self.fragments(range).into_iter().find(|fragment| {
+                    fragment.edges[Side::Right.index()] && fragment.edges[Side::Bottom.index()]
+                })?;
+                (fragment.rect, &self.panes[fragment.pane])
+            }
+        };
+        Some((
+            Point {
+                x: rect.right(),
+                y: rect.bottom(),
+            },
+            pane.clip,
+        ))
+    }
+
+    /// Visible part of the handle square that ends at the autofill anchor.
+    /// Clip the square to the pane that owns the anchor.
     pub fn autofill_handle_rect(&self, range: GridRange, handle_px: i32) -> Option<PixelRect> {
-        let corner = self.autofill_handle(range)?;
-        Some(PixelRect {
+        if handle_px <= 0 {
+            return None;
+        }
+        let (corner, clip) = self.autofill_anchor(range)?;
+        PixelRect {
             top_left: Point {
-                x: corner.x - handle_px,
-                y: corner.y - handle_px,
+                x: corner.x.checked_sub(handle_px)?,
+                y: corner.y.checked_sub(handle_px)?,
             },
             width: handle_px,
             height: handle_px,
-        })
+        }
+        .intersection(clip)
     }
 
     /// Header edge within `tolerance` of `point`, named by the slot it trails.

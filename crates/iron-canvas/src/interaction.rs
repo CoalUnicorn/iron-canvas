@@ -163,8 +163,8 @@ impl<B: RenderBackend> CanvasSession<B> {
     pub fn autofill_handle(&self, range: GridRange) -> Option<Point> {
         self.committed_geometry()?.autofill_handle(range)
     }
-    /// Handle square around [`autofill_handle`](Self::autofill_handle)'s corner,
-    /// sized [`AUTOFILL_HANDLE_PX`] per side.
+    /// Visible autofill handle in the pane that owns its anchor.
+    /// Use this rectangle for pointer hit tests.
     pub fn autofill_handle_rect(&self, range: GridRange) -> Option<PixelRect> {
         self.committed_geometry()?
             .autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
