@@ -188,13 +188,13 @@ fn primary_main_with_short_hex_expands_correctly() {
 
 #[test]
 fn malformed_primary_main_skips_alpha_derivation() {
-    let map = HashMap::from([("--palette-primary-main", "rgb(30,111,217)")]);
-    let v = ThemeVariables::from_css_reader(map_reader(map));
-    // Selection / pointing still get the verbatim string — derive_rgba only
-    // governs the *_fill / *_tint slots.
-    assert_eq!(v.selection_color.as_deref(), Some("rgb(30,111,217)"));
-    assert!(v.selection_fill.is_none());
-    assert!(v.pointing_tint.is_none());
+    for color in ["rgb(30,111,217)", "#+1aa00", "#é1234"] {
+        let map = HashMap::from([("--palette-primary-main", color)]);
+        let variables = ThemeVariables::from_css_reader(map_reader(map));
+        assert_eq!(variables.selection_color.as_deref(), Some(color));
+        assert!(variables.selection_fill.is_none());
+        assert!(variables.pointing_tint.is_none());
+    }
 }
 
 // `with_primary` must be the builder analogue of `--palette-primary-main` in

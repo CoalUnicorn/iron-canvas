@@ -13,16 +13,25 @@ pub fn approx_text_width(font_size_px: f64, text: &str) -> f64 {
     text.chars().count() as f64 * font_size_px * CHAR_WIDTH_FACTOR
 }
 
-/// Default size when a CSS `font` shorthand carries no `<n>px` token.
+/// Default size when a CSS `font` shorthand has no supported size.
 pub const DEFAULT_FONT_SIZE_PX: f64 = 12.0;
 
-/// Extract the first `<n>px` token from a CSS `font` shorthand, falling back to
-/// [`DEFAULT_FONT_SIZE_PX`] when none is present. The single size parser every
-/// measureless backend (SVG, PDF) shares so they agree on wrap math.
+/// Read the first positive, finite pixel size in a CSS `font` shorthand.
+/// Accept `14px` and `14px/1.4`. Use [`DEFAULT_FONT_SIZE_PX`] if no size matches.
 pub fn parse_font_size_px(font_css: &str) -> f64 {
     font_css
         .split_whitespace()
-        .find_map(|tok| tok.strip_suffix("px").and_then(|n| n.parse::<f64>().ok()))
+        .find_map(|token| {
+            let size = token.split_once('/').map_or(token, |(size, _)| size);
+            let (number, unit) = size.split_at_checked(size.len().checked_sub(2)?)?;
+            if !unit.eq_ignore_ascii_case("px") {
+                return None;
+            }
+            number
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n > 0.0)
+        })
         .unwrap_or(DEFAULT_FONT_SIZE_PX)
 }
 
@@ -53,5 +62,29 @@ pub trait TextMetrics {
     /// Return selected-font extents. `None` uses the shared size fallback.
     fn font_metrics(&self, _font_css: &str) -> Option<FontMetrics> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_FONT_SIZE_PX, parse_font_size_px};
+
+    #[test]
+    fn font_size_accepts_pixel_sizes_with_line_height() {
+        assert_eq!(parse_font_size_px("italic 14px/1.4 Arial"), 14.0);
+        assert_eq!(parse_font_size_px("14.5PX / 1.4 Arial"), 14.5);
+    }
+
+    #[test]
+    fn font_size_rejects_nonpositive_and_non_finite_values() {
+        for font in [
+            "NaNpx Arial",
+            "infpx Arial",
+            "-4px Arial",
+            "0px Arial",
+            "1.4em Arial",
+        ] {
+            assert_eq!(parse_font_size_px(font), DEFAULT_FONT_SIZE_PX);
+        }
     }
 }

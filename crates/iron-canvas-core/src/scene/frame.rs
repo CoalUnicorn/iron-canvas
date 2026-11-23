@@ -16,6 +16,7 @@ pub struct FrameScene<'a> {
 }
 impl FrameScene<'_> {
     /// One scene with the overlay passes after the grid passes.
+    /// The grid clip sets the viewport. Each layer keeps its own clip.
     pub fn combined(&self) -> GridScene {
         self.grid.stack(self.overlay)
     }

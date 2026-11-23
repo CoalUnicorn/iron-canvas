@@ -24,20 +24,24 @@ pub struct Placement {
 
 impl Placement {
     /// Fit the unit box into `(x, y, w, h)`, centred, with rotation `angle`.
-    /// `None` when a target dimension is nonpositive or non-finite, so a
-    /// degenerate box paints nothing.
+    /// Return `None` for non-finite inputs or center coordinates.
+    /// Both dimensions must be positive.
     pub fn fit(x: f64, y: f64, w: f64, h: f64, angle: f64) -> Option<Self> {
-        if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+        if ![x, y, w, h, angle].into_iter().all(f64::is_finite) {
             return None;
         }
         if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let center = PointF::new(x + w / 2.0, y + h / 2.0);
+        if !center.is_finite() {
             return None;
         }
         Some(Self {
             // The smaller axis keeps the shape uniform instead of stretching
             // it into an ellipse.
             scale: w.min(h),
-            center: PointF::new(x + w / 2.0, y + h / 2.0),
+            center,
             angle,
         })
     }
@@ -154,6 +158,15 @@ mod tests {
         assert!(Placement::fit(0.0, 0.0, 0.0, 10.0, 0.0).is_none());
         assert!(Placement::fit(0.0, 0.0, 10.0, -1.0, 0.0).is_none());
         assert!(Placement::fit(0.0, 0.0, f64::NAN, 10.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn fit_rejects_non_finite_rotation_and_center() {
+        for angle in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(Placement::fit(0.0, 0.0, 10.0, 10.0, angle).is_none());
+        }
+        assert!(Placement::fit(f64::MAX, 0.0, f64::MAX, 1.0, 0.0).is_none());
+        assert!(Placement::fit(0.0, f64::MAX, 1.0, f64::MAX, 0.0).is_none());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::painter::{TextAlign, TextBaseline, TextMetrics, approx_text_width};
 mod placement;
 mod wrap;
 
-pub use placement::TextPlacement;
+pub use placement::{TextOverflow, TextPlacement};
 pub use wrap::{layout_text_lines_into, text_paragraphs};
 
 /// Single-line spacing relative to the font's em size.
@@ -152,7 +152,8 @@ impl TextLayoutOptions {
 /// Newline-separated paragraphs are always retained. When wrapping is enabled,
 /// Unicode break positions take priority. Long tokens break between grapheme
 /// clusters. Spaces remain in the output. Protected punctuation and nonbreaking
-/// glue can form a group wider than the available width; the caller clips it.
+/// glue can form a group wider than the available width.
+/// The return value tells if a positioned line extends beyond the clip.
 ///
 /// Resolve `line_metrics` with [`TextLayoutOptions::line_metrics`] before this
 /// call. The caller can reuse the same value for height calculations.
@@ -174,13 +175,14 @@ pub fn layout_text_into(
         horizontal_padding: options.horizontal_padding,
         vertical_inset: options.vertical_inset,
     }
-    .layout_into(
+    .layout_with_overflow(
         TextFont::new(metrics, font_css, options.approx_char_width),
         line_metrics,
         text,
         options.wrap,
         out,
     )
+    .exceeds_clip
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@
 use crate::geometry::path::{Path, PathCmd, PointF};
 use crate::painter::{LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline};
 use crate::{Line, PixelRect};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -117,9 +118,10 @@ impl GridScene {
         painter.pop_clip();
     }
 
-    /// Append `above` passes after this scene's passes. Cloning a pass shares
-    /// its command buffer, so the result is cheap to build.
+    /// Append `above` passes after this scene's passes.
+    /// Keep this scene's viewport and clip the added passes to their own bounds.
     pub fn stack(&self, above: &GridScene) -> GridScene {
+        let above = above.with_viewport(self.clip);
         let mut passes = Vec::with_capacity(self.passes.len() + above.passes.len());
         passes.extend(self.passes.iter().cloned());
         passes.extend(above.passes.iter().cloned());
@@ -127,6 +129,30 @@ impl GridScene {
             clip: self.clip,
             passes,
         }
+    }
+
+    /// Use `viewport` as the outer clip. Keep the original clip for these passes.
+    pub fn with_viewport(&self, viewport: PixelRect) -> Cow<'_, Self> {
+        if self.clip == viewport {
+            return Cow::Borrowed(self);
+        }
+
+        let mut passes = Vec::new();
+        if self.clip.is_valid()
+            && viewport.is_valid()
+            && self.passes.iter().any(|pass| !pass.is_empty())
+            && let Some(clip) = self.clip.intersection(viewport)
+        {
+            // Use separate passes so the existing command buffers stay shared.
+            passes.reserve(self.passes.len() + 2);
+            passes.push(Rc::from([Primitive::Clip { rect: clip }]));
+            passes.extend(self.passes.iter().cloned());
+            passes.push(Rc::from([Primitive::EndClip]));
+        }
+        Cow::Owned(Self {
+            clip: viewport,
+            passes,
+        })
     }
 
     /// An empty scene with the same clip as this one.

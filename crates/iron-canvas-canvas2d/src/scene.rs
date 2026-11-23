@@ -124,10 +124,11 @@ impl RenderBackend for Canvas2dSceneBackend {
             .as_ref()
             .or(self.grid.as_ref())
             .expect("a grid image is staged or retained");
-        let overlay = if frame.overlay.passes.is_empty() {
+        let overlay = frame.overlay.with_viewport(frame.grid.clip);
+        let overlay = if overlay.passes.is_empty() {
             None
         } else {
-            Some(self.draw_scene(frame.overlay)?)
+            Some(self.draw_scene(&overlay)?)
         };
         // A frame without overlay paint needs no copy. Otherwise one composite
         // keeps the single visible publication below.

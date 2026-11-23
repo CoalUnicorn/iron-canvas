@@ -120,15 +120,18 @@ impl PixelRect {
         }
     }
 
-    /// True when this rect overlaps the canvas drawable area at all.
-    /// Pure pixel-space AABB test - used inside per-cell loops to skip cells
-    /// that fall off-canvas (notably when a frozen band is wider/taller than
-    /// the canvas itself).
+    /// True when this rectangle and the canvas share a positive area.
     pub fn intersects(&self, canvas: CanvasSize) -> bool {
-        f64::from(self.left()) < canvas.w
-            && self.right() > 0
-            && f64::from(self.top()) < canvas.h
-            && self.bottom() > 0
+        let left = f64::from(self.left());
+        let top = f64::from(self.top());
+        self.width > 0
+            && self.height > 0
+            && canvas.w > 0.0
+            && canvas.h > 0.0
+            && left < canvas.w
+            && left + f64::from(self.width) > 0.0
+            && top < canvas.h
+            && top + f64::from(self.height) > 0.0
     }
 
     pub fn as_f64_tuple(self) -> (f64, f64, f64, f64) {
@@ -238,6 +241,18 @@ mod tests {
         assert!(!rect(0, 0, 5, -1).is_valid());
         assert!(!rect(i32::MAX, 0, 1, 1).is_valid());
         assert!(!rect(0, i32::MAX, 1, 1).is_valid());
+    }
+
+    #[test]
+    fn canvas_overlap_requires_positive_area_on_both_sides() {
+        let canvas = CanvasSize { w: 8.0, h: 8.0 };
+        assert!(!rect(2, 2, 0, 3).intersects(canvas));
+        assert!(!rect(2, 2, 3, 0).intersects(canvas));
+        assert!(!rect(2, 2, -1, 3).intersects(canvas));
+        let crossing_origin = rect(-2, -2, 3, 3);
+        assert!(!crossing_origin.intersects(CanvasSize { w: 0.0, h: 8.0 }));
+        assert!(!crossing_origin.intersects(CanvasSize { w: 8.0, h: 0.0 }));
+        assert!(crossing_origin.intersects(CanvasSize { w: 0.5, h: 0.5 }));
     }
 
     #[test]

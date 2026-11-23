@@ -109,10 +109,11 @@ impl RenderBackend for NativeSceneBackend {
             .as_ref()
             .or(self.grid.as_ref())
             .expect("a grid image is staged or retained");
-        let overlay = if frame.overlay.passes.is_empty() {
+        let overlay = frame.overlay.with_viewport(frame.grid.clip);
+        let overlay = if overlay.passes.is_empty() {
             None
         } else {
-            let overlay = self.rasterize(frame.overlay)?;
+            let overlay = self.rasterize(&overlay)?;
             if overlay.width() != grid.width() || overlay.height() != grid.height() {
                 return Err(cairo::Error::InvalidSize);
             }

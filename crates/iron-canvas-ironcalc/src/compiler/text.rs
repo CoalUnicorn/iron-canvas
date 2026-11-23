@@ -109,7 +109,7 @@ pub(super) fn layout_cell_text(
     let font = &style.font;
     let size = f64::from(font.sz);
     let (css, metrics) = fonts.intern(style, measurements);
-    let overflows = TextPlacement {
+    let overflow = TextPlacement {
         bounds: rect,
         clip: rect,
         horizontal,
@@ -117,7 +117,7 @@ pub(super) fn layout_cell_text(
         horizontal_padding: CELL_PADDING,
         vertical_inset: TEXT_V_INSET_PX,
     }
-    .layout_into(
+    .layout_with_overflow(
         TextFont::new(measurements, &css, size),
         metrics,
         view.display_text,
@@ -129,7 +129,7 @@ pub(super) fn layout_cell_text(
         horizontal,
         size,
         metrics,
-        overflows,
+        overflows: overflow.exceeds_width || overflow.exceeds_clip,
     }
 }
 

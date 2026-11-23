@@ -2,10 +2,11 @@
 
 //! Check explicit painter state after clipping and external context changes.
 
-use iron_canvas_canvas2d::CanvasPainter;
+use iron_canvas_canvas2d::{Canvas2dSceneBackend, CanvasPainter};
 use iron_canvas_core::{
-    PixelRect, Point,
+    CanvasMetrics, CanvasSize, PixelRect, Point,
     painter::{Painter, TextAlign, TextBaseline, TextMetrics},
+    scene::{FrameChange, FrameScene, GridScene, RenderBackend, SceneBuilder},
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
@@ -42,6 +43,43 @@ fn rect() -> PixelRect {
 
 fn pixel(ctx: &CanvasRenderingContext2d) -> Vec<u8> {
     ctx.get_image_data(2.0, 2.0, 1.0, 1.0).unwrap().data().0
+}
+
+#[wasm_bindgen_test]
+fn retained_canvas_keeps_the_overlay_clip() {
+    let ctx = context();
+    let metrics = CanvasMetrics::new(CanvasSize { w: 8.0, h: 8.0 }, 1.0).unwrap();
+    let mut backend = Canvas2dSceneBackend::new(ctx.canvas().unwrap(), metrics).unwrap();
+    let mut grid = SceneBuilder::default();
+    grid.rect_fill(rect(), "#ffffff");
+    let grid = GridScene {
+        clip: rect(),
+        passes: vec![grid.finish()],
+    };
+    let mut overlay = SceneBuilder::default();
+    overlay.rect_fill(rect(), "#ff0000");
+    let overlay = GridScene {
+        clip: PixelRect {
+            top_left: Point { x: 1, y: 1 },
+            width: 3,
+            height: 3,
+        },
+        passes: vec![overlay.finish()],
+    };
+    let staged = backend.stage_frame(&grid).unwrap();
+    backend.commit_frame(staged).unwrap();
+    let frame = FrameScene {
+        grid: &grid,
+        overlay: &overlay,
+    };
+    let staged = backend
+        .stage_layers(&frame, FrameChange::OverlayOnly)
+        .unwrap();
+    backend.commit_frame(staged).unwrap();
+
+    assert_eq!(pixel(&ctx), [255, 0, 0, 255]);
+    let outside = ctx.get_image_data(4.0, 2.0, 1.0, 1.0).unwrap().data().0;
+    assert_eq!(outside, [255, 255, 255, 255]);
 }
 
 #[wasm_bindgen_test]
