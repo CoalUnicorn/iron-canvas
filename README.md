@@ -20,3 +20,5 @@ npm run build:wasm
 npm install
 npm run dev
 ```
+
+[Daily word worksheet](examples/wordle-web/README.md) for GitHub Pages.

@@ -2,10 +2,10 @@ use super::merge::MergeRows;
 use super::*;
 use crate::axis_sizes::round_extent;
 use iron_canvas_core::{
-    Axis, Point, Side,
+    Axis, AxisScroll, Point, Side,
     geometry::path::PointF,
     painter::{TextAlign, TextBaseline},
-    scene_geometry::{AxisError, GridGeometry, GridRange, sample_bands},
+    scene_geometry::{AxisBandOptions, AxisError, GridGeometry, GridRange, sample_viewport_bands},
 };
 use ironcalc_base::expressions::utils::number_to_column;
 use std::collections::HashSet;
@@ -72,8 +72,20 @@ pub(super) fn scrollable_pane(
         if frozen == last {
             return Ok(0);
         }
-        let bands = sample_bands(1, frozen, frozen, 0, pixels, 0, extent)
-            .map_err(|error| format!("invalid frozen band: {error:?}"))?;
+        let bands = sample_viewport_bands(
+            AxisBandOptions {
+                scroll: AxisScroll {
+                    first: 1,
+                    offset: 0,
+                },
+                last: frozen,
+                frozen,
+                origin: 0,
+                pixels,
+            },
+            extent,
+        )
+        .map_err(|error| format!("invalid frozen band: {error:?}"))?;
         Ok::<_, String>(pixels - bands.first().map_or(0, |band| band.extent))
     };
     Ok(ScrollablePane {
@@ -317,23 +329,31 @@ impl Attempt<'_, '_> {
         // the same width so the page includes the complete last column. Invalid
         // metrics keep the narrow fallback instead of failing the frame.
         let origin = header_origin(viewport.width, viewport.height, measured_header_width);
-        let rows = sample_bands(
-            first.row,
-            LAST_ROW,
-            frozen.rows,
-            origin.y,
-            viewport.height - origin.y,
-            viewport.scroll.offset_y,
+        let rows = sample_viewport_bands(
+            AxisBandOptions {
+                scroll: AxisScroll {
+                    first: first.row,
+                    offset: viewport.scroll.offset_y,
+                },
+                last: LAST_ROW,
+                frozen: frozen.rows,
+                origin: origin.y,
+                pixels: viewport.height - origin.y,
+            },
             |i| self.rounded_extent(Axis::Row, i).map(f64::from),
         )
         .map_err(|e| self.axis_error(first, Axis::Row, e))?;
-        let columns = sample_bands(
-            first.col,
-            LAST_COLUMN,
-            frozen.cols,
-            origin.x,
-            viewport.width - origin.x,
-            viewport.scroll.offset_x,
+        let columns = sample_viewport_bands(
+            AxisBandOptions {
+                scroll: AxisScroll {
+                    first: first.col,
+                    offset: viewport.scroll.offset_x,
+                },
+                last: LAST_COLUMN,
+                frozen: frozen.cols,
+                origin: origin.x,
+                pixels: viewport.width - origin.x,
+            },
             |i| self.rounded_extent(Axis::Column, i).map(f64::from),
         )
         .map_err(|e| self.axis_error(first, Axis::Column, e))?;
