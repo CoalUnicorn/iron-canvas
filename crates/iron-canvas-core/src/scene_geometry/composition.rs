@@ -509,14 +509,7 @@ impl GridGeometry {
         self.panes.iter().find_map(|pane| {
             let r = pane.rows.iter().find(|r| r.index == row)?;
             let c = pane.columns.iter().find(|c| c.index == col)?;
-            Some(PixelRect {
-                top_left: Point {
-                    x: c.start,
-                    y: r.start,
-                },
-                width: c.extent,
-                height: r.extent,
-            })
+            Some(PixelRect::from_axis(r, c))
         })
     }
 

@@ -296,7 +296,7 @@ impl Attempt<'_, '_> {
                             &mut passes.border,
                             self.context,
                             &mut self.colors,
-                            side.line(rect),
+                            rect.edge(side),
                             item,
                         );
                     }
@@ -307,7 +307,7 @@ impl Attempt<'_, '_> {
                     for (side, on_perimeter, item) in [left, right, top, bottom] {
                         if on_perimeter && item.is_none() {
                             passes.grid.stroke_line(
-                                side.line(rect),
+                                rect.edge(side),
                                 &self.context.theme.grid_color,
                                 1.0,
                             );

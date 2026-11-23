@@ -12,9 +12,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Span;
+use crate::geometry::Line;
 use crate::geometry::path::{Path, PointF};
 use crate::geometry::pixel_rect::PixelRect;
-use crate::geometry::prim::Line;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextAlign {

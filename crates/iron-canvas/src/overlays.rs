@@ -268,7 +268,7 @@ impl OverlayState {
                 };
                 header.rect_fill(rect, &theme.selection_fill);
                 header.stroke_line(
-                    side.line(rect),
+                    rect.edge(side),
                     &theme.selection_color,
                     HEADER_SELECTION_STROKE_WIDTH,
                 );

@@ -2,7 +2,7 @@ use std::fmt::{self, Display};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CanvasSize, geometry::prim::Point, scene_geometry::AxisCell};
+use super::{CanvasSize, Line, Point, Span};
 
 /// A rectangle in logical (CSS) pixels on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -24,6 +24,30 @@ impl PixelRect {
     }
     pub fn bottom(&self) -> i32 {
         self.top_left.y + self.height
+    }
+
+    /// Return the line along the specified edge.
+    pub fn edge(self, side: Side) -> Line {
+        let vertical = |x| Line::V {
+            x,
+            span: Span {
+                from: self.top(),
+                to: self.bottom(),
+            },
+        };
+        let horizontal = |y| Line::H {
+            span: Span {
+                from: self.left(),
+                to: self.right(),
+            },
+            y,
+        };
+        match side {
+            Side::Left => vertical(self.left()),
+            Side::Top => horizontal(self.top()),
+            Side::Right => vertical(self.right()),
+            Side::Bottom => horizontal(self.bottom()),
+        }
     }
 
     /// True when `point` is inside this half-open rectangle.
@@ -115,17 +139,50 @@ impl PixelRect {
             f64::from(self.height),
         )
     }
-    pub fn from_axis(row: &AxisCell, col: &AxisCell) -> Self {
-        Self {
-            top_left: Point {
-                x: col.start,
-                y: row.start,
-            },
-            width: col.extent,
-            height: row.extent,
+}
+
+/// Cardinal side of a rectangle.
+///
+/// Border paint uses [`PixelRect::edge`] to project the side onto a stroke
+/// segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl Side {
+    /// Return the line along this side of the rectangle.
+    pub fn line(self, rect: PixelRect) -> Line {
+        rect.edge(self)
+    }
+
+    /// All four sides in the renderer's explicit-stroke order.
+    ///
+    /// The order is observable where differently styled strokes overlap at a
+    /// corner, so border paint must preserve it.
+    pub const ALL: [Self; 4] = [Self::Left, Self::Top, Self::Right, Self::Bottom];
+
+    /// Position in a side-keyed array, in [`Side::ALL`] order.
+    pub const fn index(self) -> usize {
+        match self {
+            Side::Left => 0,
+            Side::Top => 1,
+            Side::Right => 2,
+            Side::Bottom => 3,
         }
     }
 }
+
+// `index` must agree with `ALL`.
+const _: () = {
+    assert!(matches!(Side::ALL[Side::Left.index()], Side::Left));
+    assert!(matches!(Side::ALL[Side::Top.index()], Side::Top));
+    assert!(matches!(Side::ALL[Side::Right.index()], Side::Right));
+    assert!(matches!(Side::ALL[Side::Bottom.index()], Side::Bottom));
+};
 
 /// Inline-CSS layout string (`left:Xpx;top:Ypx;width:Wpx;height:Hpx;`),
 /// useful for setting a Leptos element's `style` attribute.

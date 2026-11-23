@@ -1,5 +1,8 @@
 //! Bounded axis sampling for a model-independent grid viewport.
+mod axis;
 mod composition;
+
+pub use axis::{Axis, AxisCell};
 pub use composition::*;
 
 /// One grid coordinate. Both axes are 1-based; no sheet identity is stored.
@@ -7,13 +10,6 @@ pub use composition::*;
 pub struct CellCoord {
     pub row: i32,
     pub col: i32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AxisCell {
-    pub index: i32,
-    pub start: i32,
-    pub extent: i32,
 }
 
 #[derive(Debug, PartialEq)]

@@ -79,11 +79,11 @@ impl BorderPaint for Border {
             (Side::Bottom, &self.bottom),
         ] {
             if let Some(item) = item {
-                paint_border_stroke(out, context, colors, side.line(rect), item);
+                paint_border_stroke(out, context, colors, rect.edge(side), item);
             } else if (side == Side::Top && grid_edges.top)
                 || (side == Side::Left && grid_edges.left)
             {
-                grid.stroke_line(side.line(rect), &context.theme.grid_color, 1.0);
+                grid.stroke_line(rect.edge(side), &context.theme.grid_color, 1.0);
             }
         }
     }

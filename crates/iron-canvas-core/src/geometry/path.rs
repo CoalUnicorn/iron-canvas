@@ -1,6 +1,6 @@
 //! Float-precision path geometry for shape rendering.
 //!
-//! Grid geometry stays integer ([`Point`](super::prim::Point), `PixelRect`,
+//! Grid geometry stays integer ([`Point`](super::Point), `PixelRect`,
 //! `Line`, `Span`). Shape paths use this module's [`PointF`] and [`PathCmd`],
 //! so a curve reaches the backend as a curve instead of a rounded polygon.
 //! [`Path`] borrows a command slice: static shape definitions borrow static
@@ -9,23 +9,7 @@
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-/// A point in logical pixels (Y-down) with float precision.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct PointF {
-    pub x: f64,
-    pub y: f64,
-}
-
-impl PointF {
-    pub const fn new(x: f64, y: f64) -> Self {
-        Self { x, y }
-    }
-
-    /// Both coordinates are finite.
-    pub fn is_finite(&self) -> bool {
-        self.x.is_finite() && self.y.is_finite()
-    }
-}
+pub use super::PointF;
 
 /// One circular arc: centre, radius, start angle, and signed sweep.
 ///
