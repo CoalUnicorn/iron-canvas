@@ -6,20 +6,21 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_bindgen::prelude::*;
-use web_sys::{
-    CanvasGradient, CanvasRenderingContext2d, OffscreenCanvasRenderingContext2d, js_sys,
-};
+use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+use web_sys::{CanvasRenderingContext2d, OffscreenCanvasRenderingContext2d, js_sys};
 
 use iron_canvas_core::geometry::{
-    path::{Path, PathCmd, PointF},
-    pixel_rect::PixelRect,
-    prim::{Line, Span},
+    Line, PixelRect, PointF, Span,
+    path::{Path, PathCmd},
 };
 use iron_canvas_core::painter::{
     DASHED_RECT_PATTERN, FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle,
     TextAlign, TextBaseline, TextMetrics, approx_text_width, parse_font_size_px,
 };
+
+mod context;
+
+use context::Context2d;
 
 // Private `console.warn` binding — zero IronCalc, kept local so this crate
 // does not depend on the crate-private `wasm` diagnostics of the former web
@@ -68,84 +69,6 @@ fn snap_stroke_cross(coord: f64, width: f64) -> f64 {
     }
 }
 
-/// Canvas `lineCap` value for a [`LineCap`].
-fn cap_str(cap: LineCap) -> &'static str {
-    match cap {
-        LineCap::Butt => "butt",
-        LineCap::Round => "round",
-        LineCap::Square => "square",
-    }
-}
-
-/// Canvas `lineJoin` value for a [`LineJoin`].
-fn join_str(join: LineJoin) -> &'static str {
-    match join {
-        LineJoin::Miter => "miter",
-        LineJoin::Round => "round",
-        LineJoin::Bevel => "bevel",
-    }
-}
-
-enum Context2d {
-    Window(CanvasRenderingContext2d),
-    Worker(OffscreenCanvasRenderingContext2d),
-}
-
-// The browser gives these contexts distinct types with the same drawing
-// methods. Keep the paths, text, and pixel rules in one painter.
-macro_rules! canvas_methods {
-    ($(fn $method:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $out:ty)?;)*) => {
-        impl Context2d {
-            $(
-                fn $method(&self, $($arg: $ty),*) $(-> $out)? {
-                    match self {
-                        Self::Window(context) => context.$method($($arg),*),
-                        Self::Worker(context) => context.$method($($arg),*),
-                    }
-                }
-            )*
-        }
-    };
-}
-
-canvas_methods! {
-    fn begin_path();
-    fn move_to(x: f64, y: f64);
-    fn line_to(x: f64, y: f64);
-    fn quadratic_curve_to(x1: f64, y1: f64, x: f64, y: f64);
-    fn bezier_curve_to(x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64);
-    fn arc_with_anticlockwise(x: f64, y: f64, radius: f64, start: f64, end: f64, ccw: bool) -> Result<(), JsValue>;
-    fn arc(x: f64, y: f64, radius: f64, start: f64, end: f64) -> Result<(), JsValue>;
-    fn close_path();
-    fn set_font(font: &str);
-    fn text_baseline() -> String;
-    fn set_text_baseline(baseline: &str);
-    fn set_text_align(align: &str);
-    fn measure_text(text: &str) -> Result<web_sys::TextMetrics, JsValue>;
-    fn fill_text(text: &str, x: f64, y: f64) -> Result<(), JsValue>;
-    fn set_fill_style_str(color: &str);
-    fn fill_rect(x: f64, y: f64, width: f64, height: f64);
-    fn create_linear_gradient(x1: f64, y1: f64, x2: f64, y2: f64) -> CanvasGradient;
-    fn set_fill_style_canvas_gradient(gradient: &CanvasGradient);
-    fn fill();
-    fn save();
-    fn set_stroke_style_str(color: &str);
-    fn set_line_width(width: f64);
-    fn set_line_cap(cap: &str);
-    fn set_line_join(join: &str);
-    fn set_miter_limit(limit: f64);
-    fn set_line_dash(dash: &JsValue) -> Result<(), JsValue>;
-    fn stroke();
-    fn restore();
-    fn clear_rect(x: f64, y: f64, width: f64, height: f64);
-    fn stroke_rect(x: f64, y: f64, width: f64, height: f64);
-    fn rect(x: f64, y: f64, width: f64, height: f64);
-    fn clip();
-    fn set_transform(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> Result<(), JsValue>;
-    fn scale(x: f64, y: f64) -> Result<(), JsValue>;
-    fn set_image_smoothing_enabled(enabled: bool);
-}
-
 pub struct CanvasPainter {
     ctx: Context2d,
     clip_depth: Cell<u32>,
@@ -154,14 +77,14 @@ pub struct CanvasPainter {
 impl CanvasPainter {
     pub fn new(ctx: CanvasRenderingContext2d) -> Self {
         Self {
-            ctx: Context2d::Window(ctx),
+            ctx: Context2d::Html(ctx),
             clip_depth: Cell::new(0),
         }
     }
 
     pub fn from_offscreen(ctx: OffscreenCanvasRenderingContext2d) -> Self {
         Self {
-            ctx: Context2d::Worker(ctx),
+            ctx: Context2d::Offscreen(ctx),
             clip_depth: Cell::new(0),
         }
     }
@@ -195,6 +118,15 @@ impl CanvasPainter {
                 PathCmd::Close => self.ctx.close_path(),
             }
         }
+    }
+
+    fn stroke_segment(&self, from: PointF, to: PointF, color: &str, width: f64) {
+        self.ctx.set_stroke_style_str(color);
+        self.ctx.set_line_width(width);
+        self.ctx.begin_path();
+        self.ctx.move_to(from.x, from.y);
+        self.ctx.line_to(to.x, to.y);
+        self.ctx.stroke();
     }
 }
 
@@ -292,8 +224,16 @@ impl Painter for CanvasPainter {
         self.ctx.save();
         self.ctx.set_stroke_style_str(color);
         self.ctx.set_line_width(style.width);
-        self.ctx.set_line_cap(cap_str(style.cap));
-        self.ctx.set_line_join(join_str(style.join));
+        self.ctx.set_line_cap(match style.cap {
+            LineCap::Butt => "butt",
+            LineCap::Round => "round",
+            LineCap::Square => "square",
+        });
+        self.ctx.set_line_join(match style.join {
+            LineJoin::Miter => "miter",
+            LineJoin::Round => "round",
+            LineJoin::Bevel => "bevel",
+        });
         self.ctx.set_miter_limit(style.miter_limit);
         let dash = js_sys::Array::from_iter(style.dash.iter().copied().map(JsValue::from_f64));
         let _ = self.ctx.set_line_dash(&dash);
@@ -347,31 +287,26 @@ impl Painter for CanvasPainter {
 
     fn stroke_hline(&self, span: Span, y: f64, color: &str, width: f64) {
         let y = snap_stroke_cross(y, width);
-        self.ctx.set_stroke_style_str(color);
-        self.ctx.set_line_width(width);
-        self.ctx.begin_path();
-        self.ctx.move_to(f64::from(span.from), y);
-        self.ctx.line_to(f64::from(span.to), y);
-        self.ctx.stroke();
+        self.stroke_segment(
+            PointF::new(f64::from(span.from), y),
+            PointF::new(f64::from(span.to), y),
+            color,
+            width,
+        );
     }
 
     fn stroke_vline(&self, x: f64, span: Span, color: &str, width: f64) {
         let x = snap_stroke_cross(x, width);
-        self.ctx.set_stroke_style_str(color);
-        self.ctx.set_line_width(width);
-        self.ctx.begin_path();
-        self.ctx.move_to(x, f64::from(span.from));
-        self.ctx.line_to(x, f64::from(span.to));
-        self.ctx.stroke();
+        self.stroke_segment(
+            PointF::new(x, f64::from(span.from)),
+            PointF::new(x, f64::from(span.to)),
+            color,
+            width,
+        );
     }
 
     fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: &str, width: f64) {
-        self.ctx.set_stroke_style_str(color);
-        self.ctx.set_line_width(width);
-        self.ctx.begin_path();
-        self.ctx.move_to(x1, y);
-        self.ctx.line_to(x2, y);
-        self.ctx.stroke();
+        self.stroke_segment(PointF::new(x1, y), PointF::new(x2, y), color, width);
     }
 
     fn push_clip(&self, rect: PixelRect) {

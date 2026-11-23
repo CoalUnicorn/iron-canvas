@@ -1,16 +1,17 @@
 #![cfg(target_arch = "wasm32")]
 
-//! Check explicit painter state after clipping and external context changes.
+//! Check painter state and frame output in a browser.
 
 use iron_canvas_canvas2d::{Canvas2dSceneBackend, CanvasPainter, OffscreenSceneBackend};
 use iron_canvas_core::{
     CanvasMetrics, CanvasSize, PixelRect, Point,
+    geometry::{Line, PointF, Span},
     painter::{Painter, TextAlign, TextBaseline, TextMetrics},
     scene::{FrameChange, FrameScene, GridScene, RenderBackend, SceneBuilder},
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -52,6 +53,169 @@ fn fill_scene(bounds: PixelRect, color: &str) -> GridScene {
         clip: rect(),
         passes: vec![builder.finish()],
     }
+}
+
+fn draw_bitmap(ctx: &CanvasRenderingContext2d, bitmap: ImageBitmap) {
+    ctx.set_global_composite_operation("copy").unwrap();
+    ctx.draw_image_with_image_bitmap(&bitmap, 0.0, 0.0).unwrap();
+    bitmap.close();
+}
+
+#[wasm_bindgen_test]
+fn offscreen_bitmap_matches_page_composition_for_layer_updates() {
+    let mut grid = SceneBuilder::default();
+    grid.rect_fill(PixelRect { width: 7, ..rect() }, "rgba(16,33,117,0.1)");
+    grid.stroke_line(
+        Line::V {
+            x: 6,
+            span: Span { from: 1, to: 6 },
+        },
+        "navy",
+        1.0,
+    );
+    grid.fill_text(
+        "a",
+        PointF::new(2.5, 5.5),
+        "6px monospace",
+        "black",
+        TextAlign::Center,
+        TextBaseline::Alphabetic,
+    );
+    let grid = GridScene {
+        clip: rect(),
+        passes: vec![grid.finish()],
+    };
+    let mut overlay = SceneBuilder::default();
+    overlay.rect_fill(rect(), "rgba(5,12,75,0.32)");
+    overlay.rect_fill(rect(), "rgba(10,15,18,0.21)");
+    let overlay = GridScene {
+        clip: PixelRect {
+            width: 4,
+            height: 4,
+            ..rect()
+        },
+        passes: vec![overlay.finish()],
+    };
+    let mut fractional_clip_overlay = overlay.clone();
+    fractional_clip_overlay.clip.width = 5;
+    fractional_clip_overlay.clip.height = 5;
+    let updated_overlay = fill_scene(
+        PixelRect {
+            height: 3,
+            ..rect()
+        },
+        "rgba(225,0,20,0.5)",
+    );
+    let empty_overlay = grid.empty_like();
+
+    for dpr in [1.0, 1.25, 1.5] {
+        let metrics = CanvasMetrics::new(CanvasSize { w: 8.0, h: 8.0 }, dpr).unwrap();
+        let page_context = context();
+        let mut page = Canvas2dSceneBackend::new(page_context.canvas().unwrap(), metrics).unwrap();
+        let bitmap_context = context();
+        let (width, height) = metrics.backing_size();
+        let canvas = bitmap_context.canvas().unwrap();
+        canvas.set_width(width);
+        canvas.set_height(height);
+        let mut offscreen = OffscreenSceneBackend::new(metrics).unwrap();
+
+        for (change, overlay, fractional_clip) in [
+            (FrameChange::Full, &overlay, false),
+            (FrameChange::OverlayOnly, &fractional_clip_overlay, true),
+            (FrameChange::OverlayOnly, &updated_overlay, false),
+            (FrameChange::OverlayOnly, &empty_overlay, false),
+        ] {
+            let frame = FrameScene {
+                grid: &grid,
+                overlay,
+            };
+            let staged = page.stage_layers(&frame, change).unwrap();
+            page.commit_frame(staged).unwrap();
+            let staged = offscreen.stage_layers(&frame, change).unwrap();
+            let bitmap = offscreen.commit_bitmap(staged).unwrap();
+            assert_eq!((bitmap.width(), bitmap.height()), (width, height));
+            draw_bitmap(&bitmap_context, bitmap);
+
+            let read_pixels = |ctx: &CanvasRenderingContext2d| {
+                ctx.get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
+                    .unwrap()
+                    .data()
+                    .0
+            };
+            let edge = f64::from(overlay.clip.width) * dpr;
+            let pixels = read_pixels(&bitmap_context);
+            let expected = read_pixels(&page_context);
+            for (index, (bitmap, page)) in pixels
+                .chunks_exact(4)
+                .zip(expected.chunks_exact(4))
+                .enumerate()
+            {
+                let x = index as u32 % width;
+                let y = index as u32 / width;
+                let boundary = edge as u32;
+                // Chromium can use different coverage for a clip edge inside
+                // a pixel. Check every pixel outside those two edges.
+                if fractional_clip
+                    && edge.fract() != 0.0
+                    && ((x == boundary && y <= boundary) || (y == boundary && x <= boundary))
+                {
+                    continue;
+                }
+                assert_eq!(bitmap, page, "DPR {dpr}, {change:?}, pixel ({x}, {y})");
+            }
+        }
+    }
+}
+
+#[wasm_bindgen_test]
+fn offscreen_reuses_the_committed_grid_after_surface_and_bitmap_transfers() {
+    let metrics = CanvasMetrics::new(CanvasSize { w: 8.0, h: 8.0 }, 1.0).unwrap();
+    let mut offscreen = OffscreenSceneBackend::new(metrics).unwrap();
+    let grid = fill_scene(rect(), "red");
+    let empty = grid.empty_like();
+    let staged = offscreen.stage_frame(&grid).unwrap();
+    assert!(offscreen.stage_overlay(&empty).is_err());
+    offscreen.commit_frame(staged).unwrap();
+    let canvas = context();
+    draw_bitmap(
+        &canvas,
+        offscreen
+            .surface()
+            .unwrap()
+            .transfer_to_image_bitmap()
+            .unwrap(),
+    );
+    assert_eq!(pixel(&canvas), [255, 0, 0, 255]);
+
+    // A full frame staged for later can neither replace the retained grid
+    // nor make an overlay-only frame replay the supplied grid commands.
+    let other_grid = fill_scene(rect(), "blue");
+    let _uncommitted = offscreen.stage_frame(&other_grid).unwrap();
+    let frame = FrameScene {
+        grid: &other_grid,
+        overlay: &empty,
+    };
+    let staged = offscreen
+        .stage_layers(&frame, FrameChange::OverlayOnly)
+        .unwrap();
+    draw_bitmap(&canvas, offscreen.commit_bitmap(staged).unwrap());
+    assert!(offscreen.surface().is_none());
+    assert_eq!(pixel(&canvas), [255, 0, 0, 255]);
+
+    let staged = offscreen.stage_overlay(&empty).unwrap();
+    draw_bitmap(&canvas, offscreen.commit_bitmap(staged).unwrap());
+    assert_eq!(pixel(&canvas), [255, 0, 0, 255]);
+}
+
+#[wasm_bindgen_test]
+fn offscreen_commit_rejects_a_frame_for_different_metrics() {
+    let size = CanvasSize { w: 8.0, h: 8.0 };
+    let mut source = OffscreenSceneBackend::new(CanvasMetrics::new(size, 1.0).unwrap()).unwrap();
+    let mut target = OffscreenSceneBackend::new(CanvasMetrics::new(size, 1.25).unwrap()).unwrap();
+    let grid = fill_scene(rect(), "red");
+    let staged = source.stage_frame(&grid).unwrap();
+    assert!(target.commit_bitmap(staged).is_err());
+    assert!(target.stage_overlay(&grid.empty_like()).is_err());
 }
 
 #[wasm_bindgen_test]
