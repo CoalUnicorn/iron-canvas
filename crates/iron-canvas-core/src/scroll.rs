@@ -4,6 +4,8 @@
 //! removed from the start of that cell. The geometry stays outside this
 //! module. Callers supply rounded extents through [`AxisExtents`].
 
+use std::ops::Range;
+
 use crate::scene_geometry::CellCoord;
 
 mod run_axis;
@@ -87,7 +89,8 @@ impl ScrollPosition {
 }
 
 /// Legal scrolling indices on one axis. `first` follows the frozen band.
-/// The window is empty when `first > last`.
+/// The window is empty when `first > last`. A first index of zero also
+/// represents an empty window when all `i32::MAX` indices are frozen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScrollAxisWindow {
     pub first: i32,
@@ -101,6 +104,11 @@ impl ScrollAxisWindow {
 
     /// Build the window after `frozen` frozen indices.
     pub const fn after_frozen(frozen: i32, last: i32) -> Self {
+        if frozen == i32::MAX && last == i32::MAX {
+            // There is no index after the last cell. Keep the last index
+            // for normalization and use zero to mark the empty window.
+            return Self::new(0, last);
+        }
         Self {
             first: frozen.saturating_add(1),
             last,
@@ -108,15 +116,26 @@ impl ScrollAxisWindow {
     }
 
     pub const fn is_empty(self) -> bool {
-        self.first > self.last
+        self.first > self.last || (self.first == 0 && self.last == i32::MAX)
     }
 
     /// Pixels of scrolling content inside this window.
     pub fn scrolling_extent(self, extents: &impl AxisExtents) -> i64 {
+        let bounds = self.pixel_bounds(extents);
+        (bounds.end - bounds.start).max(0)
+    }
+
+    fn pixel_bounds(self, extents: &impl AxisExtents) -> Range<i64> {
         if self.is_empty() {
-            return 0;
+            return 0..0;
         }
-        (extents.total_extent() - extents.extent_before(self.first)).max(0)
+        let start = extents.extent_before(self.first);
+        // Use the full extent when there is no index after the last cell.
+        let end = match self.last.checked_add(1) {
+            Some(next) => extents.extent_before(next),
+            None => extents.total_extent(),
+        };
+        start..end
     }
 
     /// Clamp a requested axis position to a legal cell and offset.
@@ -176,11 +195,16 @@ impl ScrollAxisWindow {
     /// Find the cell and offset at a pixel distance from the start of the window.
     ///
     /// If the lookup has no cell, return the first window index at offset zero.
+    /// When all `i32::MAX` indices are frozen, return the last index.
     pub fn position_at_distance(self, distance: i64, extents: &impl AxisExtents) -> AxisScroll {
         match extents.locate(distance, self) {
             Some((first, offset)) => AxisScroll { first, offset },
             None => AxisScroll {
-                first: self.first,
+                first: if self.first == 0 && self.is_empty() {
+                    self.last
+                } else {
+                    self.first
+                },
                 offset: 0,
             },
         }
@@ -209,8 +233,9 @@ pub struct AxisScroll {
 ///
 /// Indices are one-based and inclusive. `extent` returns zero for a hidden
 /// index. `extent_before` returns the sum before `index`, so it can span many
-/// cells without a per-index loop. `locate` returns the cell that contains a
-/// distance inside `window`. The distance is relative to `window.first`.
+/// cells without a per-index loop. Past the last index, this sum is the total
+/// extent. `locate` returns the cell that contains a distance inside `window`.
+/// The distance is relative to `window.first`.
 pub trait AxisExtents {
     fn default_extent(&self) -> i32;
     fn extent(&self, index: i32) -> i32;

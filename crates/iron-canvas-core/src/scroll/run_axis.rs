@@ -82,20 +82,22 @@ impl RunAxis {
         }
         let mut resolved = Vec::with_capacity(runs.len().saturating_mul(2).max(1));
         let mut prefix = 0_i64;
-        let mut cursor = 1_i32;
+        // Store the last covered index so a run can end at `i32::MAX`.
+        let mut previous_last = 0;
         for (run, extent) in runs.iter().enumerate() {
-            let valid = extent.first >= cursor
+            let valid = extent.first > previous_last
                 && extent.last >= extent.first
                 && extent.last <= last_index
                 && extent.extent >= 0;
             if !valid {
                 return Err(RunAxisError::InvalidRun { run });
             }
-            if cursor < extent.first {
+            let first_missing = previous_last + 1;
+            if first_missing < extent.first {
                 push_run(
                     &mut resolved,
                     &mut prefix,
-                    cursor,
+                    first_missing,
                     extent.first - 1,
                     default_extent,
                 )?;
@@ -107,13 +109,13 @@ impl RunAxis {
                 extent.last,
                 extent.extent,
             )?;
-            cursor = extent.last.checked_add(1).ok_or(RunAxisError::Overflow)?;
+            previous_last = extent.last;
         }
-        if cursor <= last_index {
+        if previous_last < last_index {
             push_run(
                 &mut resolved,
                 &mut prefix,
-                cursor,
+                previous_last + 1,
                 last_index,
                 default_extent,
             )?;
@@ -203,7 +205,10 @@ impl AxisExtents for RunAxis {
         if index <= 1 {
             return 0;
         }
-        let last = (index - 1).min(self.last_index);
+        if index > self.last_index {
+            return self.total;
+        }
+        let last = index - 1;
         let Some(run) = self.run_at(last) else {
             return self.total;
         };
@@ -216,15 +221,11 @@ impl AxisExtents for RunAxis {
     }
 
     fn locate(&self, distance: i64, window: ScrollAxisWindow) -> Option<(i32, i32)> {
-        if window.is_empty() {
+        let bounds = window.pixel_bounds(self);
+        if bounds.is_empty() {
             return None;
         }
-        let start = self.extent_before(window.first);
-        let end = self.extent_before(window.last.saturating_add(1));
-        if end <= start {
-            return None;
-        }
-        let target = start + distance.clamp(0, end - start - 1);
+        let target = bounds.start + distance.clamp(0, bounds.end - bounds.start - 1);
         let position = self
             .runs
             .partition_point(|run| run.prefix <= target)

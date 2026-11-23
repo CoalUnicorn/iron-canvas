@@ -142,6 +142,61 @@ fn distance_lookup_without_a_cell_returns_the_window_start() {
 }
 
 #[test]
+fn scroll_window_stops_at_its_last_index() {
+    let axis = RunAxis::from_runs(10, 10, &[]).unwrap();
+    let window = window(3, 5);
+    assert_eq!(window.scrolling_extent(&axis), 30);
+    assert_eq!(axis.locate(30, window), Some((5, 9)));
+    assert_eq!(
+        window.clamp_end(5, 9, &axis, 20),
+        AxisScroll {
+            first: 4,
+            offset: 0
+        }
+    );
+}
+
+#[test]
+fn scroll_window_includes_the_largest_index() {
+    let last = i32::MAX;
+    let window = window(last, last);
+    let default_axis = RunAxis::from_runs(10, last, &[]).unwrap();
+    assert_eq!(window.scrolling_extent(&default_axis), 10);
+    assert_eq!(default_axis.locate(9, window), Some((last, 9)));
+
+    let run = ExtentRun {
+        first: last,
+        last,
+        extent: 20,
+    };
+    let axis = RunAxis::from_runs(10, last, &[run]).unwrap();
+    assert_eq!(window.scrolling_extent(&axis), 20);
+    assert_eq!(axis.locate(19, window), Some((last, 19)));
+    assert_eq!(
+        RunAxis::from_runs(10, last, &[run, run]),
+        Err(RunAxisError::InvalidRun { run: 1 })
+    );
+
+    let frozen = ScrollAxisWindow::after_frozen(last, last);
+    assert!(frozen.is_empty());
+    assert_eq!(frozen.scrolling_extent(&axis), 0);
+    assert_eq!(
+        frozen.position_at_distance(0, &axis),
+        AxisScroll {
+            first: last,
+            offset: 0
+        }
+    );
+    assert_eq!(
+        frozen.normalize(last, 9, &axis),
+        AxisScroll {
+            first: last,
+            offset: 0
+        }
+    );
+}
+
+#[test]
 fn end_limit_keeps_the_last_cell_at_the_pane_edge() {
     let axis = TestAxis(vec![10; 10]);
     assert_eq!(
