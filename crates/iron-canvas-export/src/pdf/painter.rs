@@ -13,10 +13,10 @@ use std::cell::{Cell, Ref, RefCell};
 use std::fmt;
 use std::io::Write as _;
 
-use iron_canvas_core::geometry::constants::DASHED_RECT_PATTERN;
-use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, arc_to_cubics, quad_to_cubic};
+use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, quad_to_cubic};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
 use iron_canvas_core::geometry::prim::{Line, Span};
+use iron_canvas_core::painter::DASHED_RECT_PATTERN;
 use iron_canvas_core::painter::{
     FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
     TextMetrics, parse_font_size_px,
@@ -216,7 +216,7 @@ impl PdfPainter {
                         }
                         Some(_) => {}
                     }
-                    arc_to_cubics(*spec, |c1, c2, end| {
+                    spec.for_each_cubic(|c1, c2, end| {
                         self.emit(format_args!(
                             "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c\n",
                             c1.x, c1.y, c2.x, c2.y, end.x, end.y

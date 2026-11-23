@@ -6,8 +6,11 @@
 
 use crate::geometry::pixel_rect::PixelRect;
 use crate::painter::{TextAlign, TextBaseline, TextMetrics, approx_text_width};
-use unicode_linebreak::{BreakClass, break_property, linebreaks};
-use unicode_segmentation::UnicodeSegmentation;
+mod placement;
+mod wrap;
+
+pub use placement::TextPlacement;
+pub use wrap::{layout_text_lines_into, text_paragraphs};
 
 /// Single-line spacing relative to the font's em size.
 pub const LINE_HEIGHT_FACTOR: f64 = 1.2;
@@ -74,6 +77,44 @@ pub struct TextLine {
     pub width: f64,
 }
 
+/// A borrowed font and its measurement backend.
+#[derive(Clone, Copy)]
+pub struct TextFont<'a> {
+    metrics: &'a dyn TextMetrics,
+    css: &'a str,
+    size_px: f64,
+}
+
+impl<'a> TextFont<'a> {
+    /// Use `size_px` when the backend cannot measure the selected font.
+    pub fn new(metrics: &'a dyn TextMetrics, css: &'a str, size_px: f64) -> Self {
+        Self {
+            metrics,
+            css,
+            size_px,
+        }
+    }
+
+    /// Resolve the line box for this font.
+    pub fn line_metrics(self, line_height_factor: f64) -> TextLineMetrics {
+        TextLineMetrics::resolve(self.metrics, self.css, self.size_px, line_height_factor)
+    }
+
+    /// Wrap text into reusable line storage.
+    pub fn wrap_into(self, text: &str, wrap: bool, width: f64, out: &mut Vec<TextLine>) {
+        wrap::wrap_into(self, text, wrap, width, out);
+    }
+
+    fn measure(self, text: &str) -> f64 {
+        let width = self.metrics.measure_text_width(text, self.css);
+        if width.is_finite() && width >= 0.0 {
+            width
+        } else {
+            approx_text_width(self.size_px, text)
+        }
+    }
+}
+
 /// Resolved inputs for wrapping, positioning, and overflow detection.
 ///
 /// `bounds` controls wrapping and alignment. `clip` may be a smaller visible
@@ -102,12 +143,7 @@ impl TextLayoutOptions {
     /// Reuse the result for [`layout_text_into`] and for a later
     /// [`TextLineMetrics::block_height`] call. Do not resolve it again.
     pub fn line_metrics(&self, metrics: &dyn TextMetrics, font_css: &str) -> TextLineMetrics {
-        TextLineMetrics::resolve(
-            metrics,
-            font_css,
-            self.font_size_px,
-            self.line_height_factor,
-        )
+        TextFont::new(metrics, font_css, self.font_size_px).line_metrics(self.line_height_factor)
     }
 }
 
@@ -130,249 +166,27 @@ pub fn layout_text_into(
     options: TextLayoutOptions,
     out: &mut Vec<TextLine>,
 ) -> bool {
-    let usable_w = f64::from(options.bounds.width) - 2.0 * options.horizontal_padding;
-    layout_text_lines_into(
-        metrics,
-        font_css,
+    TextPlacement {
+        bounds: options.bounds,
+        clip: options.clip,
+        horizontal: options.horizontal,
+        vertical: options.vertical,
+        horizontal_padding: options.horizontal_padding,
+        vertical_inset: options.vertical_inset,
+    }
+    .layout_into(
+        TextFont::new(metrics, font_css, options.approx_char_width),
+        line_metrics,
         text,
         options.wrap,
-        usable_w,
-        options.approx_char_width,
         out,
-    );
-    position_lines(out, options, line_metrics);
-    lines_escape_clip(out, usable_w, options.clip, line_metrics.height)
-}
-
-fn position_lines(lines: &mut [TextLine], options: TextLayoutOptions, metrics: TextLineMetrics) {
-    let rect = options.bounds;
-    let font_box_height = metrics.height;
-    let line_spacing = metrics.advance;
-    let right = rect.right();
-    let bottom = rect.bottom();
-    let center_x = f64::from(rect.left()) + f64::from(rect.width) / 2.0;
-    let center_y = f64::from(rect.top()) + f64::from(rect.height) / 2.0;
-    let line_count = lines.len() as f64;
-    for (i, line) in lines.iter_mut().enumerate() {
-        let i_f = i as f64;
-        let tw = line.width;
-        line.center_x = match options.horizontal {
-            TextAlign::End => f64::from(right) - options.horizontal_padding - tw / 2.0,
-            TextAlign::Center => center_x,
-            TextAlign::Start => f64::from(rect.left()) + options.horizontal_padding + tw / 2.0,
-        };
-        line.center_y = match options.vertical {
-            TextVerticalAlign::Bottom => {
-                f64::from(bottom) - font_box_height / 2.0 - options.vertical_inset
-                    + (i_f - line_count + 1.0) * line_spacing
-            }
-            TextVerticalAlign::Center => center_y + (i_f + (1.0 - line_count) / 2.0) * line_spacing,
-            TextVerticalAlign::Top => {
-                f64::from(rect.top())
-                    + font_box_height / 2.0
-                    + options.vertical_inset
-                    + i_f * line_spacing
-            }
-        };
-    }
-}
-
-fn lines_escape_clip(lines: &[TextLine], usable_w: f64, rect: PixelRect, line_height: f64) -> bool {
-    let half_line = line_height / 2.0;
-    let left = f64::from(rect.left());
-    let right = f64::from(rect.right());
-    let top = f64::from(rect.top());
-    let bottom = f64::from(rect.bottom());
-    lines.iter().any(|line| {
-        line.width > usable_w
-            || line.center_x - line.width / 2.0 < left
-            || line.center_x + line.width / 2.0 > right
-            || line.center_y - half_line < top
-            || line.center_y + half_line > bottom
-    })
-}
-
-/// Split mandatory separators, including CRLF as one separator. Keep empty lines.
-pub fn text_paragraphs(text: &str) -> impl Iterator<Item = &str> {
-    let mut remaining = Some(text);
-    std::iter::from_fn(move || {
-        let text = remaining.take()?;
-        for (index, ch) in text.char_indices() {
-            if matches!(
-                break_property(ch as u32),
-                BreakClass::Mandatory
-                    | BreakClass::CarriageReturn
-                    | BreakClass::LineFeed
-                    | BreakClass::NextLine
-            ) {
-                let mut end = index + ch.len_utf8();
-                if ch == '\r' && text[end..].starts_with('\n') {
-                    end += 1;
-                }
-                remaining = Some(&text[end..]);
-                return Some(&text[..index]);
-            }
-        }
-        Some(text)
-    })
-}
-
-// Emergency breaks relax word boundaries, but keep punctuation and glue intact.
-// Inspect whole graphemes so a combining mark cannot hide the base character.
-fn emergency_break(left: &str, right: &str) -> bool {
-    use BreakClass::*;
-    let glued = |ch: char| matches!(break_property(ch as u32), NonBreakingGlue | WordJoiner);
-    !left.chars().chain(right.chars()).any(glued)
-        && !left
-            .chars()
-            .any(|ch| matches!(break_property(ch as u32), OpenPunctuation | Quotation))
-        && !right.chars().any(|ch| {
-            matches!(
-                break_property(ch as u32),
-                ClosePunctuation
-                    | CloseParenthesis
-                    | Exclamation
-                    | Inseparable
-                    | NonStarter
-                    | ConditionalJapaneseStarter
-                    | InfixSeparator
-                    | Symbol
-                    | Hyphen
-                    | After
-                    | Quotation
-            )
-        })
-}
-
-/// Split and wrap text without placement. Keep line strings in the output
-/// storage so callers can use it for the next cell.
-pub fn layout_text_lines_into(
-    metrics: &dyn TextMetrics,
-    font_css: &str,
-    text: &str,
-    wrap: bool,
-    usable_w: f64,
-    approx_char_w: f64,
-    out: &mut Vec<TextLine>,
-) {
-    let mut idx = 0usize;
-    let measure = |s: &str| -> f64 {
-        let width = metrics.measure_text_width(s, font_css);
-        if width.is_finite() && width >= 0.0 {
-            width
-        } else {
-            approx_text_width(approx_char_w, s)
-        }
-    };
-
-    for paragraph in text_paragraphs(text) {
-        let width = measure(paragraph);
-        if !wrap || usable_w <= 0.0 || width <= usable_w || paragraph.is_empty() {
-            write_line(out, &mut idx, paragraph, width);
-            continue;
-        }
-
-        // Intersect Unicode breaks with grapheme boundaries. Keep emergency
-        // boundaries too, so an overlong URL does not require a glyph split.
-        let graphemes: Vec<_> = paragraph.grapheme_indices(true).collect();
-        let mut normal = linebreaks(paragraph).peekable();
-        let mut boundaries = Vec::new();
-        for (i, &(start, grapheme)) in graphemes.iter().enumerate() {
-            let end = start + grapheme.len();
-            while normal.peek().is_some_and(|&(index, _)| index < end) {
-                normal.next();
-            }
-            let allowed = normal.peek().is_some_and(|&(index, _)| index == end);
-            let emergency = graphemes
-                .get(i + 1)
-                .is_none_or(|&(_, next)| emergency_break(grapheme, next));
-            if allowed || emergency {
-                boundaries.push((end, allowed));
-            }
-        }
-
-        let mut start = 0;
-        let mut first_boundary = 0;
-        let mut fit: Option<(usize, f64)> = None;
-        for normal_index in (0..boundaries.len()).filter(|&i| boundaries[i].1) {
-            let end = boundaries[normal_index].0;
-            let mut width = measure(&paragraph[start..end]);
-            if width > usable_w
-                && let Some((index, previous_width)) = fit.take()
-            {
-                let previous_end = boundaries[index].0;
-                write_line(
-                    out,
-                    &mut idx,
-                    &paragraph[start..previous_end],
-                    previous_width,
-                );
-                start = previous_end;
-                first_boundary = index + 1;
-                width = measure(&paragraph[start..end]);
-            }
-            if width <= usable_w {
-                fit = Some((normal_index, width));
-                continue;
-            }
-
-            // The complete token does not fit. Only now inspect its emergency
-            // breaks. Measuring a partial word first could miss a narrower
-            // complete run after kerning or ligature shaping.
-            let mut cursor = first_boundary;
-            while cursor <= normal_index {
-                let mut emergency_fit = None;
-                let chosen = loop {
-                    let end = boundaries[cursor].0;
-                    let width = measure(&paragraph[start..end]);
-                    if width > usable_w {
-                        break emergency_fit.unwrap_or((cursor, width));
-                    }
-                    emergency_fit = Some((cursor, width));
-                    if cursor == normal_index {
-                        break (cursor, width);
-                    }
-                    cursor += 1;
-                };
-                if chosen.0 == normal_index {
-                    fit = Some(chosen);
-                    break;
-                }
-                let end = boundaries[chosen.0].0;
-                write_line(out, &mut idx, &paragraph[start..end], chosen.1);
-                start = end;
-                first_boundary = chosen.0 + 1;
-                cursor = first_boundary;
-            }
-        }
-        if let Some((index, width)) = fit {
-            write_line(out, &mut idx, &paragraph[start..boundaries[index].0], width);
-        }
-    }
-    out.truncate(idx);
-}
-
-fn write_line(out: &mut Vec<TextLine>, idx: &mut usize, text: &str, width: f64) {
-    if let Some(slot) = out.get_mut(*idx) {
-        slot.text.clear();
-        slot.text.push_str(text);
-        slot.center_x = 0.0;
-        slot.center_y = 0.0;
-        slot.width = width;
-    } else {
-        out.push(TextLine {
-            text: text.to_owned(),
-            center_x: 0.0,
-            center_y: 0.0,
-            width,
-        });
-    }
-    *idx += 1;
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_segmentation::UnicodeSegmentation;
 
     struct FixedMetrics;
 

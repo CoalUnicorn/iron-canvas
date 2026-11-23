@@ -8,6 +8,8 @@
 
 use crate::geometry::path::{ArcSpec, PathCmd, PointF};
 
+pub use super::star_vertices;
+
 /// Place the unit box into a target box: uniform scale, then rotation around
 /// the unit-box centre, then translation into the target box.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,7 +43,7 @@ impl Placement {
     }
 
     /// Place one unit-box point.
-    pub fn point(&self, p: PointF) -> PointF {
+    pub fn transform_point(&self, p: PointF) -> PointF {
         let dx = (p.x - 0.5) * self.scale;
         let dy = (p.y - 0.5) * self.scale;
         let (sin, cos) = self.angle.sin_cos();
@@ -52,23 +54,27 @@ impl Placement {
     }
 
     /// Place a unit-space length (a radius or a stroke half-thickness).
-    pub fn length(&self, unit_len: f64) -> f64 {
+    pub fn transform_length(&self, unit_len: f64) -> f64 {
         unit_len * self.scale
     }
 
     /// Place one command. Endpoints and curve controls transform as points.
     /// An arc keeps its sweep; its centre transforms, its radius scales, and
     /// its start angle gains the placement rotation.
-    pub fn transform(&self, cmd: &PathCmd) -> PathCmd {
+    pub fn transform_command(&self, cmd: &PathCmd) -> PathCmd {
         match cmd {
-            PathCmd::Move(p) => PathCmd::Move(self.point(*p)),
-            PathCmd::Line(p) => PathCmd::Line(self.point(*p)),
-            PathCmd::Quad(c, e) => PathCmd::Quad(self.point(*c), self.point(*e)),
-            PathCmd::Cubic(a, b, e) => {
-                PathCmd::Cubic(self.point(*a), self.point(*b), self.point(*e))
+            PathCmd::Move(p) => PathCmd::Move(self.transform_point(*p)),
+            PathCmd::Line(p) => PathCmd::Line(self.transform_point(*p)),
+            PathCmd::Quad(c, e) => {
+                PathCmd::Quad(self.transform_point(*c), self.transform_point(*e))
             }
+            PathCmd::Cubic(a, b, e) => PathCmd::Cubic(
+                self.transform_point(*a),
+                self.transform_point(*b),
+                self.transform_point(*e),
+            ),
             PathCmd::Arc(spec) => PathCmd::Arc(ArcSpec::new(
-                self.point(spec.center),
+                self.transform_point(spec.center),
                 spec.radius * self.scale,
                 spec.start_angle + self.angle,
                 spec.sweep_angle,
@@ -83,7 +89,7 @@ impl Placement {
     /// `Move` + `Line` per remaining vertex + `Close`, so `vertices.len() + 1`
     /// slots are needed. `None` (never a truncated path) when the buffer is
     /// too small.
-    pub fn emit_poly(&self, vertices: &[(f64, f64)], out: &mut [PathCmd]) -> Option<usize> {
+    pub fn write_polygon(&self, vertices: &[(f64, f64)], out: &mut [PathCmd]) -> Option<usize> {
         if vertices.is_empty() {
             return None;
         }
@@ -91,27 +97,33 @@ impl Placement {
         if out.len() < needed {
             return None;
         }
-        out[0] = PathCmd::Move(self.point(PointF::new(vertices[0].0, vertices[0].1)));
+        out[0] = PathCmd::Move(self.transform_point(PointF::new(vertices[0].0, vertices[0].1)));
         for (slot, (x, y)) in out[1..vertices.len()].iter_mut().zip(&vertices[1..]) {
-            *slot = PathCmd::Line(self.point(PointF::new(*x, *y)));
+            *slot = PathCmd::Line(self.transform_point(PointF::new(*x, *y)));
         }
         out[vertices.len()] = PathCmd::Close;
         Some(needed)
     }
-}
 
-/// Unit-space vertices of a five-pointed star inscribed in the unit box, with
-/// the given inner-radius ratio. `inner` selects the build; a consumer that
-/// needs a different look supplies another ratio, but the built-in glyph keeps
-/// its historical `0.382`.
-pub fn star_vertices(inner: f64) -> [(f64, f64); 10] {
-    let mut vertices = [(0.0, 0.0); 10];
-    for (k, slot) in vertices.iter_mut().enumerate() {
-        let r = if k % 2 == 0 { 0.5 } else { 0.5 * inner };
-        let angle = -std::f64::consts::FRAC_PI_2 + (k as f64) * std::f64::consts::PI / 5.0;
-        *slot = (0.5 + r * angle.cos(), 0.5 + r * angle.sin());
+    /// Map a point to the target box.
+    pub fn point(&self, point: PointF) -> PointF {
+        self.transform_point(point)
     }
-    vertices
+
+    /// Scale a length to the target box.
+    pub fn length(&self, length: f64) -> f64 {
+        self.transform_length(length)
+    }
+
+    /// Map a path command to the target box.
+    pub fn transform(&self, command: &PathCmd) -> PathCmd {
+        self.transform_command(command)
+    }
+
+    /// Write a closed polygon in the target box.
+    pub fn emit_poly(&self, vertices: &[(f64, f64)], out: &mut [PathCmd]) -> Option<usize> {
+        self.write_polygon(vertices, out)
+    }
 }
 
 #[cfg(test)]

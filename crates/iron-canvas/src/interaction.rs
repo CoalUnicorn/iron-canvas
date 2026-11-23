@@ -2,7 +2,6 @@
 use crate::{CanvasSession, RenderBackend};
 use iron_canvas_core::{
     CellCoord, PixelRect, Point,
-    geometry::constants::REF_HANDLE_HIT_PAD_PX,
     scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment, RefZone},
 };
 pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
@@ -11,6 +10,9 @@ use iron_canvas_ironcalc::{
     autofit::{self, AutoFitError},
 };
 use ironcalc_base::{UserModel, links::CellLinkView, types::MergedCell};
+
+/// Pointer tolerance around a formula reference edge or corner.
+const REF_HANDLE_HIT_PAD_PX: i32 = 8;
 
 /// Autofill-handle size in canvas pixels, applied on each side of the
 /// selection's bottom-right corner.

@@ -10,10 +10,10 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::mem;
 
-use iron_canvas_core::geometry::constants::DASHED_RECT_PATTERN;
-use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, arc_segments};
+use iron_canvas_core::geometry::path::{Path, PathCmd, PointF};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
 use iron_canvas_core::geometry::prim::{Line, Span};
+use iron_canvas_core::painter::DASHED_RECT_PATTERN;
 use iron_canvas_core::painter::{
     FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
     TextMetrics, parse_font_size_px,
@@ -182,7 +182,7 @@ fn write_path_d(path: &Path<'_>, out: &mut String) {
                 }
                 // A full turn has start == end, which one `A` cannot express;
                 // split into at most half-turn segments.
-                arc_segments(*spec, std::f64::consts::PI, |start, sweep| {
+                spec.for_each_segment(std::f64::consts::PI, |start, sweep| {
                     let end = spec.point_at(start + sweep);
                     let large = u8::from(sweep.abs() > std::f64::consts::PI);
                     let sweep_flag = u8::from(sweep > 0.0);

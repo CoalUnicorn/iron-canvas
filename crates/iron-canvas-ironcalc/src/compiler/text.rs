@@ -64,7 +64,7 @@ impl FontCssCache {
         }
         let css: Rc<str> = Rc::from(font_css(style));
         let metrics =
-            TextLineMetrics::resolve(measurements, &css, f64::from(font.sz), LINE_HEIGHT_FACTOR);
+            TextFont::new(measurements, &css, f64::from(font.sz)).line_metrics(LINE_HEIGHT_FACTOR);
         if self.fonts.len() < MAX_CACHED_FONTS {
             self.fonts.push(CachedFont {
                 size: font.sz,
@@ -109,23 +109,19 @@ pub(super) fn layout_cell_text(
     let font = &style.font;
     let size = f64::from(font.sz);
     let (css, metrics) = fonts.intern(style, measurements);
-    let overflows = layout_text_into(
-        measurements,
+    let overflows = TextPlacement {
+        bounds: rect,
+        clip: rect,
+        horizontal,
+        vertical,
+        horizontal_padding: CELL_PADDING,
+        vertical_inset: TEXT_V_INSET_PX,
+    }
+    .layout_into(
+        TextFont::new(measurements, &css, size),
         metrics,
-        &css,
         view.display_text,
-        TextLayoutOptions {
-            bounds: rect,
-            clip: rect,
-            font_size_px: size,
-            horizontal,
-            vertical,
-            wrap: alignment.is_some_and(|a| a.wrap_text),
-            horizontal_padding: CELL_PADDING,
-            vertical_inset: TEXT_V_INSET_PX,
-            line_height_factor: LINE_HEIGHT_FACTOR,
-            approx_char_width: size,
-        },
+        alignment.is_some_and(|a| a.wrap_text),
         lines,
     );
     Layout {

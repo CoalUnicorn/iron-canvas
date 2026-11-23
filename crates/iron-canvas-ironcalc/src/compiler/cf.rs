@@ -2,10 +2,10 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use std::rc::Rc;
 
-use iron_canvas_core::geometry::constants::DEFAULT_MITER_LIMIT;
 use iron_canvas_core::geometry::path::{ArcSpec, Path, PathCmd, PointF};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
 use iron_canvas_core::geometry::prim::Point;
+use iron_canvas_core::painter::DEFAULT_MITER_LIMIT;
 use iron_canvas_core::painter::{LineCap, LineJoin, StrokeStyle};
 use iron_canvas_core::scene::SceneBuilder;
 use ironcalc_base::{
@@ -14,7 +14,7 @@ use ironcalc_base::{
 };
 
 use super::glyphs::{self as cf, GlyphDef, GlyphPart};
-use iron_canvas_core::shape::place::{Placement, star_vertices};
+use iron_canvas_core::shape::place::Placement;
 
 /// Resolved icon decoration with the engine-selected glyph and an owned color.
 #[derive(Debug, Clone, PartialEq)]
@@ -529,22 +529,22 @@ impl GlyphDef {
         for part in self.parts {
             match part {
                 GlyphPart::Poly(vertices) => {
-                    let Some(n) = place.emit_poly(vertices, &mut buf) else {
+                    let Some(n) = place.write_polygon(vertices, &mut buf) else {
                         debug_assert!(false, "a glyph part exceeds MAX_PART_CMDS");
                         continue;
                     };
                     painter.fill_path(&Path::new(&buf[..n]), color);
                 }
                 GlyphPart::Segment { from, to, half } => {
-                    let a = place.point(PointF::new(from.0, from.1));
-                    let b = place.point(PointF::new(to.0, to.1));
+                    let a = place.transform_point(PointF::new(from.0, from.1));
+                    let b = place.transform_point(PointF::new(to.0, to.1));
                     if (b.x - a.x).hypot(b.y - a.y) <= f64::EPSILON {
                         continue;
                     }
                     buf[0] = PathCmd::Move(a);
                     buf[1] = PathCmd::Line(b);
                     let style = StrokeStyle {
-                        width: 2.0 * place.length(*half),
+                        width: 2.0 * place.transform_length(*half),
                         cap: LineCap::Butt,
                         join: LineJoin::Miter,
                         miter_limit: DEFAULT_MITER_LIMIT,
@@ -553,12 +553,11 @@ impl GlyphDef {
                     painter.stroke_path(&Path::new(&buf[..2]), color, &style);
                 }
                 GlyphPart::Circle { radius } => {
-                    let c = place.point(PointF::new(0.5, 0.5));
-                    painter.fill_circle(c.x, c.y, place.length(*radius), color);
+                    let c = place.transform_point(PointF::new(0.5, 0.5));
+                    painter.fill_circle(c.x, c.y, place.transform_length(*radius), color);
                 }
                 GlyphPart::Star { inner } => {
-                    let vertices = star_vertices(*inner);
-                    let Some(n) = place.emit_poly(&vertices, &mut buf) else {
+                    let Some(n) = cf::write_star(*inner, &place, &mut buf) else {
                         debug_assert!(false, "the star exceeds MAX_PART_CMDS");
                         continue;
                     };

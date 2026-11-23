@@ -4,14 +4,14 @@ use crate::interaction::{AUTOFILL_HANDLE_PX, LAST_COLUMN, LAST_ROW};
 use crate::{SelectionKind, SelectionSnapshot};
 use iron_canvas_core::{
     CanvasTheme, PixelRect, Point, Side,
-    geometry::{
-        constants::{DASHED_RECT_PATTERN, DEFAULT_MITER_LIMIT, STANDARD_BORDER_WIDTH},
-        path::{Path, PathCmd, PointF},
+    geometry::path::{Path, PathCmd, PointF},
+    painter::{
+        DASHED_RECT_PATTERN, DEFAULT_MITER_LIMIT, LineCap, LineJoin, STANDARD_BORDER_WIDTH,
+        StrokeStyle,
     },
-    painter::{LineCap, LineJoin, StrokeStyle},
     scene::{GridScene, SceneBuilder},
     scene_geometry::GridRange,
-    theme::{FORMULA_REF_COLORS, FORMULA_REF_TINTS},
+    theme::FORMULA_REF_PALETTE,
 };
 use iron_canvas_ironcalc::{SheetIndex, WorksheetQueryData};
 
@@ -48,24 +48,24 @@ impl std::error::Error for FormulaRefColorError {}
 impl FormulaRefColor {
     /// Check an index against the palette length.
     pub fn new(index: usize) -> Result<Self, FormulaRefColorError> {
-        if index < FORMULA_REF_COLORS.len() {
+        if index < FORMULA_REF_PALETTE.len() {
             Ok(Self(index))
         } else {
             Err(FormulaRefColorError::OutOfRange {
                 index,
-                palette_len: FORMULA_REF_COLORS.len(),
+                palette_len: FORMULA_REF_PALETTE.len(),
             })
         }
     }
 
     /// Outline colour for this index.
     pub fn color(self) -> &'static str {
-        FORMULA_REF_COLORS[self.0]
+        FORMULA_REF_PALETTE[self.0].0
     }
 
     /// Fill tint for this index.
     pub fn tint(self) -> &'static str {
-        FORMULA_REF_TINTS[self.0]
+        FORMULA_REF_PALETTE[self.0].1
     }
 }
 
@@ -360,15 +360,15 @@ mod tests {
     #[test]
     fn formula_ref_colors_accept_the_palette_and_reject_beyond_it() {
         assert!(FormulaRefColor::new(0).is_ok());
-        let last = FORMULA_REF_COLORS.len() - 1;
+        let last = FORMULA_REF_PALETTE.len() - 1;
         let color = FormulaRefColor::new(last).expect("last palette index");
-        assert_eq!(color.color(), FORMULA_REF_COLORS[last]);
-        assert_eq!(color.tint(), FORMULA_REF_TINTS[last]);
+        assert_eq!(color.color(), FORMULA_REF_PALETTE[last].0);
+        assert_eq!(color.tint(), FORMULA_REF_PALETTE[last].1);
         assert_eq!(
-            FormulaRefColor::new(FORMULA_REF_COLORS.len()),
+            FormulaRefColor::new(FORMULA_REF_PALETTE.len()),
             Err(FormulaRefColorError::OutOfRange {
-                index: FORMULA_REF_COLORS.len(),
-                palette_len: FORMULA_REF_COLORS.len(),
+                index: FORMULA_REF_PALETTE.len(),
+                palette_len: FORMULA_REF_PALETTE.len(),
             })
         );
     }

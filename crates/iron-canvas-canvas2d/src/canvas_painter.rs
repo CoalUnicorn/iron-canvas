@@ -12,14 +12,13 @@ use web_sys::{
 };
 
 use iron_canvas_core::geometry::{
-    constants::DASHED_RECT_PATTERN,
     path::{Path, PathCmd, PointF},
     pixel_rect::PixelRect,
     prim::{Line, Span},
 };
 use iron_canvas_core::painter::{
-    FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
-    TextMetrics, approx_text_width, parse_font_size_px,
+    DASHED_RECT_PATTERN, FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle,
+    TextAlign, TextBaseline, TextMetrics, approx_text_width, parse_font_size_px,
 };
 
 // Private `console.warn` binding — zero IronCalc, kept local so this crate
