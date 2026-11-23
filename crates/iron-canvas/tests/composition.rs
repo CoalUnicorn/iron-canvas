@@ -599,18 +599,20 @@ fn formula_ref_hit_test_classifies_zones_and_skips_static_overlays() {
         })
     ));
 
-    let right_edge = Point {
-        x: rect.right(),
-        y: rect.top() + rect.height / 2,
-    };
-    assert!(matches!(
-        session.formula_ref_hit_test(right_edge, &draggable_refs),
-        Some(FormulaRefHit {
-            ref_idx: 0,
-            zone: RefZone::Edge(Side::Right),
-            ..
-        })
-    ));
+    for x in [rect.right(), rect.right() + 1] {
+        let right_edge = Point {
+            x,
+            y: rect.center().y,
+        };
+        assert!(matches!(
+            session.formula_ref_hit_test(right_edge, &draggable_refs),
+            Some(FormulaRefHit {
+                ref_idx: 0,
+                zone: RefZone::Edge(Side::Right),
+                ..
+            })
+        ));
+    }
 }
 
 #[test]
@@ -643,6 +645,35 @@ fn formula_ref_hit_test_treats_frozen_pane_edges_as_body() {
             ..
         })
     ));
+}
+
+#[test]
+fn formula_ref_hit_test_stops_at_the_clipped_pane_edge() {
+    let w = workbook();
+    let mut request = request();
+    let reference = range(1, 5, 3, 8);
+    request.overlays.formula_references = vec![FormulaOverlay {
+        sheet: SheetIndex::new(0),
+        range: reference,
+        color: FormulaRefColor::new(0).unwrap(),
+    }];
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
+    session.render(&w, &request).unwrap();
+
+    let fragments = session.visible_fragments(reference);
+    let [fragment] = fragments.as_slice() else {
+        panic!("the reference is visible only in the frozen rows");
+    };
+    assert!(!fragment.edges[Side::Bottom.index()]);
+    assert!(fragment.edges[Side::Left.index()]);
+    // Check the body and the margin of a real edge that meets the clipped edge.
+    for x in [fragment.rect.center().x, fragment.rect.left()] {
+        for y in [fragment.rect.bottom(), fragment.rect.bottom() + 1] {
+            let point = Point { x, y };
+            assert!(matches!(session.hit_test(point), Some(GridHit::Cell(cell)) if cell.row == 5));
+            assert_eq!(session.formula_ref_hit_test(point, &[0]), None);
+        }
+    }
 }
 
 #[test]

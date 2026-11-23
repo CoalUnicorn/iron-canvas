@@ -15,7 +15,6 @@ pub struct RangeFragment {
 }
 
 /// Which part of a formula-reference rectangle the pointer hits.
-/// Which part of a formula-reference rectangle the pointer hits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefZone {
     Body,
@@ -35,8 +34,8 @@ pub enum RefCorner {
 impl RangeFragment {
     /// Classify a point within `pad` pixels of this fragment's edges.
     ///
-    /// A point outside the padded rectangle returns `None`. A clipped edge
-    /// cannot be a target, so its side is ignored.
+    /// The hit margin extends past true range edges only. A clipped edge
+    /// cannot be a target. A body hit requires a point inside the fragment.
     pub fn ref_zone(self, point: Point, pad: i32) -> Option<RefZone> {
         let rect = self.rect;
         let x = i64::from(point.x);
@@ -46,15 +45,29 @@ impl RangeFragment {
         let right = i64::from(rect.right());
         let bottom = i64::from(rect.bottom());
         let pad = i64::from(pad);
+        let left_edge = self.edges[Side::Left.index()];
+        let right_edge = self.edges[Side::Right.index()];
+        let top_edge = self.edges[Side::Top.index()];
+        let bottom_edge = self.edges[Side::Bottom.index()];
 
         if x < left - pad || x > right + pad || y < top - pad || y > bottom + pad {
             return None;
         }
 
-        let near_left = self.edges[Side::Left.index()] && (x - left).abs() <= pad;
-        let near_right = self.edges[Side::Right.index()] && (x - right).abs() <= pad;
-        let near_top = self.edges[Side::Top.index()] && (y - top).abs() <= pad;
-        let near_bottom = self.edges[Side::Bottom.index()] && (y - bottom).abs() <= pad;
+        // Use the same half-open bounds as cell hit tests at clipped edges.
+        // This also stops the margin of an adjacent true edge at the split.
+        if (!left_edge && x < left)
+            || (!right_edge && x >= right)
+            || (!top_edge && y < top)
+            || (!bottom_edge && y >= bottom)
+        {
+            return None;
+        }
+
+        let near_left = left_edge && (x - left).abs() <= pad;
+        let near_right = right_edge && (x - right).abs() <= pad;
+        let near_top = top_edge && (y - top).abs() <= pad;
+        let near_bottom = bottom_edge && (y - bottom).abs() <= pad;
 
         let corner = match (near_top, near_right, near_bottom, near_left) {
             (true, _, _, true) => Some(RefCorner::TopLeft),
@@ -80,7 +93,7 @@ impl RangeFragment {
             return Some(RefZone::Edge(Side::Right));
         }
 
-        Some(RefZone::Body)
+        rect.contains(point).then_some(RefZone::Body)
     }
 }
 
