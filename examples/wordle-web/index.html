@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f1e9" />
+    <title>Daily word worksheet</title>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>Daily word worksheet</h1>
+          <p>Enter one letter per cell.</p>
+        </div>
+        <button id="reset-game" type="button" disabled>Reset</button>
+      </header>
+      <p id="load" role="status">Loading worksheet…</p>
+      <div id="worksheet" hidden>
+        <canvas aria-hidden="true"></canvas>
+        <div id="guess-cells" role="group" aria-label="Guess cells"></div>
+      </div>
+      <p id="result" class="screen-reader" role="status"></p>
+      <ul id="legend" aria-label="Letter results" hidden>
+        <li>Right place</li>
+        <li>Wrong place</li>
+        <li>Absent</li>
+      </ul>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
