@@ -26,8 +26,8 @@ npm ci
 npm run dev
 ```
 
-Open the address that Vite prints. Use `npm run build` to build `dist/`.
-Use `npm run preview` to serve the build locally.
+Open the address that Vite prints. Run `npm run build` to check the TypeScript
+and build `dist/`. Run `npm run preview` to serve the build locally.
 
 ## Publish to GitHub Pages
 
