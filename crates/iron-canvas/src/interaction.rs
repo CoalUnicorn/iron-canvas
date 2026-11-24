@@ -2,7 +2,9 @@
 use crate::{CanvasSession, RenderBackend};
 use iron_canvas_core::{
     CellCoord, PixelRect, Point,
-    scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment, RefZone},
+    scene_geometry::{
+        AxisBand, GridGeometry, GridHit, GridRange, GridResize, RangeFragment, RefZone,
+    },
 };
 pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
 use iron_canvas_ironcalc::{
@@ -191,10 +193,10 @@ impl<B: RenderBackend> CanvasSession<B> {
             .map_or(requested.col, |b| b.first_index);
         Some(CellCoord { row, col })
     }
-    /// Minimal `(row, column)` origin that brings `(row, column)` fully inside
-    /// the committed scroll pane, or `None` when it already is (or the target
-    /// lies in a frozen band). Reads model extents, so it accounts for hidden
-    /// rows/columns and overrides the pane arithmetic cannot see.
+    /// Return a cell-aligned origin that reveals the target in the committed pane.
+    /// Apply the result with both pixel offsets set to zero. The result can
+    /// name the current first cell if its leading edge is clipped.
+    /// Return `None` when no scroll is needed or no origin can be calculated.
     pub fn scroll_to_show(
         &self,
         workbook: &UserModel<'_>,
@@ -206,7 +208,6 @@ impl<B: RenderBackend> CanvasSession<B> {
         let geometry = &frame.worksheet.geometry;
         let frozen = frame.worksheet.frozen;
         let origin = self.scroll_origin()?;
-        let pane = geometry.scroll_pane_rect();
         let height = |id| {
             workbook
                 .get_row_height(sheet.get(), id)
@@ -219,9 +220,16 @@ impl<B: RenderBackend> CanvasSession<B> {
                 .ok()
                 .map(|w| w.round() as i32)
         };
-        let top = origin_showing(row, origin.row, frozen.rows, pane.height, height)?;
-        let left = origin_showing(column, origin.col, frozen.cols, pane.width, width)?;
-        ((top, left) != (origin.row, origin.col)).then_some((top, left))
+        let (top, scroll_y) =
+            aligned_origin_showing(row, origin.row, frozen.rows, &geometry.row_bands, height)?;
+        let (left, scroll_x) = aligned_origin_showing(
+            column,
+            origin.col,
+            frozen.cols,
+            &geometry.column_bands,
+            width,
+        )?;
+        (scroll_y || scroll_x).then_some((top, left))
     }
     /// Widest formatted value across `col` over `[first_row, last_row]`, plus
     /// padding, measured with the committed backend's text metrics.
@@ -367,31 +375,44 @@ impl<B: RenderBackend> CanvasSession<B> {
         }
     }
 }
-/// Minimal origin that shows `target` in full within `extent`, never above
-/// `frozen + 1`. `None` when an extent read fails. Port of the legacy
-/// orchestrator helper, retaining its overflow-safe walk.
-fn origin_showing(
+/// Return an aligned origin and whether the target needs a scroll on this axis.
+fn aligned_origin_showing(
     target: i32,
     current: i32,
     frozen: i32,
-    extent: i32,
+    bands: &[AxisBand],
     mut measure: impl FnMut(i32) -> Option<i32>,
-) -> Option<i32> {
-    if extent <= 0 || target <= frozen {
-        return Some(current);
+) -> Option<(i32, bool)> {
+    let Some(band) = bands.iter().find(|band| !band.frozen) else {
+        return Some((current, false));
+    };
+    if target <= frozen {
+        return Some((current, false));
     }
     if target < current {
-        return Some(target);
+        return Some((target, true));
     }
+    let slot = band.cells.iter().find(|cell| cell.index == target);
+    let clips_start = slot.is_some_and(|cell| cell.start < band.start);
+    let fully_visible = slot.is_some_and(|cell| {
+        cell.start >= band.start && cell.start + cell.extent <= band.start + band.extent
+    });
+
+    // Find an aligned origin even when this axis already shows the target.
+    // Moving on the other axis clears both offsets and can hide a trailing cell.
     let mut smallest = target;
     let mut run = measure(target)?;
     while smallest > frozen + 1 {
         let previous = measure(smallest - 1)?;
-        if i64::from(run) + i64::from(previous) > i64::from(extent) {
+        if i64::from(run) + i64::from(previous) > i64::from(band.extent) {
             break;
         }
         smallest -= 1;
         run += previous;
     }
-    Some(current.max(smallest))
+    let aligned = current.max(smallest);
+    Some((
+        aligned,
+        clips_start || (!fully_visible && aligned != current),
+    ))
 }

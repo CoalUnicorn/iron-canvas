@@ -564,6 +564,52 @@ fn committed_frame_exposes_cell_rects_scroll_pane_and_autofill_handle() {
 }
 
 #[test]
+fn scroll_to_show_realigns_a_partly_hidden_first_cell() {
+    let workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut request = request();
+    for (offset_x, offset_y) in [(5, 0), (0, 5), (5, 5)] {
+        request.viewport.scroll.offset_x = offset_x;
+        request.viewport.scroll.offset_y = offset_y;
+        session.render(&workbook, &request).unwrap();
+        let pane = session.scroll_pane_rect().unwrap();
+        let cell = session.cell_rect(1, 1).unwrap();
+        assert_eq!(pane.left() - cell.left(), offset_x);
+        assert_eq!(pane.top() - cell.top(), offset_y);
+        let (row, col) = session.scroll_to_show(&workbook, 1, 1).unwrap();
+        assert_eq!((row, col), (1, 1));
+
+        let mut aligned = request.clone();
+        aligned.viewport.scroll = iron_canvas_core::ScrollPosition::aligned(CellCoord { row, col });
+        session.render(&workbook, &aligned).unwrap();
+        assert_eq!(session.scroll_to_show(&workbook, 1, 1), None);
+    }
+}
+
+#[test]
+fn scroll_to_show_keeps_a_cell_visible_at_the_trailing_edge() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.set_rows_height(0, 1, 3, 24.0).unwrap();
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut request = request();
+    request.viewport.height = 65;
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.scroll_to_show(&workbook, 2, 1), Some((2, 1)));
+
+    request.viewport.scroll.offset_y = 8;
+    session.render(&workbook, &request).unwrap();
+    let pane = session.scroll_pane_rect().unwrap();
+    let cell = session.cell_rect(2, 1).unwrap();
+    assert!(cell.top() >= pane.top() && cell.bottom() <= pane.bottom());
+    assert_eq!(session.scroll_to_show(&workbook, 2, 1), None);
+
+    // Realigning the clipped column also clears the row offset.
+    request.viewport.scroll.offset_x = 5;
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.scroll_to_show(&workbook, 2, 1), Some((2, 1)));
+}
+
+#[test]
 fn live_measurements_follow_the_committed_sheet_after_reorder() {
     let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "Measured text").unwrap();
