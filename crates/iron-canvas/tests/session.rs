@@ -9,7 +9,7 @@ use iron_canvas_core::{
     scene_geometry::{GridRange, GridResize},
 };
 use iron_canvas_export::SvgSceneBackend;
-use iron_canvas_ironcalc::WorksheetViewport;
+use iron_canvas_ironcalc::{WorksheetViewport, autofit::AutoFitError};
 use ironcalc_base::UserModel;
 use std::rc::{Rc, Weak};
 
@@ -561,6 +561,48 @@ fn committed_frame_exposes_cell_rects_scroll_pane_and_autofill_handle() {
             .expect("empty"),
         None
     );
+}
+
+#[test]
+fn live_measurements_follow_the_committed_sheet_after_reorder() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.set_user_input(0, 1, 1, "Measured text").unwrap();
+    workbook.set_rows_height(0, 1, 60, 8.0).unwrap();
+    workbook.new_sheet().unwrap();
+
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    session.render(&workbook, &request()).unwrap();
+    let width = session.fit_column_width(&workbook, 1, 1, 1).unwrap();
+    let height = session.fit_row_height(&workbook, 1, 1, 1).unwrap();
+    let origin = session.scroll_to_show(&workbook, 60, 1).unwrap();
+    assert!(width.is_some());
+    assert!(height.is_some());
+
+    workbook.move_sheet(0, 1).unwrap();
+    assert_eq!(session.fit_column_width(&workbook, 1, 1, 1), Ok(width));
+    assert_eq!(session.fit_row_height(&workbook, 1, 1, 1), Ok(height));
+    assert_eq!(session.scroll_to_show(&workbook, 60, 1), Some(origin));
+}
+
+#[test]
+fn live_measurements_fail_after_deleting_the_committed_sheet() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.new_sheet().unwrap();
+    workbook.set_user_input(1, 1, 1, "Other sheet").unwrap();
+
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    session.render(&workbook, &request()).unwrap();
+    workbook.delete_sheet(0).unwrap();
+
+    assert_eq!(
+        session.fit_column_width(&workbook, 1, 1, 1),
+        Err(AutoFitError::Sheet)
+    );
+    assert_eq!(
+        session.fit_row_height(&workbook, 1, 1, 1),
+        Err(AutoFitError::Sheet)
+    );
+    assert_eq!(session.scroll_to_show(&workbook, 60, 1), None);
 }
 
 #[test]

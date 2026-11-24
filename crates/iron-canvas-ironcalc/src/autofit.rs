@@ -37,7 +37,7 @@ pub const FIT_SCAN_CAP: i32 = 20_000;
 /// span; these are failed reads, which a host must not treat as "no content".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoFitError {
-    /// No committed frame, so the sheet is unknown.
+    /// There is no committed frame, or its sheet is missing from the workbook.
     Sheet,
     /// A column width could not be read as a valid slot extent.
     ColumnExtent,
@@ -54,7 +54,7 @@ pub enum AutoFitError {
 impl std::fmt::Display for AutoFitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::Sheet => "no sheet is committed to measure",
+            Self::Sheet => "the committed sheet is unavailable for measurement",
             Self::ColumnExtent => "a column width could not be read as a valid extent",
             Self::RowExtent => "a row height could not be read as a valid extent",
             Self::MergedCells => "merged-cell metadata could not be read",

@@ -202,7 +202,7 @@ impl<B: RenderBackend> CanvasSession<B> {
         column: i32,
     ) -> Option<(i32, i32)> {
         let frame = self.committed_frame()?;
-        let sheet = frame.sheet;
+        let sheet = self.live_committed_sheet(workbook)?;
         let geometry = &frame.worksheet.geometry;
         let frozen = frame.worksheet.frozen;
         let origin = self.scroll_origin()?;
@@ -225,6 +225,7 @@ impl<B: RenderBackend> CanvasSession<B> {
     }
     /// Widest formatted value across `col` over `[first_row, last_row]`, plus
     /// padding, measured with the committed backend's text metrics.
+    /// Pass the workbook that produced the committed frame.
     pub fn fit_column_width(
         &self,
         workbook: &UserModel<'_>,
@@ -232,7 +233,9 @@ impl<B: RenderBackend> CanvasSession<B> {
         first_row: i32,
         last_row: i32,
     ) -> Result<Option<f64>, AutoFitError> {
-        let sheet = self.committed_sheet()?;
+        let sheet = self
+            .live_committed_sheet(workbook)
+            .ok_or(AutoFitError::Sheet)?;
         autofit::fit_width(
             workbook,
             self.backend.metrics(),
@@ -244,6 +247,7 @@ impl<B: RenderBackend> CanvasSession<B> {
     }
     /// Tallest wrapped text block across `row` over `[first_col, last_col]`,
     /// plus padding, measured with the committed backend's text metrics.
+    /// Pass the workbook that produced the committed frame.
     pub fn fit_row_height(
         &self,
         workbook: &UserModel<'_>,
@@ -251,7 +255,9 @@ impl<B: RenderBackend> CanvasSession<B> {
         first_col: i32,
         last_col: i32,
     ) -> Result<Option<f64>, AutoFitError> {
-        let sheet = self.committed_sheet()?;
+        let sheet = self
+            .live_committed_sheet(workbook)
+            .ok_or(AutoFitError::Sheet)?;
         autofit::fit_height(
             workbook,
             self.backend.metrics(),
@@ -261,10 +267,18 @@ impl<B: RenderBackend> CanvasSession<B> {
             last_col,
         )
     }
-    fn committed_sheet(&self) -> Result<SheetIndex, AutoFitError> {
-        self.committed_frame()
-            .map(|frame| frame.sheet)
-            .ok_or(AutoFitError::Sheet)
+    fn live_committed_sheet(&self, workbook: &UserModel<'_>) -> Option<SheetIndex> {
+        let frame = self.committed_frame()?;
+        let workbook = &workbook.get_model().workbook;
+        // The saved index is sufficient while it still holds the same sheet.
+        if workbook
+            .worksheets
+            .get(frame.sheet.get() as usize)
+            .is_some_and(|worksheet| worksheet.sheet_id == frame.sheet_id.get())
+        {
+            return Some(frame.sheet);
+        }
+        frame.sheet_id.index_in(workbook)
     }
     fn committed_geometry(&self) -> Option<&GridGeometry> {
         Some(&self.committed_frame()?.worksheet.geometry)

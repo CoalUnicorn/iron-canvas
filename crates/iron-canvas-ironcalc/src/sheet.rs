@@ -11,6 +11,7 @@
 //! Convert to the engine `u32` only at an engine call, with [`SheetIndex::get`]
 //! or [`SheetId::get`].
 
+use ironcalc_base::types::Workbook;
 use std::fmt;
 
 /// Zero-based position of a worksheet in the workbook vector.
@@ -56,6 +57,16 @@ impl SheetId {
     /// Return the engine value. Call this only at an engine boundary.
     pub const fn get(self) -> u32 {
         self.0
+    }
+
+    /// Find the current index of this sheet in its workbook.
+    pub fn index_in(self, workbook: &Workbook) -> Option<SheetIndex> {
+        workbook
+            .worksheets
+            .iter()
+            .position(|worksheet| worksheet.sheet_id == self.get())
+            .and_then(|index| u32::try_from(index).ok())
+            .map(SheetIndex::new)
     }
 }
 

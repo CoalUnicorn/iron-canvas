@@ -41,14 +41,8 @@ impl ViewModelExt for UserModel<'_> {
     }
 
     fn worksheet_axes(&self, sheet_id: SheetId) -> Result<(SheetIndex, WorksheetAxes), GridError> {
-        let sheet = self
-            .get_model()
-            .workbook
-            .worksheets
-            .iter()
-            .position(|worksheet| worksheet.sheet_id == sheet_id.get())
-            .and_then(|index| u32::try_from(index).ok())
-            .map(SheetIndex::new)
+        let sheet = sheet_id
+            .index_in(&self.get_model().workbook)
             .ok_or(GridError::IdentityMismatch)?;
         let axes = WorksheetAxes::from_model(self, sheet)
             .map_err(|error| GridError::Engine(error.to_string()))?;
