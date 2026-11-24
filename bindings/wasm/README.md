@@ -35,12 +35,17 @@ renderer.render(model, 1n, 0n);
 
 `Model` holds the workbook. `WorksheetRenderer` borrows the model for each
 draw. Change `workbookId` when you replace the model. Increase `revision` after
-a change to the workbook contents. Call `render` after `resize`, because a
-size change clears the canvas. Call `fontsChanged` and `render` after a font
-loads.
+a change to the workbook contents. Draw again after `resize`, because a size
+change clears the canvas. Call `fontsChanged` and draw again after a font
+loads. Use the same draw method for each redraw.
+
+Use `render(model, workbookId, revision)` for a cell-aligned view. It reads
+the first visible cell and the active cell from the model. It draws with zero
+pixel offsets and shows only the active cell as the selection.
 
 Use `renderView(model, workbookId, revision)` for an interactive canvas. It
-restores the saved scroll position when the selected sheet changes. To move
+uses the navigation controller's pixel offsets and selection. It restores
+the saved scroll position when the selected sheet changes. To move
 the current view to a cell, call `model.setTopLeftVisibleCell(row, column)`
 and then `renderView`. An axis with the same first cell keeps its pixel offset.
 Call `scrollBy(model, workbookId, revision, dx, dy)` with deltas in CSS pixels.
