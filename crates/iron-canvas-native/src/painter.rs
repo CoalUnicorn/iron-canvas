@@ -17,8 +17,13 @@ impl NativePainter {
             error: Cell::new(None),
         })
     }
-    pub(crate) fn context(&self) -> &Context {
-        &self.context
+    pub(crate) fn new_scaled(surface: &ImageSurface, scale: f64) -> Result<Self, cairo::Error> {
+        // Pango uses the Cairo transform when it rounds glyph advances.
+        // Give measurement and drawing contexts the same transform.
+        let painter = Self::new(surface)?;
+        painter.apply_dpr_transform(scale);
+        painter.status()?;
+        Ok(painter)
     }
     pub fn status(&self) -> Result<(), cairo::Error> {
         self.error.get().map_or_else(|| self.context.status(), Err)

@@ -28,7 +28,10 @@ impl NativeSceneBackend {
             return Err(cairo::Error::InvalidMatrix);
         }
         Ok(Self {
-            metrics: NativePainter::new(&ImageSurface::create(Format::ARgb32, 1, 1)?)?,
+            metrics: NativePainter::new_scaled(
+                &ImageSurface::create(Format::ARgb32, 1, 1)?,
+                scale,
+            )?,
             scale,
             grid: None,
             committed: None,
@@ -62,8 +65,7 @@ impl NativeSceneBackend {
             dimension(scene.clip.width)?,
             dimension(scene.clip.height)?,
         )?;
-        let painter = NativePainter::new(&surface)?;
-        painter.context().scale(self.scale, self.scale);
+        let painter = NativePainter::new_scaled(&surface, self.scale)?;
         scene.paint(&painter);
         painter.status()?;
         surface.flush();
