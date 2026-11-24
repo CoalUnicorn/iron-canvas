@@ -344,11 +344,16 @@ fn rgba(css: &str) -> (f64, f64, f64, f64) {
                 values.get(3).copied().unwrap_or(1.0),
             ));
         }
-        match css.to_ascii_lowercase().as_str() {
-            "white" => Some((1.0, 1.0, 1.0, 1.0)),
-            "transparent" => Some((0.0, 0.0, 0.0, 0.0)),
-            _ => None,
+        if !css.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return None;
         }
+        let named = css.parse::<css_color::Srgb>().ok()?;
+        Some((
+            named.red.into(),
+            named.green.into(),
+            named.blue.into(),
+            named.alpha.into(),
+        ))
     };
     parse().unwrap_or((0.0, 0.0, 0.0, 1.0))
 }
@@ -356,6 +361,37 @@ fn rgba(css: &str) -> (f64, f64, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_primary_colors_paint_the_expected_pixels() {
+        use iron_canvas_core::ThemeVariables;
+
+        for (name, argb) in [
+            ("red", 0xffff0000_u32),
+            ("GREEN", 0xff008000),
+            (" RebeccaPurple ", 0xff663399),
+            ("grey", 0xff808080),
+            ("transparent", 0x00000000),
+            ("unknown", 0xff000000),
+        ] {
+            let theme = ThemeVariables::new().with_primary(name).build();
+            let surface = ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+            let painter = NativePainter::new(&surface).unwrap();
+            painter.rect_fill(
+                PixelRect {
+                    width: 1,
+                    height: 1,
+                    ..Default::default()
+                },
+                &theme.selection_color,
+            );
+            painter.status().unwrap();
+            surface
+                .with_data(|data| assert_eq!(data, argb.to_ne_bytes(), "{name}"))
+                .unwrap();
+        }
+    }
+
     #[test]
     fn measurements_match_pango_for_each_font() {
         let surface = ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
