@@ -10,7 +10,7 @@ use iron_canvas_core::{
         StrokeStyle,
     },
     scene::{GridScene, SceneBuilder},
-    scene_geometry::{GridGeometry, GridRange},
+    scene_geometry::{GridGeometry, GridRange, RangeFragment},
     theme::FORMULA_REF_PALETTE,
 };
 use iron_canvas_ironcalc::{SheetIndex, WorksheetQueryData};
@@ -161,10 +161,9 @@ impl OverlayState {
         // have no visible outline and cannot become future gesture borders.
         for (index, area) in areas.iter().enumerate() {
             for fragment in geometry.fragments(area.range()) {
-                outline(
+                stroke_fragment(
                     &mut strokes,
-                    fragment.rect,
-                    fragment.edges,
+                    fragment,
                     &theme.selection_color,
                     active_index != Some(index),
                 );
@@ -172,24 +171,12 @@ impl OverlayState {
         }
         if let Some(range) = active_range {
             for fragment in geometry.fragments(range) {
-                outline(
-                    &mut strokes,
-                    fragment.rect,
-                    fragment.edges,
-                    &theme.selection_color,
-                    false,
-                );
+                stroke_fragment(&mut strokes, fragment, &theme.selection_color, false);
             }
         }
         for range in self.clipboard.into_iter().chain(self.autofill_preview) {
             for fragment in geometry.fragments(range) {
-                outline(
-                    &mut strokes,
-                    fragment.rect,
-                    fragment.edges,
-                    &theme.selection_color,
-                    true,
-                );
+                stroke_fragment(&mut strokes, fragment, &theme.selection_color, true);
             }
         }
         let mut formula = SceneBuilder::default();
@@ -199,13 +186,7 @@ impl OverlayState {
             }
             for fragment in geometry.fragments(reference.range) {
                 formula.rect_fill(fragment.rect, reference.color.tint());
-                outline(
-                    &mut formula,
-                    fragment.rect,
-                    fragment.edges,
-                    reference.color.color(),
-                    true,
-                );
+                stroke_fragment(&mut formula, fragment, reference.color.color(), true);
             }
         }
         let mut header = SceneBuilder::default();
@@ -320,7 +301,8 @@ impl OverlayState {
     }
 }
 
-fn outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &str, dashed: bool) {
+fn stroke_fragment(out: &mut SceneBuilder, fragment: RangeFragment, color: &str, dashed: bool) {
+    let rect = fragment.rect;
     if rect.width <= 1 || rect.height <= 1 {
         return;
     }
@@ -331,7 +313,7 @@ fn outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &st
     let bottom = f64::from(rect.bottom()) - 0.5;
     let mut cmds = Vec::with_capacity(8);
     for side in Side::ALL {
-        if !edges[side.index()] {
+        if !fragment.edges[side.index()] {
             continue;
         }
         let (from, to) = side_segment(side, x, y, right, bottom);
