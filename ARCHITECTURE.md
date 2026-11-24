@@ -467,7 +467,9 @@ validation and limits.
 | `iron-canvas-ironcalc/src/autofit.rs` | auto-fit measurement |
 | `iron-canvas-navigation/src/lib.rs` | view identity, commands, outcomes, errors, engine adapter |
 | `iron-canvas-navigation/src/scroll.rs` | per-view state, fractional input, reveal, current axes, engine mirroring |
-| `iron-canvas/src/lib.rs` | `CanvasSession`, request/outcome/error, frame publication, selection re-export |
+| `iron-canvas/src/lib.rs` | Public crate exports |
+| `iron-canvas/src/session.rs` | `CanvasSession`, retained grid, and frame publication |
+| `iron-canvas/src/session/frame.rs` | Render requests, candidates, committed frames, outcomes, and errors |
 | `iron-canvas/src/interaction.rs` | committed queries and `HostIntent` |
 | `iron-canvas/src/overlays.rs` | `OverlayState` composition |
 | `iron-canvas/src/selection.rs` | selection snapshot algebra and limits |

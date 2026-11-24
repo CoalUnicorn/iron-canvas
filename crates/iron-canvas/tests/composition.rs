@@ -451,14 +451,8 @@ fn failed_commit_keeps_old_merge_link_and_geometry_queries() {
     let point = session.visible_fragments(range(5, 5, 5, 5))[0]
         .rect
         .center();
-    let before = session.display_cell_at(point).unwrap().clone();
-    let old_link = before.link.cloned();
-    let old_geometry = session
-        .committed_frame()
-        .unwrap()
-        .worksheet
-        .geometry
-        .clone();
+    let old_frame = session.committed_frame().unwrap().clone();
+    let old_link = old_frame.link_at(point).unwrap();
     w.delete_cell_link(0, 5, 5).unwrap();
     w.merge_cells(&Area {
         sheet: 0,
@@ -472,16 +466,18 @@ fn failed_commit_keeps_old_merge_link_and_geometry_queries() {
     req.revision.revision += 1;
     session.backend_mut().fail = true;
     assert!(session.render(&w, &req).is_err());
-    assert_eq!(session.link_at(point), old_link.as_ref());
+    assert_eq!(session.link_at(point), Some(old_link));
     assert_eq!(
         session.committed_frame().unwrap().worksheet.geometry,
-        old_geometry
+        old_frame.worksheet.geometry
     );
     session.backend_mut().fail = false;
     session.render(&w, &req).unwrap();
+    assert!(session.link_at(point).is_none());
+    assert_eq!(old_frame.link_at(point), Some(old_link));
     assert_ne!(
         session.committed_frame().unwrap().worksheet.geometry,
-        old_geometry
+        old_frame.worksheet.geometry
     );
 }
 #[test]
