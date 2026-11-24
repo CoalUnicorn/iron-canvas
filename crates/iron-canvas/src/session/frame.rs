@@ -92,7 +92,8 @@ pub struct RenderOutcome {
     /// retained grid layer was reused. A cells block resolves each shared
     /// style once.
     pub extended_style_reads: usize,
-    /// True when the attempt published the retained grid layer unchanged.
+    /// True when the attempt reused prepared grid commands and query data.
+    /// The backend can still redraw all grid pixels.
     pub grid_reused: bool,
 }
 
@@ -101,7 +102,7 @@ pub struct RenderOutcome {
 /// Keep this on the host while another renderer draws its layers. Dropping a
 /// candidate leaves the last committed frame available for queries.
 pub struct FrameCandidate {
-    pub(super) session: Rc<()>,
+    pub(super) generation: Rc<()>,
     pub(super) frame: CommittedFrame,
     pub(super) retained: RetainedGrid,
     pub(super) overlay: Option<GridScene>,

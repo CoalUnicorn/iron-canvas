@@ -48,9 +48,12 @@ pub struct CanvasSession<B> {
     backend: B,
     committed: Option<CommittedFrame>,
     retained: Option<RetainedGrid>,
-    candidate_session: Rc<()>,
+    /// Replaced on invalidation so earlier candidates fail the identity check.
+    candidate_generation: Rc<()>,
+    /// Draw the full grid the next time the local backend stages pixels.
     backend_needs_grid: bool,
-    repaint: bool,
+    /// Stage pixels on the next render even when the request matches.
+    output_invalidated: bool,
     next_sequence: u64,
     /// Row-header width for this backend. `None` until one measure succeeds.
     measured_header_width: Option<i32>,
@@ -63,9 +66,9 @@ impl<B: RenderBackend> CanvasSession<B> {
             backend,
             committed: None,
             retained: None,
-            candidate_session: Rc::new(()),
+            candidate_generation: Rc::new(()),
             backend_needs_grid: false,
-            repaint: false,
+            output_invalidated: false,
             next_sequence: 1,
             measured_header_width: None,
         }
@@ -151,7 +154,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             .retained
             .as_ref()
             .is_some_and(|retained| retained.key == key);
-        let overlay_changed = self.repaint
+        let overlay_changed = self.output_invalidated
             || !grid_reused
             || self
                 .retained
@@ -216,7 +219,7 @@ impl<B: RenderBackend> CanvasSession<B> {
                 .compose(&query, request.sheet, &request.theme)
         });
         Ok(FrameCandidate {
-            session: Rc::clone(&self.candidate_session),
+            generation: Rc::clone(&self.candidate_generation),
             frame,
             retained: RetainedGrid {
                 key,
@@ -278,7 +281,7 @@ impl<B: RenderBackend> CanvasSession<B> {
     }
 
     fn check_candidate(&self, candidate: &FrameCandidate) -> Result<(), RenderError<B::Error>> {
-        if !Rc::ptr_eq(&self.candidate_session, &candidate.session)
+        if !Rc::ptr_eq(&self.candidate_generation, &candidate.generation)
             || self.next_sequence != candidate.frame.sequence
         {
             return Err(RenderError::StaleCandidate);
@@ -293,7 +296,7 @@ impl<B: RenderBackend> CanvasSession<B> {
         // metrics that the host already changed.
         self.measured_header_width = candidate.measured_header_width;
         self.next_sequence = candidate.next_sequence;
-        self.repaint = false;
+        self.output_invalidated = false;
         candidate.outcome
     }
 
@@ -302,16 +305,16 @@ impl<B: RenderBackend> CanvasSession<B> {
     /// frame and its queries stay available.
     pub fn invalidate_grid(&mut self) {
         self.retained = None;
-        self.candidate_session = Rc::new(());
+        self.candidate_generation = Rc::new(());
         // A font or display-scale change can also change text widths.
         self.measured_header_width = None;
     }
 
     /// Draw the next request again. Keep its prepared grid when it still matches.
     pub fn invalidate_output(&mut self) {
-        self.candidate_session = Rc::new(());
+        self.candidate_generation = Rc::new(());
         self.backend_needs_grid = true;
-        self.repaint = true;
+        self.output_invalidated = true;
     }
 
     pub fn committed_frame(&self) -> Option<&CommittedFrame> {
