@@ -1,7 +1,7 @@
 //! Spreadsheet overlay composition from owned, already prepared content.
 
 use crate::interaction::{AUTOFILL_HANDLE_PX, LAST_COLUMN, LAST_ROW};
-use crate::{SelectionKind, SelectionSnapshot};
+use crate::{SelectionArea, SelectionKind, SelectionSnapshot};
 use iron_canvas_core::{
     CanvasTheme, PixelRect, Point, Side,
     geometry::path::{Path, PathCmd, PointF},
@@ -10,7 +10,7 @@ use iron_canvas_core::{
         StrokeStyle,
     },
     scene::{GridScene, SceneBuilder},
-    scene_geometry::GridRange,
+    scene_geometry::{GridGeometry, GridRange},
     theme::FORMULA_REF_PALETTE,
 };
 use iron_canvas_ironcalc::{SheetIndex, WorksheetQueryData};
@@ -208,11 +208,54 @@ impl OverlayState {
                 );
             }
         }
+        let mut header = SceneBuilder::default();
+        self.paint_headers(geometry, areas, theme, &mut header);
+
+        let autofill_range = selection.and_then(|snapshot| {
+            let range = snapshot.autofill_range()?;
+            if snapshot.active_target().kind() == SelectionKind::ActiveCell {
+                active_range
+            } else {
+                Some(range)
+            }
+        });
+        let mut autofill = SceneBuilder::default();
+        if let Some(range) = autofill_range.filter(|_| self.autofill_preview.is_none())
+            && range.last.row < LAST_ROW
+            && range.last.col < LAST_COLUMN
+            && let Some(rect) = geometry.autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
+        {
+            autofill.rect_fill(rect, &theme.selection_color);
+        }
+        let mut passes = Vec::with_capacity(5);
+        for pass in [
+            fills.finish(),
+            strokes.finish(),
+            formula.finish(),
+            header.finish(),
+            autofill.finish(),
+        ] {
+            if !pass.is_empty() {
+                passes.push(pass);
+            }
+        }
+        GridScene {
+            clip: geometry.bounds,
+            passes,
+        }
+    }
+
+    fn paint_headers(
+        &self,
+        geometry: &GridGeometry,
+        areas: &[SelectionArea],
+        theme: &CanvasTheme,
+        header: &mut SceneBuilder,
+    ) {
         // Header highlights stay clipped to their strips and preserve the labels.
         // A full-row selection highlights the row strip only. A full-column
         // selection highlights the column strip only. Cells and whole sheets keep
         // the covered row and column spans.
-        let mut header = SceneBuilder::default();
         let mut rows = Vec::new();
         let mut columns = Vec::new();
         let header_ranges = areas
@@ -273,38 +316,6 @@ impl OverlayState {
                     HEADER_SELECTION_STROKE_WIDTH,
                 );
             }
-        }
-        let autofill_range = selection.and_then(|snapshot| {
-            let range = snapshot.autofill_range()?;
-            if snapshot.active_target().kind() == SelectionKind::ActiveCell {
-                active_range
-            } else {
-                Some(range)
-            }
-        });
-        let mut autofill = SceneBuilder::default();
-        if let Some(range) = autofill_range.filter(|_| self.autofill_preview.is_none())
-            && range.last.row < LAST_ROW
-            && range.last.col < LAST_COLUMN
-            && let Some(rect) = geometry.autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
-        {
-            autofill.rect_fill(rect, &theme.selection_color);
-        }
-        let mut passes = Vec::with_capacity(5);
-        for pass in [
-            fills.finish(),
-            strokes.finish(),
-            formula.finish(),
-            header.finish(),
-            autofill.finish(),
-        ] {
-            if !pass.is_empty() {
-                passes.push(pass);
-            }
-        }
-        GridScene {
-            clip: geometry.bounds,
-            passes,
         }
     }
 }
