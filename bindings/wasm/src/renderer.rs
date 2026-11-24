@@ -1,8 +1,8 @@
 //! Draw workbook views and apply interactive input.
 
 use iron_canvas::{
-    CanvasSession, OverlayState, RenderOutcome, RenderRequest, RevisionToken, SelectionSnapshot,
-    SheetRef,
+    CanvasSession, OverlayState, RenderError, RenderOutcome, RenderRequest, RevisionToken,
+    SelectionSnapshot, SheetRef,
 };
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{CanvasMetrics, CanvasSize, CanvasTheme, CellCoord};
@@ -29,8 +29,7 @@ pub struct WorksheetRenderer {
 impl WorksheetRenderer {
     #[wasm_bindgen(constructor)]
     pub fn new(canvas: HtmlCanvasElement) -> Result<WorksheetRenderer, JsValue> {
-        let metrics = CanvasMetrics::new(CanvasSize { w: 0.0, h: 0.0 }, 1.0)
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let metrics = CanvasMetrics::new(CanvasSize { w: 0.0, h: 0.0 }, 1.0).map_err(js_error)?;
         let session = CanvasSession::new(Canvas2dSceneBackend::new(canvas, metrics)?);
         Ok(Self {
             metrics,
@@ -48,7 +47,7 @@ impl WorksheetRenderer {
             },
             dpr,
         )
-        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        .map_err(js_error)?;
         if metrics != self.metrics {
             // The new backend clears the target. Drop the frame queries for the old target.
             let canvas = self.session.backend().canvas().clone();
@@ -362,7 +361,10 @@ impl WorksheetRenderer {
                 },
             )
             .map(Some)
-            .map_err(|error| JsValue::from_str(&format!("{error:?}")))
+            .map_err(|error| match error {
+                RenderError::Backend(value) => value,
+                error => JsValue::from_str(&format!("{error:?}")),
+            })
     }
 }
 

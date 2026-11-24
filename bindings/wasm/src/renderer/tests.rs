@@ -3,9 +3,28 @@ use iron_canvas_core::{CanvasMetrics, CanvasSize, CellCoord};
 
 use crate::{Model, WorksheetRenderer};
 use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 use wasm_bindgen_test::*;
+use web_sys::HtmlCanvasElement;
 
 wasm_bindgen_test_configure!(run_in_browser);
+
+#[wasm_bindgen(inline_js = "
+export function rejectCanvasDraw(canvas) {
+    const error = new Error('Test rejected canvas draw.');
+    canvas.getContext('2d').drawImage = () => { throw error; };
+    return error;
+}
+export function restoreCanvasDraw(canvas) {
+    delete canvas.getContext('2d').drawImage;
+}
+")]
+extern "C" {
+    #[wasm_bindgen(js_name = rejectCanvasDraw)]
+    fn reject_canvas_draw(canvas: &HtmlCanvasElement) -> JsValue;
+    #[wasm_bindgen(js_name = restoreCanvasDraw)]
+    fn restore_canvas_draw(canvas: &HtmlCanvasElement);
+}
 
 const INITIAL: RevisionToken = RevisionToken {
     workbook_id: 1,
@@ -130,6 +149,23 @@ fn font_invalidation_and_failed_draw_preserve_the_committed_frame() {
             .unwrap()
             .grid_reused
     );
+}
+
+#[wasm_bindgen_test]
+fn render_returns_the_original_javascript_backend_error() {
+    let mut renderer = renderer();
+    let model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+    renderer.render(&model, 1, 0).unwrap();
+    let canvas = renderer.session.backend().canvas().clone();
+    let committed = renderer.session.committed_frame().cloned();
+
+    let expected = reject_canvas_draw(&canvas);
+    let result = renderer.render(&model, 1, 1);
+    restore_canvas_draw(&canvas);
+
+    assert_eq!(result.unwrap_err(), expected);
+    assert_eq!(renderer.session.committed_frame(), committed.as_ref());
+    renderer.render(&model, 1, 1).unwrap();
 }
 
 #[wasm_bindgen_test]

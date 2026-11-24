@@ -23,14 +23,10 @@ impl Model {
         // construction, so the model never borrows a JavaScript string.
         let mut model =
             ironcalc_base::Model::new_empty("", "en", "UTC", Self::language_code(language)?)
-                .map_err(|error| JsValue::from_str(&error))?;
+                .map_err(JsValue::from)?;
         model.workbook.name = name.to_owned();
-        model
-            .set_locale(locale)
-            .map_err(|error| JsValue::from_str(&error))?;
-        model
-            .set_timezone(timezone)
-            .map_err(|error| JsValue::from_str(&error))?;
+        model.set_locale(locale).map_err(JsValue::from)?;
+        model.set_timezone(timezone).map_err(JsValue::from)?;
         Ok(Self {
             inner: UserModel::from_model(model),
         })
@@ -46,9 +42,9 @@ impl Model {
         language: &str,
     ) -> Result<Model, JsValue> {
         let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, locale, timezone)
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+            .map_err(js_error)?;
         let model = ironcalc_base::Model::from_workbook(workbook, Self::language_code(language)?)
-            .map_err(|error| JsValue::from_str(&error))?;
+            .map_err(JsValue::from)?;
         Ok(Self {
             inner: UserModel::from_model(model),
         })
@@ -64,7 +60,7 @@ impl Model {
     ) -> Result<(), JsValue> {
         self.inner
             .set_user_input(sheet, row, column, value)
-            .map_err(|error| JsValue::from_str(&error))
+            .map_err(JsValue::from)
     }
 
     /// Recalculate the workbook, including volatile formulas such as TODAY.
@@ -87,9 +83,7 @@ impl Model {
     /// Add a sheet and select it.
     #[wasm_bindgen(js_name = "newSheet")]
     pub fn new_sheet(&mut self) -> Result<(), JsValue> {
-        self.inner
-            .new_sheet()
-            .map_err(|error| JsValue::from_str(&error))
+        self.inner.new_sheet().map_err(JsValue::from)
     }
 
     #[wasm_bindgen(js_name = "selectedSheet")]
@@ -99,9 +93,7 @@ impl Model {
 
     #[wasm_bindgen(js_name = "setSelectedSheet")]
     pub fn set_selected_sheet(&mut self, sheet: u32) -> Result<(), JsValue> {
-        self.inner
-            .set_selected_sheet(sheet)
-            .map_err(|error| JsValue::from_str(&error))
+        self.inner.set_selected_sheet(sheet).map_err(JsValue::from)
     }
 
     #[wasm_bindgen(js_name = "name")]
@@ -138,14 +130,13 @@ impl Model {
     pub fn set_top_left_visible_cell(&mut self, row: i32, column: i32) -> Result<(), JsValue> {
         self.inner
             .set_top_left_visible_cell(row, column)
-            .map_err(|error| JsValue::from_str(&error))
+            .map_err(JsValue::from)
     }
 }
 
 impl Model {
     fn language_code(language: &str) -> Result<&'static str, JsValue> {
-        let language = ironcalc_base::language::get_language(language)
-            .map_err(|error| JsValue::from_str(&error))?;
+        let language = ironcalc_base::language::get_language(language).map_err(JsValue::from)?;
         Ok(language.code.as_str())
     }
 
