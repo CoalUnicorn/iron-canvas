@@ -94,6 +94,90 @@ fn request() -> RenderRequest {
         overlays: Default::default(),
     }
 }
+
+#[test]
+fn external_presentation_publishes_only_the_current_candidate() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.set_user_input(0, 1, 1, "before").unwrap();
+    let mut session = CanvasSession::new(FailingBackend {
+        svg: SvgSceneBackend::new(),
+        fail_stage: false,
+        fail_commit: false,
+        stages: 0,
+        grid_passes: Vec::new(),
+        overlay_passes: Vec::new(),
+    });
+    let mut request = request();
+    session.render(&workbook, &request).unwrap();
+    let old = session.committed_frame().cloned();
+
+    workbook.set_user_input(0, 1, 1, "after").unwrap();
+    request.revision.revision += 1;
+    let failed = session.prepare_frame(&workbook, &request).unwrap();
+    let stale = session.prepare_frame(&workbook, &request).unwrap();
+    let candidate = session.prepare_frame(&workbook, &request).unwrap();
+    assert_eq!(session.committed_frame(), old.as_ref());
+    assert!(matches!(
+        session.present_external_frame(failed, |_| Err("presentation failed")),
+        Err(RenderError::Backend("presentation failed"))
+    ));
+    assert_eq!(session.committed_frame(), old.as_ref());
+    session
+        .present_external_frame(candidate, |_| Ok(()))
+        .unwrap();
+    assert!(matches!(
+        session.present_external_frame(stale, |_| panic!("stale candidate presented")),
+        Err(RenderError::StaleCandidate)
+    ));
+    assert_eq!(
+        session.committed_frame().unwrap().revision,
+        request.revision
+    );
+
+    session.invalidate_output();
+    let fallback = session.prepare_frame(&workbook, &request).unwrap();
+    assert!(fallback.layers().is_some());
+    assert!(session.render_prepared(fallback).unwrap().grid_reused);
+    assert!(session.backend().svg.document().unwrap().contains("after"));
+}
+
+#[test]
+fn font_invalidation_rejects_a_candidate_before_presentation() {
+    let workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let candidate = session.prepare_frame(&workbook, &request()).unwrap();
+    session.invalidate_grid();
+    assert!(matches!(
+        session.present_external_frame(candidate, |_| panic!("invalidated candidate presented")),
+        Err(RenderError::StaleCandidate)
+    ));
+    assert!(session.committed_frame().is_none());
+}
+
+#[test]
+fn sheet_reorder_at_the_same_index_prepares_a_new_grid() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.new_sheet().unwrap();
+    workbook.set_user_input(0, 1, 1, "first sheet").unwrap();
+    workbook.set_user_input(1, 1, 1, "second sheet").unwrap();
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let request = request();
+    session.render(&workbook, &request).unwrap();
+    let first_sheet = session.committed_frame().unwrap().sheet_id;
+
+    workbook.move_sheet(0, 1).unwrap();
+    let candidate = session.prepare_frame(&workbook, &request).unwrap();
+    assert_ne!(candidate.frame().sheet_id, first_sheet);
+    assert_eq!(candidate.layers().unwrap().1, FrameChange::Full);
+    session.render_prepared(candidate).unwrap();
+    assert!(
+        session
+            .backend()
+            .document()
+            .unwrap()
+            .contains("second sheet")
+    );
+}
 #[test]
 fn errors_preserve_visible_svg_and_queries_and_release_overlay_commands() {
     let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();

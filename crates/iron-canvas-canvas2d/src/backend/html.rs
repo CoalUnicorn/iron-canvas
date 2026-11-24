@@ -10,7 +10,7 @@ use iron_canvas_core::{
     scene::{FrameChange, FrameScene, GridScene, RenderBackend},
 };
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap};
 
 use super::{
     layers::{LayerRasterizer, RetainedLayers, StagedLayers},
@@ -57,6 +57,31 @@ impl Canvas2dSceneBackend {
     }
     pub fn canvas(&self) -> &HtmlCanvasElement {
         &self.canvas
+    }
+
+    /// Present a worker bitmap at the target's backing size.
+    /// The caller retains ownership of the bitmap.
+    pub fn present_bitmap(&self, bitmap: &ImageBitmap) -> Result<(), JsValue> {
+        if (bitmap.width(), bitmap.height()) != self.layers.metrics().backing_size() {
+            return Err(JsValue::from_str(
+                "Bitmap dimensions differ from the target.",
+            ));
+        }
+        self.prepare_presentation()?;
+        self.context.draw_image_with_image_bitmap(bitmap, 0.0, 0.0)
+    }
+
+    fn prepare_presentation(&self) -> Result<(), JsValue> {
+        if (self.canvas.width(), self.canvas.height()) != self.layers.metrics().backing_size() {
+            return Err(JsValue::from_str("Canvas backing dimensions changed."));
+        }
+        // Restore the unclipped copy state without clearing the previous image.
+        self.context.restore();
+        // A write to the canvas dimensions can clear the saved state even
+        // when the dimensions stay the same. Set copy again for that case.
+        self.context.set_global_composite_operation("copy")?;
+        self.context.save();
+        Ok(())
     }
 }
 
@@ -110,15 +135,7 @@ impl RenderBackend for Canvas2dSceneBackend {
     }
 
     fn commit_frame(&mut self, staged: Canvas2dStagedFrame) -> Result<(), JsValue> {
-        if (self.canvas.width(), self.canvas.height()) != self.layers.metrics().backing_size() {
-            return Err(JsValue::from_str("Canvas backing dimensions changed."));
-        }
-        // Restore the unclipped copy state without clearing the previous image.
-        self.context.restore();
-        // A write to the canvas dimensions can clear the saved state even
-        // when the dimensions stay the same. Set copy again for that case.
-        self.context.set_global_composite_operation("copy")?;
-        self.context.save();
+        self.prepare_presentation()?;
         self.layers.commit(staged.0, |image| {
             self.context
                 .draw_image_with_html_canvas_element(&image, 0.0, 0.0)

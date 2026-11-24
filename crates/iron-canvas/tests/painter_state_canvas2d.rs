@@ -2,12 +2,17 @@
 
 //! Check painter state and frame output in a browser.
 
-use iron_canvas_canvas2d::{Canvas2dSceneBackend, CanvasPainter, OffscreenSceneBackend};
+use iron_canvas_canvas2d::{
+    Canvas2dSceneBackend, CanvasPainter, OffscreenSceneBackend, WorkerRasterizer,
+};
 use iron_canvas_core::{
     CanvasMetrics, CanvasSize, PixelRect, Point,
     geometry::{Line, PointF, Span},
     painter::{Painter, TextAlign, TextBaseline, TextMetrics},
-    scene::{FrameChange, FrameScene, GridScene, RenderBackend, SceneBuilder},
+    scene::{
+        FrameChange, FrameScene, GridScene, RenderBackend, SceneBuilder,
+        worker::{WorkerFrame, WorkerLayers},
+    },
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::*;
@@ -59,6 +64,58 @@ fn draw_bitmap(ctx: &CanvasRenderingContext2d, bitmap: ImageBitmap) {
     ctx.set_global_composite_operation("copy").unwrap();
     ctx.draw_image_with_image_bitmap(&bitmap, 0.0, 0.0).unwrap();
     bitmap.close();
+}
+
+#[wasm_bindgen_test]
+fn worker_accepts_overlays_only_for_the_confirmed_grid() {
+    let size = CanvasSize { w: 8.0, h: 8.0 };
+    let metrics = CanvasMetrics::new(size, 1.25).unwrap();
+    let mut rasterizer = WorkerRasterizer::new().unwrap();
+    let grid = fill_scene(rect(), "red");
+    let empty_overlay = grid.empty_like();
+    let ctx = context();
+    let page = Canvas2dSceneBackend::new(ctx.canvas().unwrap(), metrics).unwrap();
+    let request = |attempt, grid_id, layers| {
+        WorkerFrame {
+            attempt,
+            grid_id,
+            size,
+            dpr: 1.25,
+            layers,
+        }
+        .encode()
+        .unwrap()
+    };
+    let overlay = |attempt, grid_id| {
+        request(
+            attempt,
+            grid_id,
+            WorkerLayers::Overlay {
+                overlay: empty_overlay.clone(),
+            },
+        )
+    };
+    assert!(rasterizer.render(&overlay(1, 1)).is_err());
+    let full = request(
+        2,
+        2,
+        WorkerLayers::Full {
+            grid,
+            overlay: empty_overlay.clone(),
+        },
+    );
+    let (attempt, bitmap) = rasterizer.render(&full).unwrap();
+    assert_eq!(attempt, 2);
+    page.present_bitmap(&bitmap).unwrap();
+    bitmap.close();
+    assert_eq!(pixel(&ctx), [255, 0, 0, 255]);
+
+    assert!(rasterizer.render(&overlay(3, 3)).is_err());
+    let (attempt, bitmap) = rasterizer.render(&overlay(4, 2)).unwrap();
+    assert_eq!(attempt, 4);
+    page.present_bitmap(&bitmap).unwrap();
+    bitmap.close();
+    assert_eq!(pixel(&ctx), [255, 0, 0, 255]);
 }
 
 #[wasm_bindgen_test]

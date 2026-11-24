@@ -6,15 +6,17 @@
 use crate::geometry::path::{Path, PathCmd, PointF};
 use crate::painter::{LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline};
 use crate::{Line, PixelRect};
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::rc::Rc;
 
 mod frame;
+pub mod worker;
 
 pub use frame::{FrameChange, FrameScene, RenderBackend};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneStroke {
     pub width: f64,
     pub cap: LineCap,
@@ -48,7 +50,7 @@ impl SceneStroke {
 
 /// One drawing command. A clone copies path and dash buffers.
 /// Clone a complete scene to share its passes without these copies.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Primitive {
     RectFill {
         rect: PixelRect,
@@ -101,7 +103,7 @@ pub enum Primitive {
     },
 }
 /// Ordered drawing passes. The producer decides the meaning of each pass.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GridScene {
     pub clip: PixelRect,
     pub passes: Vec<Rc<[Primitive]>>,

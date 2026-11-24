@@ -84,6 +84,8 @@ pub enum RenderError<E> {
     Backend(E),
     SequenceExhausted,
     InvalidOverlay(OverlayError),
+    StaleCandidate,
+    CandidateHasNoPixels,
 }
 
 impl<E: fmt::Display> fmt::Display for RenderError<E> {
@@ -93,6 +95,8 @@ impl<E: fmt::Display> fmt::Display for RenderError<E> {
             Self::Backend(error) => write!(f, "backend frame failed: {error}"),
             Self::InvalidOverlay(error) => write!(f, "invalid overlay: {error}"),
             Self::SequenceExhausted => f.write_str("render frame sequence exhausted"),
+            Self::StaleCandidate => f.write_str("render frame candidate is stale"),
+            Self::CandidateHasNoPixels => f.write_str("render frame candidate has no pixel update"),
         }
     }
 }
@@ -118,6 +122,7 @@ pub struct RenderOutcome {
 #[derive(Clone, PartialEq)]
 struct GridKey {
     sheet: SheetIndex,
+    sheet_id: SheetId,
     revision: RevisionToken,
     viewport: WorksheetViewport,
     theme: GridThemeKey,
@@ -138,12 +143,53 @@ struct RetainedGrid {
     query: Rc<WorksheetQueryData>,
 }
 
+/// Prepared drawing commands and query data for one attempt.
+///
+/// Keep this on the host while another renderer draws its layers. Dropping a
+/// candidate leaves the last committed frame available for queries.
+pub struct FrameCandidate {
+    session: Rc<()>,
+    frame: CommittedFrame,
+    retained: RetainedGrid,
+    overlay: Option<GridScene>,
+    outcome: RenderOutcome,
+    next_sequence: u64,
+    measured_header_width: Option<i32>,
+}
+
+impl FrameCandidate {
+    /// Identity and query data that belong to this candidate.
+    pub fn frame(&self) -> &CommittedFrame {
+        &self.frame
+    }
+
+    /// Drawing layers when this candidate changes the displayed pixels.
+    pub fn layers(&self) -> Option<(FrameScene<'_>, FrameChange)> {
+        let overlay = self.overlay.as_ref()?;
+        let change = if self.outcome.grid_reused {
+            FrameChange::OverlayOnly
+        } else {
+            FrameChange::Full
+        };
+        Some((
+            FrameScene {
+                grid: &self.retained.scene,
+                overlay,
+            },
+            change,
+        ))
+    }
+}
+
 /// Owns the current backend and the last successfully committed frame.
 pub struct CanvasSession<B> {
     compiler: WorksheetCompiler,
     backend: B,
     committed: Option<CommittedFrame>,
     retained: Option<RetainedGrid>,
+    candidate_session: Rc<()>,
+    backend_needs_grid: bool,
+    repaint: bool,
     next_sequence: u64,
     /// Row-header width for this backend. `None` until one measure succeeds.
     measured_header_width: Option<i32>,
@@ -156,6 +202,9 @@ impl<B: RenderBackend> CanvasSession<B> {
             backend,
             committed: None,
             retained: None,
+            candidate_session: Rc::new(()),
+            backend_needs_grid: false,
+            repaint: false,
             next_sequence: 1,
             measured_header_width: None,
         }
@@ -190,6 +239,16 @@ impl<B: RenderBackend> CanvasSession<B> {
         workbook: &UserModel<'_>,
         request: &RenderRequest,
     ) -> Result<RenderOutcome, RenderError<B::Error>> {
+        let candidate = self.prepare_frame(workbook, request)?;
+        self.render_prepared(candidate)
+    }
+
+    /// Prepare a candidate without staging pixels or changing committed queries.
+    pub fn prepare_frame(
+        &self,
+        workbook: &UserModel<'_>,
+        request: &RenderRequest,
+    ) -> Result<FrameCandidate, RenderError<B::Error>> {
         request
             .overlays
             .validate(request)
@@ -199,8 +258,26 @@ impl<B: RenderBackend> CanvasSession<B> {
             .checked_add(1)
             .ok_or(RenderError::SequenceExhausted)?;
 
+        // Include the stable identity in the reuse key so a sheet reorder
+        // cannot attach old query data to a different worksheet.
+        let sheet_id = SheetId::new(
+            workbook
+                .get_model()
+                .workbook
+                .worksheet(request.sheet.get())
+                .map_err(|message| {
+                    RenderError::Preparation(WorksheetCompileError {
+                        sheet: request.sheet,
+                        cell: CellCoord { row: 1, col: 1 },
+                        operation: CellReadOperation::Sheet,
+                        message,
+                    })
+                })?
+                .sheet_id,
+        );
         let key = GridKey {
             sheet: request.sheet,
+            sheet_id,
             revision: request.revision,
             viewport: request.viewport,
             theme: request.theme.grid_key(),
@@ -213,7 +290,8 @@ impl<B: RenderBackend> CanvasSession<B> {
             .retained
             .as_ref()
             .is_some_and(|retained| retained.key == key);
-        let overlay_changed = !grid_reused
+        let overlay_changed = self.repaint
+            || !grid_reused
             || self
                 .retained
                 .as_ref()
@@ -252,22 +330,6 @@ impl<B: RenderBackend> CanvasSession<B> {
             )
         };
 
-        // Capture the stable identity before staging. A later sheet reorder
-        // cannot make queries for this image identify another worksheet.
-        let sheet_id = workbook
-            .get_model()
-            .workbook
-            .worksheet(request.sheet.get())
-            .map_err(|message| {
-                RenderError::Preparation(WorksheetCompileError {
-                    sheet: request.sheet,
-                    cell: CellCoord { row: 1, col: 1 },
-                    operation: CellReadOperation::Sheet,
-                    message,
-                })
-            })?
-            .sheet_id;
-
         let outcome = RenderOutcome {
             sequence,
             sheet: request.sheet,
@@ -276,52 +338,98 @@ impl<B: RenderBackend> CanvasSession<B> {
             extended_style_reads,
             grid_reused,
         };
-        let candidate = CommittedFrame {
+        let frame = CommittedFrame {
             sequence,
             sheet: request.sheet,
-            sheet_id: SheetId::new(sheet_id),
+            sheet_id,
             revision: request.revision,
             worksheet: Rc::clone(&query),
             viewport: request.viewport,
             formula_references: request.overlays.formula_references.clone(),
         };
 
-        // Stage changed layers and release commands before publication. A
-        // failure leaves the displayed frame and its query data together.
-        if overlay_changed {
-            let overlay = request
+        let overlay = overlay_changed.then(|| {
+            request
                 .overlays
-                .compose(&query, request.sheet, &request.theme);
+                .compose(&query, request.sheet, &request.theme)
+        });
+        Ok(FrameCandidate {
+            session: Rc::clone(&self.candidate_session),
+            frame,
+            retained: RetainedGrid {
+                key,
+                overlay_key,
+                scene: grid,
+                query,
+            },
+            overlay,
+            outcome,
+            next_sequence,
+            measured_header_width,
+        })
+    }
+
+    /// Draw and publish a prepared candidate with the session backend.
+    pub fn render_prepared(
+        &mut self,
+        candidate: FrameCandidate,
+    ) -> Result<RenderOutcome, RenderError<B::Error>> {
+        self.check_candidate(&candidate)?;
+        if let Some((frame, change)) = candidate.layers() {
+            // An external renderer may have published a different grid.
+            // The local backend can reuse prepared commands in this case.
+            let change = if self.backend_needs_grid {
+                FrameChange::Full
+            } else {
+                change
+            };
             let staged = self
                 .backend
-                .stage_layers(
-                    &FrameScene {
-                        grid: &grid,
-                        overlay: &overlay,
-                    },
-                    if grid_reused {
-                        FrameChange::OverlayOnly
-                    } else {
-                        FrameChange::Full
-                    },
-                )
+                .stage_layers(&frame, change)
                 .map_err(RenderError::Backend)?;
             self.backend
                 .commit_frame(staged)
                 .map_err(RenderError::Backend)?;
+            self.backend_needs_grid = false;
         }
-        self.committed = Some(candidate);
-        self.retained = Some(RetainedGrid {
-            key,
-            overlay_key,
-            scene: grid,
-            query,
-        });
+        Ok(self.publish(candidate))
+    }
+
+    /// Present pixels from another renderer, then publish their query data.
+    /// Check the source and surface before calling this method. A stale
+    /// candidate fails before the presentation function runs.
+    pub fn present_external_frame(
+        &mut self,
+        candidate: FrameCandidate,
+        present: impl FnOnce(&mut B) -> Result<(), B::Error>,
+    ) -> Result<RenderOutcome, RenderError<B::Error>> {
+        self.check_candidate(&candidate)?;
+        if candidate.overlay.is_none() {
+            return Err(RenderError::CandidateHasNoPixels);
+        }
+        present(&mut self.backend).map_err(RenderError::Backend)?;
+        self.backend_needs_grid = true;
+        Ok(self.publish(candidate))
+    }
+
+    fn check_candidate(&self, candidate: &FrameCandidate) -> Result<(), RenderError<B::Error>> {
+        if !Rc::ptr_eq(&self.candidate_session, &candidate.session)
+            || self.next_sequence != candidate.frame.sequence
+        {
+            return Err(RenderError::StaleCandidate);
+        }
+        Ok(())
+    }
+
+    fn publish(&mut self, candidate: FrameCandidate) -> RenderOutcome {
+        self.committed = Some(candidate.frame);
+        self.retained = Some(candidate.retained);
         // A failed stage or commit must not publish a width measured from
         // metrics that the host already changed.
-        self.measured_header_width = measured_header_width;
-        self.next_sequence = next_sequence;
-        Ok(outcome)
+        self.measured_header_width = candidate.measured_header_width;
+        self.next_sequence = candidate.next_sequence;
+        self.repaint = false;
+        candidate.outcome
     }
 
     /// Drop the retained grid layer. The next render prepares the worksheet
@@ -329,8 +437,16 @@ impl<B: RenderBackend> CanvasSession<B> {
     /// frame and its queries stay available.
     pub fn invalidate_grid(&mut self) {
         self.retained = None;
+        self.candidate_session = Rc::new(());
         // A font or display-scale change can also change text widths.
         self.measured_header_width = None;
+    }
+
+    /// Draw the next request again. Keep its prepared grid when it still matches.
+    pub fn invalidate_output(&mut self) {
+        self.candidate_session = Rc::new(());
+        self.backend_needs_grid = true;
+        self.repaint = true;
     }
 
     pub fn committed_frame(&self) -> Option<&CommittedFrame> {
