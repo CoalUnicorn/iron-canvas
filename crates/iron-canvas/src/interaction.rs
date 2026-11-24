@@ -177,13 +177,13 @@ impl<B: RenderBackend> CanvasSession<B> {
     }
     /// The viewport of the last committed request, after a successful commit.
     pub fn committed_viewport(&self) -> Option<WorksheetViewport> {
-        self.committed.as_ref().map(|committed| committed.viewport)
+        self.committed_frame().map(|committed| committed.viewport)
     }
     /// The `(row, column)` origin the committed frame actually scrolled to,
     /// after freeze clamping. Falls back to the requested viewport on an axis
     /// with no scrolling band (a frozen band that consumed the extent).
     pub fn scroll_origin(&self) -> Option<CellCoord> {
-        let requested = self.committed.as_ref()?.viewport.scroll.first_cell;
+        let requested = self.committed_frame()?.viewport.scroll.first_cell;
         let geometry = self.committed_geometry();
         let row = geometry
             .and_then(|g| g.row_bands.iter().find(|b| !b.frozen))
@@ -246,7 +246,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             .ok_or(AutoFitError::Sheet)?;
         autofit::fit_width(
             workbook,
-            self.backend.metrics(),
+            self.backend().metrics(),
             sheet,
             col,
             first_row,
@@ -268,7 +268,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             .ok_or(AutoFitError::Sheet)?;
         autofit::fit_height(
             workbook,
-            self.backend.metrics(),
+            self.backend().metrics(),
             sheet,
             row,
             first_col,
