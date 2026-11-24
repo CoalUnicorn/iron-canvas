@@ -1,5 +1,6 @@
 //! Browser surfaces that stage and commit rendered frames.
 
+mod context_health;
 mod html;
 mod layers;
 mod offscreen;

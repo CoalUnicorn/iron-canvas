@@ -295,7 +295,8 @@ impl<B: RenderBackend> CanvasSession<B> {
             || self
                 .retained
                 .as_ref()
-                .is_none_or(|retained| retained.overlay_key != overlay_key);
+                .is_none_or(|retained| retained.overlay_key != overlay_key)
+            || self.backend.needs_repaint();
 
         // Preparation is pure and fallible. A failed attempt changes no state.
         let mut measured_header_width = self.measured_header_width;
@@ -375,10 +376,11 @@ impl<B: RenderBackend> CanvasSession<B> {
         candidate: FrameCandidate,
     ) -> Result<RenderOutcome, RenderError<B::Error>> {
         self.check_candidate(&candidate)?;
+        let needs_repaint = self.backend.needs_repaint();
         if let Some((frame, change)) = candidate.layers() {
             // An external renderer may have published a different grid.
             // The local backend can reuse prepared commands in this case.
-            let change = if self.backend_needs_grid {
+            let change = if self.backend_needs_grid || needs_repaint {
                 FrameChange::Full
             } else {
                 change
@@ -391,6 +393,8 @@ impl<B: RenderBackend> CanvasSession<B> {
                 .commit_frame(staged)
                 .map_err(RenderError::Backend)?;
             self.backend_needs_grid = false;
+        } else if needs_repaint {
+            return Err(RenderError::StaleCandidate);
         }
         Ok(self.publish(candidate))
     }

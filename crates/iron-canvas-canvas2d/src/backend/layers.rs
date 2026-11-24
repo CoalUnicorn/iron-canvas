@@ -17,6 +17,10 @@ pub(super) trait LayerRasterizer {
     ) -> Result<Self::Image, JsValue>;
 }
 
+pub(super) trait RasterImage: Clone {
+    fn check_pixels(&self) -> Result<(), JsValue>;
+}
+
 pub(super) struct StagedLayers<I> {
     image: I,
     grid: I,
@@ -28,7 +32,7 @@ pub(super) struct RetainedLayers<I> {
     grid: Option<I>,
 }
 
-impl<I: Clone> RetainedLayers<I> {
+impl<I: RasterImage> RetainedLayers<I> {
     pub(super) fn new(metrics: CanvasMetrics) -> Self {
         Self {
             metrics,
@@ -76,10 +80,19 @@ impl<I: Clone> RetainedLayers<I> {
             ));
         }
 
+        overlay.validate_clips().map_err(clip_error)?;
         let grid = match (&self.grid, change) {
-            (Some(retained), FrameChange::OverlayOnly) => retained.clone(),
-            _ => rasterizer
-                .paint(grid.ok_or_else(|| JsValue::from_str("No retained grid is available."))?)?,
+            (Some(retained), FrameChange::OverlayOnly) if retained.check_pixels().is_ok() => {
+                retained.clone()
+            }
+            _ => {
+                // A restored context has no old pixels. Rebuild from the full
+                // scene when available. An overlay-only message needs a new grid.
+                let scene =
+                    grid.ok_or_else(|| JsValue::from_str("No retained grid is available."))?;
+                scene.validate_clips().map_err(clip_error)?;
+                rasterizer.paint(scene)?
+            }
         };
         // Paint the overlay into transparent pixels before blending it with
         // the grid. Direct overlay painting can round translucent colors differently.
@@ -90,6 +103,9 @@ impl<I: Clone> RetainedLayers<I> {
             Some(rasterizer.paint(&overlay)?)
         };
         let image = rasterizer.compose(&grid, overlay.as_ref())?;
+        if let Some(overlay) = &overlay {
+            overlay.check_pixels()?;
+        }
         Ok(StagedLayers {
             image,
             grid,
@@ -116,6 +132,8 @@ impl<I: Clone> RetainedLayers<I> {
                 "Staged pixels use different canvas metrics.",
             ));
         }
+        staged.grid.check_pixels()?;
+        staged.image.check_pixels()?;
         let output = publish(staged.image)?;
         // Retain the exact grid that produced this output after publication succeeds.
         self.grid = Some(staged.grid);
@@ -123,11 +141,21 @@ impl<I: Clone> RetainedLayers<I> {
     }
 }
 
+fn clip_error(error: iron_canvas_core::scene::SceneClipError) -> JsValue {
+    JsValue::from_str(&error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use iron_canvas_core::CanvasSize;
 
-    use super::{CanvasMetrics, JsValue, RetainedLayers, StagedLayers};
+    use super::{CanvasMetrics, JsValue, RasterImage, RetainedLayers, StagedLayers};
+
+    impl RasterImage for u8 {
+        fn check_pixels(&self) -> Result<(), JsValue> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn failed_publication_keeps_the_committed_grid() {

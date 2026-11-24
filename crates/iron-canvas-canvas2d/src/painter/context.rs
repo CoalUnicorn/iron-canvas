@@ -59,6 +59,5 @@ canvas_methods! {
     fn rect(x: f64, y: f64, width: f64, height: f64);
     fn clip();
     fn set_transform(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> Result<(), JsValue>;
-    fn scale(x: f64, y: f64) -> Result<(), JsValue>;
     fn set_image_smoothing_enabled(enabled: bool);
 }

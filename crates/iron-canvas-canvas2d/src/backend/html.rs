@@ -6,26 +6,30 @@
 use crate::CanvasPainter;
 use iron_canvas_core::{
     CanvasMetrics,
-    painter::{Painter, TextMetrics},
+    painter::TextMetrics,
     scene::{FrameChange, FrameScene, GridScene, RenderBackend},
 };
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap};
 
 use super::{
-    layers::{LayerRasterizer, RetainedLayers, StagedLayers},
+    context_health::{CanvasImage, ContextHealth},
+    layers::{LayerRasterizer, RasterImage, RetainedLayers, StagedLayers},
     raster_context_options,
 };
 
+/// Present frames to a fixed-size HTML canvas.
+/// Request a frame on `contextrestored` to repaint an idle target.
 pub struct Canvas2dSceneBackend {
     canvas: HtmlCanvasElement,
     context: CanvasRenderingContext2d,
+    health: ContextHealth,
     metrics_painter: CanvasPainter,
-    layers: RetainedLayers<HtmlCanvasElement>,
+    layers: RetainedLayers<CanvasImage<HtmlCanvasElement>>,
 }
 
 /// Staged pixels for one frame.
-pub struct Canvas2dStagedFrame(StagedLayers<HtmlCanvasElement>);
+pub struct Canvas2dStagedFrame(StagedLayers<CanvasImage<HtmlCanvasElement>>);
 
 impl Canvas2dSceneBackend {
     /// Initialize an empty target. Dimensions stay fixed for this session.
@@ -37,6 +41,7 @@ impl Canvas2dSceneBackend {
             .get_context("2d")?
             .ok_or_else(|| JsValue::from_str("Canvas2D unavailable"))?
             .dyn_into::<CanvasRenderingContext2d>()?;
+        let health = ContextHealth::new(canvas.as_ref(), context.as_ref())?;
         let detached = detached(&canvas)?;
         let metrics_context = detached
             .get_context("2d")?
@@ -51,6 +56,7 @@ impl Canvas2dSceneBackend {
         Ok(Self {
             canvas,
             context,
+            health,
             metrics_painter: CanvasPainter::new(metrics_context),
             layers: RetainedLayers::new(metrics),
         })
@@ -68,27 +74,31 @@ impl Canvas2dSceneBackend {
             ));
         }
         self.prepare_presentation()?;
-        self.context.draw_image_with_image_bitmap(bitmap, 0.0, 0.0)
+        self.context
+            .draw_image_with_image_bitmap(bitmap, 0.0, 0.0)?;
+        self.health.mark_presented()
     }
 
     fn prepare_presentation(&self) -> Result<(), JsValue> {
         if (self.canvas.width(), self.canvas.height()) != self.layers.metrics().backing_size() {
             return Err(JsValue::from_str("Canvas backing dimensions changed."));
         }
+        self.health.check_available()?;
         // Restore the unclipped copy state without clearing the previous image.
         self.context.restore();
         // A write to the canvas dimensions can clear the saved state even
         // when the dimensions stay the same. Set copy again for that case.
         self.context.set_global_composite_operation("copy")?;
+        self.context.set_image_smoothing_enabled(false);
         self.context.save();
         Ok(())
     }
 }
 
 impl LayerRasterizer for Canvas2dSceneBackend {
-    type Image = HtmlCanvasElement;
+    type Image = CanvasImage<HtmlCanvasElement>;
 
-    fn paint(&self, scene: &GridScene) -> Result<HtmlCanvasElement, JsValue> {
+    fn paint(&self, scene: &GridScene) -> Result<Self::Image, JsValue> {
         // Draw into a separate canvas to preserve the visible frame on failure.
         let metrics = self.layers.metrics();
         HtmlRasterSurface::new(&self.canvas, metrics)?.paint(scene, metrics.dpr())
@@ -96,13 +106,12 @@ impl LayerRasterizer for Canvas2dSceneBackend {
 
     fn compose(
         &self,
-        grid: &HtmlCanvasElement,
-        overlay: Option<&HtmlCanvasElement>,
-    ) -> Result<HtmlCanvasElement, JsValue> {
+        grid: &Self::Image,
+        overlay: Option<&Self::Image>,
+    ) -> Result<Self::Image, JsValue> {
         match overlay {
-            Some(overlay) => {
-                HtmlRasterSurface::new(grid, self.layers.metrics())?.composite(grid, overlay)
-            }
+            Some(overlay) => HtmlRasterSurface::new(&grid.canvas, self.layers.metrics())?
+                .composite(grid, overlay),
             // The page copies the output without consuming the source pixels.
             None => Ok(grid.clone()),
         }
@@ -117,8 +126,13 @@ impl RenderBackend for Canvas2dSceneBackend {
         &self.metrics_painter
     }
 
+    fn needs_repaint(&self) -> bool {
+        self.health.check_pixels().is_err()
+    }
+
     /// Treat a complete scene as a new grid layer with no overlay paint.
     fn stage_frame(&mut self, scene: &GridScene) -> Result<Canvas2dStagedFrame, JsValue> {
+        self.health.check_available()?;
         self.layers
             .stage_frame(scene, self)
             .map(Canvas2dStagedFrame)
@@ -129,6 +143,7 @@ impl RenderBackend for Canvas2dSceneBackend {
         frame: &FrameScene<'_>,
         change: FrameChange,
     ) -> Result<Canvas2dStagedFrame, JsValue> {
+        self.health.check_available()?;
         self.layers
             .stage_layers(frame, change, self)
             .map(Canvas2dStagedFrame)
@@ -138,13 +153,14 @@ impl RenderBackend for Canvas2dSceneBackend {
         self.prepare_presentation()?;
         self.layers.commit(staged.0, |image| {
             self.context
-                .draw_image_with_html_canvas_element(&image, 0.0, 0.0)
+                .draw_image_with_html_canvas_element(&image.canvas, 0.0, 0.0)?;
+            self.health.mark_presented()
         })
     }
 }
 
 struct HtmlRasterSurface {
-    canvas: HtmlCanvasElement,
+    image: CanvasImage<HtmlCanvasElement>,
     context: CanvasRenderingContext2d,
 }
 
@@ -160,35 +176,40 @@ impl HtmlRasterSurface {
             .ok_or_else(|| JsValue::from_str("Canvas2D unavailable"))?
             .unchecked_into::<CanvasRenderingContext2d>();
         context.set_global_composite_operation("source-over")?;
-        Ok(Self { canvas, context })
+        let health = ContextHealth::new(canvas.as_ref(), context.as_ref())?;
+        Ok(Self {
+            image: CanvasImage::new(canvas, health),
+            context,
+        })
     }
 
-    fn paint(self, scene: &GridScene, dpr: f64) -> Result<HtmlCanvasElement, JsValue> {
+    fn paint(self, scene: &GridScene, dpr: f64) -> Result<CanvasImage<HtmlCanvasElement>, JsValue> {
         self.context.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)?;
         self.context.clear_rect(
             0.0,
             0.0,
-            f64::from(self.canvas.width()),
-            f64::from(self.canvas.height()),
+            f64::from(self.image.canvas.width()),
+            f64::from(self.image.canvas.height()),
         );
         let painter = CanvasPainter::new(self.context);
-        painter.apply_dpr_transform(dpr);
-        painter.reset_text_defaults();
+        painter.prepare_raster(dpr)?;
         scene.paint(&painter);
-        Ok(self.canvas)
+        self.image.check_pixels()?;
+        Ok(self.image)
     }
 
     /// Draw the grid first, then blend the overlay image over it.
     fn composite(
         self,
-        grid: &HtmlCanvasElement,
-        overlay: &HtmlCanvasElement,
-    ) -> Result<HtmlCanvasElement, JsValue> {
+        grid: &CanvasImage<HtmlCanvasElement>,
+        overlay: &CanvasImage<HtmlCanvasElement>,
+    ) -> Result<CanvasImage<HtmlCanvasElement>, JsValue> {
         self.context
-            .draw_image_with_html_canvas_element(grid, 0.0, 0.0)?;
+            .draw_image_with_html_canvas_element(&grid.canvas, 0.0, 0.0)?;
         self.context
-            .draw_image_with_html_canvas_element(overlay, 0.0, 0.0)?;
-        Ok(self.canvas)
+            .draw_image_with_html_canvas_element(&overlay.canvas, 0.0, 0.0)?;
+        self.image.check_pixels()?;
+        Ok(self.image)
     }
 }
 

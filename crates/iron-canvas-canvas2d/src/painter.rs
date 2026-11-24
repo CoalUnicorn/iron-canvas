@@ -36,9 +36,7 @@ extern "C" {
 /// the failure mode is a ctx-level capability, not a layer-local one.
 static MEASURE_WARN_EMITTED: AtomicBool = AtomicBool::new(false);
 
-/// One-shot guard for the `apply_dpr_transform` rejection warning. Separate
-/// from `MEASURE_WARN_EMITTED`: a lost ctx can surface through either call
-/// site first, and one warning must not silence the other.
+/// Report a rejected transform to callers of the infallible painter method.
 static DPR_WARN_EMITTED: AtomicBool = AtomicBool::new(false);
 
 /// Print `message` through the private `console.warn` binding at most once
@@ -89,6 +87,22 @@ impl CanvasPainter {
         }
     }
 
+    /// Install the scale and text state before a backend replays a scene.
+    pub(crate) fn prepare_raster(&self, dpr: f64) -> Result<(), JsValue> {
+        self.set_dpr_transform(dpr)?;
+        self.reset_text_defaults();
+        Ok(())
+    }
+
+    fn set_dpr_transform(&self, dpr: f64) -> Result<(), JsValue> {
+        if !dpr.is_finite() || dpr <= 0.0 {
+            return Err(JsValue::from_str("Invalid canvas scale."));
+        }
+        self.ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0)?;
+        self.ctx.set_image_smoothing_enabled(false);
+        Ok(())
+    }
+
     /// Install a fresh ctx path from `path`. The caller must have validated
     /// `path`. Shared by `fill_path` and `stroke_path` so both backends emit
     /// the same command sequence.
@@ -132,11 +146,10 @@ impl CanvasPainter {
 
 impl Drop for CanvasPainter {
     fn drop(&mut self) {
-        debug_assert_eq!(
-            self.clip_depth.get(),
-            0,
-            "CanvasPainter dropped with unbalanced push_clip/pop_clip"
-        );
+        // Restore only the clip entries this painter saved on the context.
+        for _ in 0..self.clip_depth.get() {
+            self.ctx.restore();
+        }
     }
 }
 
@@ -166,14 +179,7 @@ impl TextMetrics for CanvasPainter {
         match self.ctx.measure_text(text) {
             Ok(metrics) => metrics.width(),
             Err(_) => {
-                // Report the failure in debug builds. Use the shared width
-                // estimate in release builds when the browser cannot measure.
-                // The next call measures again so a recovered context works.
-                debug_assert!(
-                    false,
-                    "CanvasPainter::measure_text_width: ctx.measure_text errored; \
-                     falling back to approx_text_width for {text:?} font={font_css:?}"
-                );
+                // The next call can measure again after the context recovers.
                 warn_once(
                     &MEASURE_WARN_EMITTED,
                     "iron-canvas: ctx.measure_text errored; using approx_text_width fallback \
@@ -319,12 +325,10 @@ impl Painter for CanvasPainter {
     }
 
     fn pop_clip(&self) {
-        debug_assert!(
-            self.clip_depth.get() > 0,
-            "pop_clip without matching push_clip"
-        );
-        self.ctx.restore();
-        self.clip_depth.set(self.clip_depth.get() - 1);
+        if let Some(depth) = self.clip_depth.get().checked_sub(1) {
+            self.ctx.restore();
+            self.clip_depth.set(depth);
+        }
     }
 
     fn fill_text(
@@ -353,25 +357,12 @@ impl Painter for CanvasPainter {
     }
 
     fn apply_dpr_transform(&self, dpr: f64) {
-        // Both calls are spec-infallible for finite arguments, and `dpr` is
-        // already validated finite and positive by `CanvasMetrics::new`, so
-        // an `Err` here means the ctx is gone (lost context) rather than a
-        // caller error. Panicking would abort the whole wasm app mid-paint,
-        // so keep the frame alive and report the unscaled output once —
-        // the same discipline `measure_text_width` applies below.
-        let reset = self.ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-        if reset.and_then(|()| self.ctx.scale(dpr, dpr)).is_err() {
-            debug_assert!(
-                false,
-                "CanvasPainter::apply_dpr_transform: ctx rejected the DPR transform"
-            );
+        if self.set_dpr_transform(dpr).is_err() {
             warn_once(
                 &DPR_WARN_EMITTED,
-                "iron-canvas: ctx rejected the DPR transform; the frame paints unscaled \
-                 (subsequent rejections silenced)",
+                "iron-canvas: context rejected the scale transform",
             );
         }
-        self.ctx.set_image_smoothing_enabled(false);
     }
 
     fn reset_text_defaults(&self) {

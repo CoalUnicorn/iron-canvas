@@ -33,12 +33,18 @@ pub enum FrameChange {
 }
 
 /// A backend stages drawing output without changing visible output.
-/// A failed stage or commit preserves the previous visible frame.
+/// A failed stage or commit preserves the previous frame while the target has pixels.
 /// A successful commit publishes the staged output in one operation.
 pub trait RenderBackend {
     type StagedFrame;
     type Error;
     fn metrics(&self) -> &dyn TextMetrics;
+
+    /// Return true when the target lost its displayed pixels.
+    /// A session then redraws the next request even if the inputs match.
+    fn needs_repaint(&self) -> bool {
+        false
+    }
 
     /// Draw a complete scene into staged output. Exports use this path.
     fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error>;

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-use super::{GridScene, Primitive};
+use super::GridScene;
 use crate::{CanvasMetrics, CanvasSize, PixelRect, Point};
 
 const VERSION: u8 = 1;
@@ -100,32 +100,7 @@ impl WorkerFrame {
 }
 
 fn validate_clips(scene: &GridScene) -> Result<(), WorkerFrameError> {
-    if !scene.clip.is_valid() {
-        return Err(WorkerFrameError::Clip);
-    }
-    // A command can open a clip in one pass and close it in another pass.
-    // The painter adds a separate viewport clip around the complete scene.
-    let mut depth = 0_u32;
-    for primitive in scene.passes.iter().flat_map(|pass| pass.iter()) {
-        match primitive {
-            Primitive::Clip { rect } => {
-                if !rect.is_valid() || depth as usize == MAX_CLIP_DEPTH {
-                    return Err(WorkerFrameError::Clip);
-                }
-                depth += 1;
-            }
-            Primitive::EndClip => depth = depth.checked_sub(1).ok_or(WorkerFrameError::Clip)?,
-            Primitive::RectFill { .. }
-            | Primitive::Gradient { .. }
-            | Primitive::FillPath { .. }
-            | Primitive::StrokePath { .. }
-            | Primitive::Circle { .. }
-            | Primitive::Line { .. }
-            | Primitive::TextLine { .. }
-            | Primitive::Text { .. } => {}
-        }
-    }
-    if depth == 0 {
+    if scene.validate_clips().map_err(|_| WorkerFrameError::Clip)? <= MAX_CLIP_DEPTH {
         Ok(())
     } else {
         Err(WorkerFrameError::Clip)
@@ -139,12 +114,11 @@ mod tests {
     use crate::{
         geometry::PointF,
         painter::{TextAlign, TextBaseline},
-        scene::SceneBuilder,
+        scene::{Primitive, SceneBuilder},
     };
 
     use super::{
-        CanvasSize, GridScene, PixelRect, Point, Primitive, WorkerFrame, WorkerFrameError,
-        WorkerLayers,
+        CanvasSize, GridScene, PixelRect, Point, WorkerFrame, WorkerFrameError, WorkerLayers,
     };
 
     fn frame(overlay: GridScene) -> WorkerFrame {

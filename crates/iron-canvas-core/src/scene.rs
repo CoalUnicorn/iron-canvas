@@ -108,8 +108,67 @@ pub struct GridScene {
     pub clip: PixelRect,
     pub passes: Vec<Rc<[Primitive]>>,
 }
+
+/// A scene cannot replay its clip commands safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneClipError {
+    InvalidRectangle,
+    UnmatchedEnd,
+    UnclosedClip,
+}
+
+impl std::fmt::Display for SceneClipError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidRectangle => "A scene clip has an invalid rectangle.",
+            Self::UnmatchedEnd => "A scene clip ends before it starts.",
+            Self::UnclosedClip => "A scene clip has no end.",
+        })
+    }
+}
+
+impl std::error::Error for SceneClipError {}
+
 impl GridScene {
+    /// Check the viewport and clip commands. Return the maximum command depth.
+    /// A clip can start in one pass and end in a later pass.
+    pub fn validate_clips(&self) -> Result<usize, SceneClipError> {
+        if !self.clip.is_valid() {
+            return Err(SceneClipError::InvalidRectangle);
+        }
+        let mut depth = 0_usize;
+        let mut maximum = 0;
+        for primitive in self.passes.iter().flat_map(|pass| pass.iter()) {
+            match primitive {
+                Primitive::Clip { rect } => {
+                    if !rect.is_valid() {
+                        return Err(SceneClipError::InvalidRectangle);
+                    }
+                    depth += 1;
+                    maximum = maximum.max(depth);
+                }
+                Primitive::EndClip => {
+                    depth = depth.checked_sub(1).ok_or(SceneClipError::UnmatchedEnd)?;
+                }
+                Primitive::RectFill { .. }
+                | Primitive::Gradient { .. }
+                | Primitive::FillPath { .. }
+                | Primitive::StrokePath { .. }
+                | Primitive::Circle { .. }
+                | Primitive::Line { .. }
+                | Primitive::TextLine { .. }
+                | Primitive::Text { .. } => {}
+            }
+        }
+        if depth == 0 {
+            Ok(maximum)
+        } else {
+            Err(SceneClipError::UnclosedClip)
+        }
+    }
+
     /// Execute prepared primitives without model reads or text measurement.
+    /// Call [`Self::validate_clips`] before replaying commands from an external source.
     pub fn paint(&self, painter: &impl Painter) {
         painter.push_clip(self.clip);
         for pass in &self.passes {
