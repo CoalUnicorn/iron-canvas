@@ -132,6 +132,21 @@ function App() {
             setError(messageFromError(fontError));
           }
         };
+        let restorationFrame: number | undefined;
+        const onContextRestored = () => {
+          if (restorationFrame !== undefined) return;
+          // A resize can register a new backend listener after this listener.
+          // Wait until all restoration listeners have run before drawing.
+          restorationFrame = requestAnimationFrame(() => {
+            restorationFrame = undefined;
+            if (cancelled) return;
+            try {
+              drawWorkbook(host);
+            } catch (restoreError) {
+              setError(messageFromError(restoreError));
+            }
+          });
+        };
         const onWheel = (event: WheelEvent) => {
           try {
             scrollWorkbook(host, canvas, event);
@@ -163,6 +178,7 @@ function App() {
         window.addEventListener("resize", resizeCanvas);
         document.fonts.addEventListener("loadingdone", onFontsLoaded);
         document.fonts.addEventListener("loadingerror", onFontsLoaded);
+        canvas.addEventListener("contextrestored", onContextRestored);
         canvas.addEventListener("wheel", onWheel, { passive: false });
         canvas.addEventListener("keydown", onKeyDown);
         cleanupCanvas = () => {
@@ -170,6 +186,8 @@ function App() {
           window.removeEventListener("resize", resizeCanvas);
           document.fonts.removeEventListener("loadingdone", onFontsLoaded);
           document.fonts.removeEventListener("loadingerror", onFontsLoaded);
+          canvas.removeEventListener("contextrestored", onContextRestored);
+          if (restorationFrame !== undefined) cancelAnimationFrame(restorationFrame);
           canvas.removeEventListener("wheel", onWheel);
           canvas.removeEventListener("keydown", onKeyDown);
         };

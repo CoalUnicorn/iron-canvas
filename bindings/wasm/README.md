@@ -49,6 +49,12 @@ After the host handles its shortcuts, pass remaining keyboard events to
 grid uses the key. Use `goToCell` to select and reveal a cell from a host
 shortcut. These input methods draw when the view or selection changes.
 
+Listen for `contextrestored` on the canvas. In the listener, use
+`requestAnimationFrame` to draw the current workbook after all restoration
+listeners run. Use `renderView` for an interactive canvas or `render` for a
+cell-aligned view. Use the current workbook ID and revision. Remove the
+listener and cancel any pending draw before you free the renderer.
+
 `Model.fromXlsx(bytes, name, locale, timezone, language)` loads an `.xlsx`
 workbook. `model.free()` and `renderer.free()` release the WebAssembly memory.
 
