@@ -1,8 +1,8 @@
 //! Queries and host intents for a committed worksheet frame.
 use crate::{CanvasSession, CommittedFrame, RenderBackend};
 use iron_canvas_core::{
-    CellCoord, PixelRect, Point,
-    scene_geometry::{AxisBand, GridHit, GridRange, GridResize, RangeFragment, RefZone},
+    Axis, CellCoord, PixelRect, Point,
+    scene_geometry::{GridHit, GridRange, GridResize, RangeFragment, RefZone},
 };
 pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
 use iron_canvas_ironcalc::{
@@ -265,6 +265,55 @@ impl CommittedFrame {
         }
     }
 
+    /// Return an aligned origin and whether the target needs a scroll on this axis.
+    fn aligned_origin_showing(
+        &self,
+        axis: Axis,
+        target: i32,
+        mut measure: impl FnMut(i32) -> Option<i32>,
+    ) -> Option<(i32, bool)> {
+        let geometry = &self.worksheet.geometry;
+        let frozen = self.worksheet.frozen;
+        let requested = self.viewport.scroll.first_cell;
+        let (bands, frozen, requested) = match axis {
+            Axis::Row => (&geometry.row_bands, frozen.rows, requested.row),
+            Axis::Column => (&geometry.column_bands, frozen.cols, requested.col),
+        };
+        let Some(band) = bands.iter().find(|band| !band.frozen) else {
+            return Some((requested, false));
+        };
+        let current = band.first_index;
+        if target <= frozen {
+            return Some((current, false));
+        }
+        if target < current {
+            return Some((target, true));
+        }
+        let slot = band.cells.iter().find(|cell| cell.index == target);
+        let clips_start = slot.is_some_and(|cell| cell.start < band.start);
+        let fully_visible = slot.is_some_and(|cell| {
+            cell.start >= band.start && cell.start + cell.extent <= band.start + band.extent
+        });
+
+        // Find an aligned origin even when this axis already shows the target.
+        // Moving on the other axis clears both offsets and can hide a trailing cell.
+        let mut smallest = target;
+        let mut run = measure(target)?;
+        while smallest > frozen + 1 {
+            let previous = measure(smallest - 1)?;
+            if i64::from(run) + i64::from(previous) > i64::from(band.extent) {
+                break;
+            }
+            smallest -= 1;
+            run += previous;
+        }
+        let aligned = current.max(smallest);
+        Some((
+            aligned,
+            clips_start || (!fully_visible && aligned != current),
+        ))
+    }
+
     fn fragment_at(&self, range: GridRange, point: Point) -> Option<RangeFragment> {
         self.worksheet
             .geometry
@@ -363,9 +412,6 @@ impl<B: RenderBackend> CanvasSession<B> {
     ) -> Option<(i32, i32)> {
         let frame = self.committed_frame()?;
         let sheet = self.live_committed_sheet(workbook)?;
-        let geometry = &frame.worksheet.geometry;
-        let frozen = frame.worksheet.frozen;
-        let origin = frame.scroll_origin();
         let height = |id| {
             workbook
                 .get_row_height(sheet.get(), id)
@@ -378,15 +424,8 @@ impl<B: RenderBackend> CanvasSession<B> {
                 .ok()
                 .map(|w| w.round() as i32)
         };
-        let (top, scroll_y) =
-            aligned_origin_showing(row, origin.row, frozen.rows, &geometry.row_bands, height)?;
-        let (left, scroll_x) = aligned_origin_showing(
-            column,
-            origin.col,
-            frozen.cols,
-            &geometry.column_bands,
-            width,
-        )?;
+        let (top, scroll_y) = frame.aligned_origin_showing(Axis::Row, row, height)?;
+        let (left, scroll_x) = frame.aligned_origin_showing(Axis::Column, column, width)?;
         (scroll_y || scroll_x).then_some((top, left))
     }
     /// Widest formatted value across `col` over `[first_row, last_row]`, plus
@@ -446,46 +485,4 @@ impl<B: RenderBackend> CanvasSession<B> {
         }
         frame.sheet_id.index_in(workbook)
     }
-}
-
-/// Return an aligned origin and whether the target needs a scroll on this axis.
-fn aligned_origin_showing(
-    target: i32,
-    current: i32,
-    frozen: i32,
-    bands: &[AxisBand],
-    mut measure: impl FnMut(i32) -> Option<i32>,
-) -> Option<(i32, bool)> {
-    let Some(band) = bands.iter().find(|band| !band.frozen) else {
-        return Some((current, false));
-    };
-    if target <= frozen {
-        return Some((current, false));
-    }
-    if target < current {
-        return Some((target, true));
-    }
-    let slot = band.cells.iter().find(|cell| cell.index == target);
-    let clips_start = slot.is_some_and(|cell| cell.start < band.start);
-    let fully_visible = slot.is_some_and(|cell| {
-        cell.start >= band.start && cell.start + cell.extent <= band.start + band.extent
-    });
-
-    // Find an aligned origin even when this axis already shows the target.
-    // Moving on the other axis clears both offsets and can hide a trailing cell.
-    let mut smallest = target;
-    let mut run = measure(target)?;
-    while smallest > frozen + 1 {
-        let previous = measure(smallest - 1)?;
-        if i64::from(run) + i64::from(previous) > i64::from(band.extent) {
-            break;
-        }
-        smallest -= 1;
-        run += previous;
-    }
-    let aligned = current.max(smallest);
-    Some((
-        aligned,
-        clips_start || (!fully_visible && aligned != current),
-    ))
 }
