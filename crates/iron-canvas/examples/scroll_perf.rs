@@ -71,52 +71,51 @@ impl Options {
             verbose: flags.iter().any(|flag| flag == "verbose"),
         }
     }
-}
 
-#[cfg(target_os = "linux")]
-fn scroll_request(options: &Options) -> RenderRequest {
-    RenderRequest {
-        sheet: SheetIndex::new(0),
-        revision: RevisionToken {
-            workbook_id: 1,
-            revision: 1,
-        },
-        viewport: WorksheetViewport::aligned(
-            CellCoord { row: 1, col: 1 },
-            options.width,
-            options.height,
-        ),
-        theme: CanvasTheme::light(),
-        overlays: if options.plain {
-            OverlayState::default()
-        } else {
-            OverlayState {
-                selection_snapshot: Some(
-                    SelectionSnapshot::new(
-                        SheetRef::new(1, SheetIndex::new(0)),
-                        0,
-                        vec![SelectionArea::new(
+    fn render_request(&self) -> RenderRequest {
+        RenderRequest {
+            sheet: SheetIndex::new(0),
+            revision: RevisionToken {
+                workbook_id: 1,
+                revision: 1,
+            },
+            viewport: WorksheetViewport::aligned(
+                CellCoord { row: 1, col: 1 },
+                self.width,
+                self.height,
+            ),
+            theme: CanvasTheme::light(),
+            overlays: if self.plain {
+                OverlayState::default()
+            } else {
+                OverlayState {
+                    selection_snapshot: Some(
+                        SelectionSnapshot::new(
+                            SheetRef::new(1, SheetIndex::new(0)),
+                            0,
+                            vec![SelectionArea::new(
+                                AreaId(1),
+                                SelectionTarget::new(
+                                    SelectionKind::Cells,
+                                    CellCoord { row: 1, col: 1 },
+                                    CellCoord { row: 1, col: 1 },
+                                    GridRange {
+                                        first: CellCoord { row: 1, col: 1 },
+                                        last: CellCoord { row: 1, col: 1 },
+                                    },
+                                )
+                                .unwrap(),
+                            )],
                             AreaId(1),
-                            SelectionTarget::new(
-                                SelectionKind::Cells,
-                                CellCoord { row: 1, col: 1 },
-                                CellCoord { row: 1, col: 1 },
-                                GridRange {
-                                    first: CellCoord { row: 1, col: 1 },
-                                    last: CellCoord { row: 1, col: 1 },
-                                },
-                            )
-                            .unwrap(),
-                        )],
-                        AreaId(1),
-                        CellCoord { row: 1, col: 1 },
-                        SelectionMode::Normal,
-                    )
-                    .unwrap(),
-                ),
-                ..OverlayState::default()
-            }
-        },
+                            CellCoord { row: 1, col: 1 },
+                            SelectionMode::Normal,
+                        )
+                        .unwrap(),
+                    ),
+                    ..OverlayState::default()
+                }
+            },
+        }
     }
 }
 
@@ -170,7 +169,7 @@ where
     B::Error: std::fmt::Debug,
 {
     let mut session = CanvasSession::new(backend);
-    let mut request = scroll_request(options);
+    let mut request = options.render_request();
     let mut timings = Vec::with_capacity(options.frames.max(0) as usize);
     let mut cells = 0;
     let mut styles = 0;
