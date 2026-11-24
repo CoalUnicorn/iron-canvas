@@ -764,6 +764,7 @@ dependencies = [
  "ironcalc",
  "ironcalc_base",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
 ]

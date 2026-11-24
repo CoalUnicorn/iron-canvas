@@ -173,16 +173,7 @@ fn unchanged_request_repaints_after_context_restoration() {
     let mut session =
         CanvasSession::new(Canvas2dSceneBackend::new(canvas.clone(), metrics).unwrap());
     let workbook = UserModel::new_empty("context recovery", "en", "UTC", "en").unwrap();
-    let request = RenderRequest {
-        sheet: SheetIndex::new(0),
-        revision: RevisionToken {
-            workbook_id: 1,
-            revision: 0,
-        },
-        viewport: WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 200, 80),
-        theme: CanvasTheme::light(),
-        overlays: Default::default(),
-    };
+    let request = worksheet_request();
     session.render(&workbook, &request).unwrap();
     let original = pixel(&ctx);
     let sequence = session.committed_frame().unwrap().sequence;
@@ -353,11 +344,11 @@ fn offscreen_bitmap_matches_page_composition_for_layer_updates() {
         canvas.set_height(height);
         let mut offscreen = OffscreenSceneBackend::new(metrics).unwrap();
 
-        for (change, overlay, fractional_clip) in [
-            (FrameChange::Full, &overlay, false),
-            (FrameChange::OverlayOnly, &fractional_clip_overlay, true),
-            (FrameChange::OverlayOnly, &updated_overlay, false),
-            (FrameChange::OverlayOnly, &empty_overlay, false),
+        for (change, overlay) in [
+            (FrameChange::Full, &overlay),
+            (FrameChange::OverlayOnly, &fractional_clip_overlay),
+            (FrameChange::OverlayOnly, &updated_overlay),
+            (FrameChange::OverlayOnly, &empty_overlay),
         ] {
             let frame = FrameScene {
                 grid: &grid,
@@ -376,7 +367,6 @@ fn offscreen_bitmap_matches_page_composition_for_layer_updates() {
                     .data()
                     .0
             };
-            let edge = f64::from(overlay.clip.width) * dpr;
             let pixels = read_pixels(&bitmap_context);
             let expected = read_pixels(&page_context);
             for (index, (bitmap, page)) in pixels
@@ -388,19 +378,139 @@ fn offscreen_bitmap_matches_page_composition_for_layer_updates() {
             {
                 let x = index as u32 % width;
                 let y = index as u32 / width;
-                let boundary = edge as u32;
-                // Chromium can use different coverage for a clip edge inside
-                // a pixel. Check every pixel outside those two edges.
-                if fractional_clip
-                    && edge.fract() != 0.0
-                    && ((x == boundary && y <= boundary) || (y == boundary && x <= boundary))
-                {
-                    continue;
-                }
                 assert_eq!(bitmap, page, "DPR {dpr}, {change:?}, pixel ({x}, {y})");
             }
         }
     }
+}
+
+fn worksheet_request() -> RenderRequest {
+    RenderRequest {
+        sheet: SheetIndex::new(0),
+        revision: RevisionToken {
+            workbook_id: 1,
+            revision: 0,
+        },
+        viewport: WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 200, 80),
+        theme: CanvasTheme::light(),
+        overlays: Default::default(),
+    }
+}
+
+// The worker loads a second instance of this test module.
+#[wasm_bindgen]
+pub fn render_worker_test_frame(bytes: &[u8]) -> Result<ImageBitmap, JsValue> {
+    let (_, bitmap) = WorkerRasterizer::new()?.render(bytes)?;
+    Ok(bitmap)
+}
+
+#[wasm_bindgen(module = "/tests/browser/canvas2d-worker.js")]
+extern "C" {
+    fn render_in_worker(bytes: &[u8], module: JsValue) -> js_sys::Promise;
+}
+
+#[wasm_bindgen_test]
+async fn dedicated_worker_matches_the_page_at_fractional_scale() {
+    let size = CanvasSize { w: 200.0, h: 80.0 };
+    let metrics = CanvasMetrics::new(size, 1.25).unwrap();
+    let ctx = context();
+    let mut session =
+        CanvasSession::new(Canvas2dSceneBackend::new(ctx.canvas().unwrap(), metrics).unwrap());
+    let mut workbook = UserModel::new_empty("worker", "en", "UTC", "en").unwrap();
+    workbook.set_user_input(0, 1, 1, "A1").unwrap();
+    let request = worksheet_request();
+    let read = || ctx.get_image_data(0.0, 0.0, 250.0, 100.0).unwrap().data().0;
+    session.render(&workbook, &request).unwrap();
+    let expected = read();
+    assert!(expected.iter().any(|value| *value != 0));
+
+    session.invalidate_output();
+    let candidate = session.prepare_frame(&workbook, &request).unwrap();
+    let (scene, _) = candidate.layers().unwrap();
+    let bytes = WorkerFrame {
+        attempt: 1,
+        grid_id: 1,
+        size,
+        dpr: metrics.dpr(),
+        layers: WorkerLayers::Full {
+            grid: scene.grid.clone(),
+            overlay: scene.overlay.clone(),
+        },
+    }
+    .encode()
+    .unwrap();
+    let bitmap =
+        wasm_bindgen_futures::JsFuture::from(render_in_worker(&bytes, wasm_bindgen::module()))
+            .await
+            .unwrap()
+            .dyn_into::<ImageBitmap>()
+            .unwrap();
+    let result = session.present_external_frame(candidate, |page| page.present_bitmap(&bitmap));
+    bitmap.close();
+    result.unwrap();
+    assert_eq!(read(), expected);
+}
+
+#[wasm_bindgen_test]
+fn page_renders_when_offscreen_canvas_is_unavailable() {
+    let global = js_sys::global();
+    let name = JsValue::from_str("OffscreenCanvas");
+    let original = js_sys::Reflect::get(&global, &name).unwrap();
+    let ctx = context();
+    let metrics = CanvasMetrics::new(CanvasSize { w: 8.0, h: 8.0 }, 1.25).unwrap();
+    js_sys::Reflect::set(&global, &name, &JsValue::UNDEFINED).unwrap();
+    let result = Canvas2dSceneBackend::new(ctx.canvas().unwrap(), metrics);
+    js_sys::Reflect::set(&global, &name, &original).unwrap();
+    let mut page = result.unwrap();
+    let grid = fill_scene(rect(), "red");
+    let overlay = fill_scene(rect(), "blue");
+    let staged = page.stage_frame(&grid).unwrap();
+    page.commit_frame(staged).unwrap();
+    assert_eq!(pixel(&ctx), [255, 0, 0, 255]);
+    let staged = page
+        .stage_layers(
+            &FrameScene {
+                grid: &grid,
+                overlay: &overlay,
+            },
+            FrameChange::OverlayOnly,
+        )
+        .unwrap();
+    page.commit_frame(staged).unwrap();
+    assert_eq!(pixel(&ctx), [0, 0, 255, 255]);
+}
+
+#[wasm_bindgen_test]
+fn unchanged_offscreen_session_returns_a_complete_bitmap_after_each_transfer() {
+    let metrics = CanvasMetrics::new(CanvasSize { w: 200.0, h: 80.0 }, 1.0).unwrap();
+    let mut session = CanvasSession::new(OffscreenSceneBackend::new(metrics).unwrap());
+    let workbook = UserModel::new_empty("surface", "en", "UTC", "en").unwrap();
+    let request = worksheet_request();
+    let ctx = context();
+    let canvas = ctx.canvas().unwrap();
+    canvas.set_width(200);
+    canvas.set_height(80);
+    let read = || ctx.get_image_data(0.0, 0.0, 200.0, 80.0).unwrap().data().0;
+
+    session.render(&workbook, &request).unwrap();
+    let snapshot = |session: &CanvasSession<OffscreenSceneBackend>| {
+        draw_bitmap(
+            &ctx,
+            session
+                .backend()
+                .surface()
+                .unwrap()
+                .transfer_to_image_bitmap()
+                .unwrap(),
+        );
+        read()
+    };
+    let first = snapshot(&session);
+    assert!(first.iter().any(|value| *value != 0));
+    let next = session.render(&workbook, &request).unwrap();
+    assert!(next.grid_reused);
+    assert_eq!(snapshot(&session), first);
+    assert_eq!(snapshot(&session), first);
 }
 
 #[wasm_bindgen_test]

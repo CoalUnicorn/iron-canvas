@@ -125,7 +125,7 @@ impl<I: RasterImage> RetainedLayers<I> {
     pub(super) fn commit<T>(
         &mut self,
         staged: StagedLayers<I>,
-        publish: impl FnOnce(I) -> Result<T, JsValue>,
+        publish: impl FnOnce(I, &I) -> Result<T, JsValue>,
     ) -> Result<T, JsValue> {
         if staged.metrics != self.metrics {
             return Err(JsValue::from_str(
@@ -134,7 +134,7 @@ impl<I: RasterImage> RetainedLayers<I> {
         }
         staged.grid.check_pixels()?;
         staged.image.check_pixels()?;
-        let output = publish(staged.image)?;
+        let output = publish(staged.image, &staged.grid)?;
         // Retain the exact grid that produced this output after publication succeeds.
         self.grid = Some(staged.grid);
         Ok(output)
@@ -168,7 +168,11 @@ mod tests {
             metrics,
         };
 
-        assert!(layers.commit::<()>(staged, |_| Err(JsValue::NULL)).is_err());
+        assert!(
+            layers
+                .commit::<()>(staged, |_, _| Err(JsValue::NULL))
+                .is_err()
+        );
         assert_eq!(layers.grid, Some(1));
     }
 }

@@ -13,6 +13,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap};
 
 use super::{
+    OffscreenSceneBackend, OffscreenStagedFrame,
     context_health::{CanvasImage, ContextHealth},
     layers::{LayerRasterizer, RasterImage, RetainedLayers, StagedLayers},
     raster_context_options,
@@ -24,12 +25,25 @@ pub struct Canvas2dSceneBackend {
     canvas: HtmlCanvasElement,
     context: CanvasRenderingContext2d,
     health: ContextHealth,
-    metrics_painter: CanvasPainter,
-    layers: RetainedLayers<CanvasImage<HtmlCanvasElement>>,
+    metrics: CanvasMetrics,
+    raster: PageRaster,
+}
+
+enum PageRaster {
+    Offscreen(OffscreenSceneBackend),
+    Html {
+        metrics_painter: CanvasPainter,
+        layers: RetainedLayers<CanvasImage<HtmlCanvasElement>>,
+    },
 }
 
 /// Staged pixels for one frame.
-pub struct Canvas2dStagedFrame(StagedLayers<CanvasImage<HtmlCanvasElement>>);
+pub struct Canvas2dStagedFrame(PageFrame);
+
+enum PageFrame {
+    Offscreen(OffscreenStagedFrame),
+    Html(StagedLayers<CanvasImage<HtmlCanvasElement>>),
+}
 
 impl Canvas2dSceneBackend {
     /// Initialize an empty target. Dimensions stay fixed for this session.
@@ -42,11 +56,21 @@ impl Canvas2dSceneBackend {
             .ok_or_else(|| JsValue::from_str("Canvas2D unavailable"))?
             .dyn_into::<CanvasRenderingContext2d>()?;
         let health = ContextHealth::new(canvas.as_ref(), context.as_ref())?;
-        let detached = detached(&canvas)?;
-        let metrics_context = detached
-            .get_context("2d")?
-            .ok_or_else(|| JsValue::from_str("Canvas2D metrics unavailable"))?
-            .dyn_into::<CanvasRenderingContext2d>()?;
+        // Use the worker's raster surfaces when the page supports it.
+        // Keep detached HTML surfaces for browsers without offscreen 2D.
+        let raster = match OffscreenSceneBackend::new(metrics) {
+            Ok(backend) => PageRaster::Offscreen(backend),
+            Err(_) => {
+                let metrics_context = detached(&canvas)?
+                    .get_context("2d")?
+                    .ok_or_else(|| JsValue::from_str("Canvas2D metrics unavailable"))?
+                    .dyn_into::<CanvasRenderingContext2d>()?;
+                PageRaster::Html {
+                    metrics_painter: CanvasPainter::new(metrics_context),
+                    layers: RetainedLayers::new(metrics),
+                }
+            }
+        };
         let (width, height) = metrics.backing_size();
         canvas.set_width(width);
         canvas.set_height(height);
@@ -57,8 +81,8 @@ impl Canvas2dSceneBackend {
             canvas,
             context,
             health,
-            metrics_painter: CanvasPainter::new(metrics_context),
-            layers: RetainedLayers::new(metrics),
+            metrics,
+            raster,
         })
     }
     pub fn canvas(&self) -> &HtmlCanvasElement {
@@ -68,7 +92,7 @@ impl Canvas2dSceneBackend {
     /// Present a worker bitmap at the target's backing size.
     /// The caller retains ownership of the bitmap.
     pub fn present_bitmap(&self, bitmap: &ImageBitmap) -> Result<(), JsValue> {
-        if (bitmap.width(), bitmap.height()) != self.layers.metrics().backing_size() {
+        if (bitmap.width(), bitmap.height()) != self.metrics.backing_size() {
             return Err(JsValue::from_str(
                 "Bitmap dimensions differ from the target.",
             ));
@@ -80,7 +104,7 @@ impl Canvas2dSceneBackend {
     }
 
     fn prepare_presentation(&self) -> Result<(), JsValue> {
-        if (self.canvas.width(), self.canvas.height()) != self.layers.metrics().backing_size() {
+        if (self.canvas.width(), self.canvas.height()) != self.metrics.backing_size() {
             return Err(JsValue::from_str("Canvas backing dimensions changed."));
         }
         self.health.check_available()?;
@@ -100,7 +124,7 @@ impl LayerRasterizer for Canvas2dSceneBackend {
 
     fn paint(&self, scene: &GridScene) -> Result<Self::Image, JsValue> {
         // Draw into a separate canvas to preserve the visible frame on failure.
-        let metrics = self.layers.metrics();
+        let metrics = self.metrics;
         HtmlRasterSurface::new(&self.canvas, metrics)?.paint(scene, metrics.dpr())
     }
 
@@ -110,8 +134,9 @@ impl LayerRasterizer for Canvas2dSceneBackend {
         overlay: Option<&Self::Image>,
     ) -> Result<Self::Image, JsValue> {
         match overlay {
-            Some(overlay) => HtmlRasterSurface::new(&grid.canvas, self.layers.metrics())?
-                .composite(grid, overlay),
+            Some(overlay) => {
+                HtmlRasterSurface::new(&grid.canvas, self.metrics)?.composite(grid, overlay)
+            }
             // The page copies the output without consuming the source pixels.
             None => Ok(grid.clone()),
         }
@@ -123,7 +148,12 @@ impl RenderBackend for Canvas2dSceneBackend {
     type Error = JsValue;
 
     fn metrics(&self) -> &dyn TextMetrics {
-        &self.metrics_painter
+        match &self.raster {
+            PageRaster::Offscreen(backend) => backend.metrics(),
+            PageRaster::Html {
+                metrics_painter, ..
+            } => metrics_painter,
+        }
     }
 
     fn needs_repaint(&self) -> bool {
@@ -132,10 +162,13 @@ impl RenderBackend for Canvas2dSceneBackend {
 
     /// Treat a complete scene as a new grid layer with no overlay paint.
     fn stage_frame(&mut self, scene: &GridScene) -> Result<Canvas2dStagedFrame, JsValue> {
-        self.health.check_available()?;
-        self.layers
-            .stage_frame(scene, self)
-            .map(Canvas2dStagedFrame)
+        self.stage_layers(
+            &FrameScene {
+                grid: scene,
+                overlay: &scene.empty_like(),
+            },
+            FrameChange::Full,
+        )
     }
 
     fn stage_layers(
@@ -144,18 +177,36 @@ impl RenderBackend for Canvas2dSceneBackend {
         change: FrameChange,
     ) -> Result<Canvas2dStagedFrame, JsValue> {
         self.health.check_available()?;
-        self.layers
-            .stage_layers(frame, change, self)
-            .map(Canvas2dStagedFrame)
+        let staged = match &self.raster {
+            PageRaster::Offscreen(backend) => PageFrame::Offscreen(backend.stage(frame, change)?),
+            PageRaster::Html { layers, .. } => {
+                PageFrame::Html(layers.stage_layers(frame, change, self)?)
+            }
+        };
+        Ok(Canvas2dStagedFrame(staged))
     }
 
     fn commit_frame(&mut self, staged: Canvas2dStagedFrame) -> Result<(), JsValue> {
         self.prepare_presentation()?;
-        self.layers.commit(staged.0, |image| {
-            self.context
-                .draw_image_with_html_canvas_element(&image.canvas, 0.0, 0.0)?;
-            self.health.mark_presented()
-        })
+        match (&mut self.raster, staged.0) {
+            (PageRaster::Offscreen(backend), PageFrame::Offscreen(frame)) => {
+                backend.present(frame, |canvas| {
+                    self.context
+                        .draw_image_with_offscreen_canvas(canvas, 0.0, 0.0)?;
+                    self.health.mark_presented()
+                })
+            }
+            (PageRaster::Html { layers, .. }, PageFrame::Html(frame)) => {
+                layers.commit(frame, |image, _| {
+                    self.context
+                        .draw_image_with_html_canvas_element(&image.canvas, 0.0, 0.0)?;
+                    self.health.mark_presented()
+                })
+            }
+            _ => Err(JsValue::from_str(
+                "Staged frame uses a different canvas type.",
+            )),
+        }
     }
 }
 

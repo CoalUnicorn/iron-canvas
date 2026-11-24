@@ -18,7 +18,15 @@ use super::{
 pub struct OffscreenSceneBackend {
     layers: RetainedLayers<CanvasImage<OffscreenCanvas>>,
     metrics_painter: CanvasPainter,
-    surface: Option<CanvasImage<OffscreenCanvas>>,
+    surface: Option<PublishedSurface>,
+}
+
+// The host can transfer or draw on its canvas. Keep the committed image private.
+struct PublishedSurface {
+    image: CanvasImage<OffscreenCanvas>,
+    view: OffscreenCanvas,
+    context: OffscreenCanvasRenderingContext2d,
+    health: ContextHealth,
 }
 
 /// Staged pixels for one offscreen frame.
@@ -38,12 +46,23 @@ impl OffscreenSceneBackend {
         })
     }
 
-    /// Get the output from a surface commit. Bitmap commits clear this output.
+    /// Copy the committed pixels to the host canvas. A bitmap transfer from
+    /// this canvas leaves the committed image available for the next call.
     pub fn surface(&self) -> Option<&OffscreenCanvas> {
-        self.surface
-            .as_ref()
-            .filter(|image| image.check_pixels().is_ok())
-            .map(|image| &image.canvas)
+        let output = self.surface.as_ref()?;
+        output.image.check_pixels().ok()?;
+        output.health.check_available().ok()?;
+        // Reset drawing state because the host owns this view between calls.
+        output.view.set_width(output.image.canvas.width());
+        if output.view.height() != output.image.canvas.height() {
+            output.view.set_height(output.image.canvas.height());
+        }
+        output
+            .context
+            .draw_image_with_offscreen_canvas(&output.image.canvas, 0.0, 0.0)
+            .ok()?;
+        output.health.mark_presented().ok()?;
+        Some(&output.view)
     }
 
     /// Stage an overlay over the last committed grid.
@@ -58,7 +77,17 @@ impl OffscreenSceneBackend {
     /// Take a transferable bitmap from the staged output.
     /// Retain its grid only after the transfer succeeds. The caller owns the bitmap.
     pub fn commit_bitmap(&mut self, staged: OffscreenStagedFrame) -> Result<ImageBitmap, JsValue> {
-        let bitmap = self.layers.commit(staged.0, |image| {
+        let metrics = self.layers.metrics();
+        let bitmap = self.layers.commit(staged.0, |image, grid| {
+            // Transfer consumes the source. Copy only when the output is the retained grid.
+            let image = if image.canvas == grid.canvas {
+                let (copy, context) = Self::raster_surface(metrics)?;
+                context.draw_image_with_offscreen_canvas(&grid.canvas, 0.0, 0.0)?;
+                copy.check_pixels()?;
+                copy
+            } else {
+                image
+            };
             let bitmap = image.canvas.transfer_to_image_bitmap()?;
             if let Err(error) = image.check_pixels() {
                 bitmap.close();
@@ -70,8 +99,27 @@ impl OffscreenSceneBackend {
         Ok(bitmap)
     }
 
-    fn raster_surface(
+    /// Publish the pixels to an HTML target. Keep the previous grid if the copy fails.
+    pub(super) fn present(
+        &mut self,
+        staged: OffscreenStagedFrame,
+        copy: impl FnOnce(&OffscreenCanvas) -> Result<(), JsValue>,
+    ) -> Result<(), JsValue> {
+        self.layers.commit(staged.0, |image, _| copy(&image.canvas))
+    }
+
+    pub(super) fn stage(
         &self,
+        frame: &FrameScene<'_>,
+        change: FrameChange,
+    ) -> Result<OffscreenStagedFrame, JsValue> {
+        self.layers
+            .stage_layers(frame, change, self)
+            .map(OffscreenStagedFrame)
+    }
+
+    fn raster_surface(
+        metrics: CanvasMetrics,
     ) -> Result<
         (
             CanvasImage<OffscreenCanvas>,
@@ -79,7 +127,7 @@ impl OffscreenSceneBackend {
         ),
         JsValue,
     > {
-        let (width, height) = self.layers.metrics().backing_size();
+        let (width, height) = metrics.backing_size();
         let canvas = OffscreenCanvas::new(width, height)?;
         let context = canvas
             .get_context_with_context_options("2d", &raster_context_options()?)?
@@ -95,7 +143,7 @@ impl LayerRasterizer for OffscreenSceneBackend {
     type Image = CanvasImage<OffscreenCanvas>;
 
     fn paint(&self, scene: &GridScene) -> Result<Self::Image, JsValue> {
-        let (image, context) = self.raster_surface()?;
+        let (image, context) = Self::raster_surface(self.layers.metrics())?;
         let painter = CanvasPainter::from_offscreen(context);
         painter.prepare_raster(self.layers.metrics().dpr())?;
         scene.paint(&painter);
@@ -108,13 +156,12 @@ impl LayerRasterizer for OffscreenSceneBackend {
         grid: &Self::Image,
         overlay: Option<&Self::Image>,
     ) -> Result<Self::Image, JsValue> {
-        // Bitmap transfer replaces the output pixels. Use a separate surface
-        // even when the grid is the only layer.
-        let (image, context) = self.raster_surface()?;
+        let Some(overlay) = overlay else {
+            return Ok(grid.clone());
+        };
+        let (image, context) = Self::raster_surface(self.layers.metrics())?;
         context.draw_image_with_offscreen_canvas(&grid.canvas, 0.0, 0.0)?;
-        if let Some(overlay) = overlay {
-            context.draw_image_with_offscreen_canvas(&overlay.canvas, 0.0, 0.0)?;
-        }
+        context.draw_image_with_offscreen_canvas(&overlay.canvas, 0.0, 0.0)?;
         image.check_pixels()?;
         Ok(image)
     }
@@ -129,9 +176,9 @@ impl RenderBackend for OffscreenSceneBackend {
     }
 
     fn needs_repaint(&self) -> bool {
-        self.surface
-            .as_ref()
-            .is_some_and(|image| image.check_pixels().is_err())
+        self.surface.as_ref().is_some_and(|output| {
+            output.image.check_pixels().is_err() || output.health.check_available().is_err()
+        })
     }
 
     fn stage_frame(&mut self, scene: &GridScene) -> Result<OffscreenStagedFrame, JsValue> {
@@ -145,13 +192,24 @@ impl RenderBackend for OffscreenSceneBackend {
         frame: &FrameScene<'_>,
         change: FrameChange,
     ) -> Result<OffscreenStagedFrame, JsValue> {
-        self.layers
-            .stage_layers(frame, change, self)
-            .map(OffscreenStagedFrame)
+        self.stage(frame, change)
     }
 
     fn commit_frame(&mut self, staged: OffscreenStagedFrame) -> Result<(), JsValue> {
-        self.surface = Some(self.layers.commit(staged.0, Ok)?);
+        self.surface = Some(self.layers.commit(staged.0, |image, _| {
+            let view = OffscreenCanvas::new(0, 0)?;
+            let context = view
+                .get_context("2d")?
+                .ok_or_else(|| JsValue::from_str("Offscreen Canvas 2D is unavailable."))?
+                .dyn_into::<OffscreenCanvasRenderingContext2d>()?;
+            let health = ContextHealth::new(view.as_ref(), context.as_ref())?;
+            Ok(PublishedSurface {
+                image,
+                view,
+                context,
+                health,
+            })
+        })?);
         Ok(())
     }
 }

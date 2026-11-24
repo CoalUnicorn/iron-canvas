@@ -341,15 +341,20 @@ impl WorksheetRenderer {
 }
 
 impl WorksheetRenderer {
+    fn drawable_extent(&self) -> Option<(i32, i32)> {
+        // A fraction of a CSS pixel can round to zero in the backing image.
+        let (width, height) = self.metrics.backing_size();
+        (width > 0 && height > 0).then(|| self.metrics.logical_extent())
+    }
+
     fn prepare_view(
         &mut self,
         model: &mut Model,
         workbook_id: u64,
     ) -> Result<Option<(ViewIdentity, Pane)>, JsValue> {
-        let (width, height) = self.metrics.logical_extent();
-        if width == 0 || height == 0 {
+        let Some((width, height)) = self.drawable_extent() else {
             return Ok(None);
-        }
+        };
         let sheet = model.selected_sheet();
         let worksheet = model
             .inner
@@ -424,10 +429,9 @@ impl WorksheetRenderer {
         revision: RevisionToken,
         interactive: Option<ViewSnapshot>,
     ) -> Result<Option<RenderOutcome>, JsValue> {
-        let (width, height) = self.metrics.logical_extent();
-        if width == 0 || height == 0 {
+        let Some((width, height)) = self.drawable_extent() else {
             return Ok(None);
-        }
+        };
 
         let workbook = model.user_model();
         let view = workbook.get_selected_view();
@@ -581,6 +585,23 @@ mod tests {
         renderer.metrics = metrics;
         assert!(!renderer.draw(&model, INITIAL).unwrap().unwrap().grid_reused);
         assert!(renderer.draw(&model, INITIAL).unwrap().unwrap().grid_reused);
+    }
+
+    #[wasm_bindgen_test]
+    fn fractional_resize_waits_for_drawable_pixels() {
+        let mut renderer = renderer();
+        let mut model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        for (width, height) in [(0.5, 80.0), (200.0, 0.5)] {
+            renderer.resize(width, height, 1.0).unwrap();
+            renderer.render(&model, 1, 0).unwrap();
+            renderer.render_view(&mut model, 1, 0).unwrap();
+            assert!(renderer.active_view.is_none());
+            assert!(renderer.session.committed_frame().is_none());
+        }
+        renderer.resize(200.0, 80.0, 1.0).unwrap();
+        renderer.render_view(&mut model, 1, 0).unwrap();
+        assert!(renderer.active_view.is_some());
+        assert!(renderer.session.committed_frame().is_some());
     }
 
     #[wasm_bindgen_test]
