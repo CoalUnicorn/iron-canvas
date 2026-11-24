@@ -316,7 +316,12 @@ fn stroke_fragment(out: &mut SceneBuilder, fragment: RangeFragment, color: &str,
         if !fragment.edges[side.index()] {
             continue;
         }
-        let (from, to) = side_segment(side, x, y, right, bottom);
+        let (from, to) = match side {
+            Side::Left => (PointF::new(x, bottom), PointF::new(x, y)),
+            Side::Top => (PointF::new(x, y), PointF::new(right, y)),
+            Side::Right => (PointF::new(right, y), PointF::new(right, bottom)),
+            Side::Bottom => (PointF::new(right, bottom), PointF::new(x, bottom)),
+        };
         cmds.extend([PathCmd::Move(from), PathCmd::Line(to)]);
     }
     out.stroke_path(
@@ -334,16 +339,6 @@ fn stroke_fragment(out: &mut SceneBuilder, fragment: RangeFragment, color: &str,
             },
         },
     );
-}
-
-/// Endpoints of one side of the half-pixel-inset outline.
-fn side_segment(side: Side, x: f64, y: f64, right: f64, bottom: f64) -> (PointF, PointF) {
-    match side {
-        Side::Left => (PointF::new(x, bottom), PointF::new(x, y)),
-        Side::Top => (PointF::new(x, y), PointF::new(right, y)),
-        Side::Right => (PointF::new(right, y), PointF::new(right, bottom)),
-        Side::Bottom => (PointF::new(right, bottom), PointF::new(x, bottom)),
-    }
 }
 
 #[cfg(test)]
