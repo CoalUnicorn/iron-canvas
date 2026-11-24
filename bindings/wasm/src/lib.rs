@@ -381,10 +381,33 @@ impl WorksheetRenderer {
             self.navigation
                 .attach_primary(&mut model.inner, identity, pane)
                 .map_err(js_error)?;
-        } else if previous != Some((identity, pane)) {
-            self.navigation
-                .resize(&mut model.inner, identity, pane)
-                .map_err(js_error)?;
+        } else {
+            let view = model.inner.get_selected_view();
+            let requested = CellCoord {
+                row: view.top_row,
+                col: view.left_column,
+            };
+            if self
+                .navigation
+                .view_position(identity)
+                .is_some_and(|position| position.first_cell != requested)
+            {
+                let accepted = self
+                    .navigation
+                    .sync(&model.inner, identity, pane)
+                    .map_err(js_error)?
+                    .position
+                    .first_cell;
+                // Store the clamped origin so the next draw does not import
+                // the same request again and clear a new offset.
+                if accepted != requested {
+                    model.set_top_left_visible_cell(accepted.row, accepted.col)?;
+                }
+            } else if previous != Some((identity, pane)) {
+                self.navigation
+                    .resize(&mut model.inner, identity, pane)
+                    .map_err(js_error)?;
+            }
         }
         self.active_view = Some((identity, pane));
         Ok(self.active_view)
@@ -406,7 +429,16 @@ impl WorksheetRenderer {
             DispatchOutcome::Unhandled => Ok(false),
             DispatchOutcome::Host(action) => match action {},
             DispatchOutcome::Handled(update) => {
-                if update.selection_changed || update.viewport_changed {
+                // View preparation can import a scroll before dispatch takes
+                // its first snapshot. Compare with the displayed frame too.
+                let scroll_changed = update.view.is_some_and(|view| {
+                    self.session.committed_frame().is_some_and(|frame| {
+                        frame.revision.workbook_id == identity.workbook_id
+                            && frame.sheet_id == identity.sheet_id
+                            && frame.viewport.scroll != view.position
+                    })
+                });
+                if update.selection_changed || update.viewport_changed || scroll_changed {
                     self.draw_with_view(model, revision, update.view)?;
                 }
                 update.result.map_err(js_error)?;
@@ -620,6 +652,53 @@ mod tests {
         let frame = renderer.session.committed_frame().unwrap();
         assert_eq!(frame.sequence, 1);
         assert_eq!(frame.sheet.get(), model.selected_sheet());
+    }
+
+    #[wasm_bindgen_test]
+    fn interactive_draw_imports_a_direct_scroll_origin_change() {
+        let mut renderer = renderer();
+        let mut model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        renderer.render_view(&mut model, 1, 0).unwrap();
+        renderer.scroll_by(&mut model, 1, 0, 3.0, 5.0).unwrap();
+
+        model.set_top_left_visible_cell(20, 1).unwrap();
+        renderer.render_view(&mut model, 1, 0).unwrap();
+        let position = renderer.session.committed_frame().unwrap().viewport.scroll;
+        assert_eq!(position.first_cell, CellCoord { row: 20, col: 1 });
+        assert_eq!((position.offset_x, position.offset_y), (3, 0));
+    }
+
+    #[wasm_bindgen_test]
+    fn interactive_input_draws_a_direct_scroll_origin_change() {
+        let mut renderer = renderer();
+        let mut model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        renderer.render_view(&mut model, 1, 0).unwrap();
+
+        model.set_top_left_visible_cell(20, 3).unwrap();
+        renderer.scroll_by(&mut model, 1, 0, 0.0, 0.0).unwrap();
+        assert_eq!(
+            renderer.session.scroll_origin(),
+            Some(CellCoord { row: 20, col: 3 })
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn interactive_resize_normalizes_a_direct_scroll_origin_change() {
+        let mut renderer = renderer();
+        let mut model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        renderer.render_view(&mut model, 1, 0).unwrap();
+
+        model.set_top_left_visible_cell(1_048_576, 16_384).unwrap();
+        renderer.resize(480.0, 330.0, 1.0).unwrap();
+        renderer.render_view(&mut model, 1, 0).unwrap();
+        let frame = renderer.session.committed_frame().unwrap();
+        let origin = frame.viewport.scroll.first_cell;
+        assert!(origin.row > 1_048_500 && origin.col > 16_300);
+        assert!(origin.row < 1_048_576 && origin.col < 16_384);
+        assert_eq!(
+            (model.top_row(), model.left_column()),
+            (origin.row, origin.col)
+        );
     }
 
     #[wasm_bindgen_test]

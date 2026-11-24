@@ -40,8 +40,10 @@ size change clears the canvas. Call `fontsChanged` and `render` after a font
 loads.
 
 Use `renderView(model, workbookId, revision)` for an interactive canvas. It
-restores the saved scroll position when the selected sheet changes. Call
-`scrollBy(model, workbookId, revision, dx, dy)` with deltas in CSS pixels.
+restores the saved scroll position when the selected sheet changes. To move
+the current view to a cell, call `model.setTopLeftVisibleCell(row, column)`
+and then `renderView`. An axis with the same first cell keeps its pixel offset.
+Call `scrollBy(model, workbookId, revision, dx, dy)` with deltas in CSS pixels.
 After the host handles its shortcuts, pass remaining keyboard events to
 `keyDown(model, workbookId, revision, event)`. It returns `true` when the
 grid uses the key. Use `goToCell` to select and reveal a cell from a host
