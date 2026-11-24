@@ -16,7 +16,10 @@ use iron_canvas_navigation::{
     DispatchOutcome, GridCommand, GridInput, KeyInput, NavigationController, NavigationModifiers,
     Pane, SelectionReveal, SheetId, ViewIdentity, ViewSnapshot,
 };
-use ironcalc_base::UserModel;
+use ironcalc_base::{
+    UserModel,
+    types::{SheetState, Worksheet},
+};
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, KeyboardEvent};
 
@@ -123,25 +126,17 @@ impl Model {
 
     #[wasm_bindgen(js_name = "sheetCount")]
     pub fn sheet_count(&self) -> usize {
-        self.inner.get_worksheets_properties().len()
+        self.user_model().get_model().workbook.worksheets.len()
     }
 
     #[wasm_bindgen(js_name = "sheetName")]
     pub fn sheet_name(&self, index: usize) -> Result<String, JsValue> {
-        let properties = self.inner.get_worksheets_properties();
-        let sheet = properties
-            .get(index)
-            .ok_or_else(|| JsValue::from_str(&format!("Invalid sheet index: {index}")))?;
-        Ok(sheet.name.clone())
+        Ok(self.worksheet(index)?.get_name())
     }
 
     #[wasm_bindgen(js_name = "sheetIsVisible")]
     pub fn sheet_is_visible(&self, index: usize) -> Result<bool, JsValue> {
-        let properties = self.inner.get_worksheets_properties();
-        let sheet = properties
-            .get(index)
-            .ok_or_else(|| JsValue::from_str(&format!("Invalid sheet index: {index}")))?;
-        Ok(sheet.state == "visible")
+        Ok(self.worksheet(index)?.state == SheetState::Visible)
     }
 
     #[wasm_bindgen(js_name = "topRow")]
@@ -165,6 +160,15 @@ impl Model {
 impl Model {
     fn user_model(&self) -> &UserModel<'static> {
         &self.inner
+    }
+
+    fn worksheet(&self, index: usize) -> Result<&Worksheet, JsValue> {
+        self.user_model()
+            .get_model()
+            .workbook
+            .worksheets
+            .get(index)
+            .ok_or_else(|| JsValue::from_str(&format!("Invalid sheet index: {index}")))
     }
 }
 
@@ -549,6 +553,26 @@ mod tests {
         let mut renderer = WorksheetRenderer::new(canvas).unwrap();
         renderer.resize(640.0, 400.0, 1.0).unwrap();
         renderer
+    }
+
+    #[wasm_bindgen_test]
+    fn sheet_properties_keep_workbook_indices_and_visibility() {
+        let mut model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+        model.new_sheet().unwrap();
+        model.new_sheet().unwrap();
+        model.inner.rename_sheet(1, "Hidden").unwrap();
+        model.inner.rename_sheet(2, "Visible").unwrap();
+        model.inner.hide_sheet(1).unwrap();
+
+        assert_eq!(model.sheet_count(), 3);
+        assert_eq!(model.sheet_name(1).unwrap(), "Hidden");
+        assert!(!model.sheet_is_visible(1).unwrap());
+        assert_eq!(model.sheet_name(2).unwrap(), "Visible");
+        assert!(model.sheet_is_visible(2).unwrap());
+
+        let expected = Some("Invalid sheet index: 3".to_owned());
+        assert_eq!(model.sheet_name(3).unwrap_err().as_string(), expected);
+        assert_eq!(model.sheet_is_visible(3).unwrap_err().as_string(), expected);
     }
 
     #[wasm_bindgen_test]
