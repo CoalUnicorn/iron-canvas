@@ -20,7 +20,7 @@ mod text_metrics;
 
 pub use text_metrics::{
     CHAR_WIDTH_FACTOR, DEFAULT_FONT_SIZE_PX, FontMetrics, TextMetrics, approx_text_width,
-    parse_font_size_px,
+    parse_font_size_and_family, parse_font_size_px,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

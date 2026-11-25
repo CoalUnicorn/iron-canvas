@@ -19,20 +19,40 @@ pub const DEFAULT_FONT_SIZE_PX: f64 = 12.0;
 /// Read the first positive, finite pixel size in a CSS `font` shorthand.
 /// Accept `14px` and `14px/1.4`. Use [`DEFAULT_FONT_SIZE_PX`] if no size matches.
 pub fn parse_font_size_px(font_css: &str) -> f64 {
-    font_css
-        .split_whitespace()
-        .find_map(|token| {
-            let size = token.split_once('/').map_or(token, |(size, _)| size);
-            let (number, unit) = size.split_at_checked(size.len().checked_sub(2)?)?;
-            if !unit.eq_ignore_ascii_case("px") {
-                return None;
+    parse_font_size_and_family(font_css).0
+}
+
+/// Read the pixel size and the family text after the optional line height.
+/// Keep quotes and spaces in the family text. Return an empty family if absent.
+pub fn parse_font_size_and_family(font_css: &str) -> (f64, &str) {
+    let mut rest = font_css.trim();
+    while !rest.is_empty() {
+        let (token, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let size = token.split_once('/').map_or(token, |(size, _)| size);
+        if let Some(px) = pixel_size(size) {
+            let mut family = rest[size.len()..].trim_start();
+            if let Some(line_height) = family.strip_prefix('/') {
+                family = line_height
+                    .trim_start()
+                    .split_once(char::is_whitespace)
+                    .map_or("", |(_, family)| family.trim_start());
             }
-            number
-                .parse::<f64>()
-                .ok()
-                .filter(|n| n.is_finite() && *n > 0.0)
-        })
-        .unwrap_or(DEFAULT_FONT_SIZE_PX)
+            return (px, family);
+        }
+        rest = tail.trim_start();
+    }
+    (DEFAULT_FONT_SIZE_PX, "")
+}
+
+fn pixel_size(size: &str) -> Option<f64> {
+    let (number, unit) = size.split_at_checked(size.len().checked_sub(2)?)?;
+    if !unit.eq_ignore_ascii_case("px") {
+        return None;
+    }
+    number
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && *n > 0.0)
 }
 
 /// Vertical font extents in logical pixels, relative to the alphabetic baseline.
@@ -67,7 +87,20 @@ pub trait TextMetrics {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_FONT_SIZE_PX, parse_font_size_px};
+    use super::{DEFAULT_FONT_SIZE_PX, parse_font_size_and_family, parse_font_size_px};
+
+    #[test]
+    fn font_family_starts_after_the_size_and_line_height() {
+        assert_eq!(
+            parse_font_size_and_family(" italic 14.5PX / 20px  \"DejaVu Sans Mono\" "),
+            (14.5, "\"DejaVu Sans Mono\"")
+        );
+        assert_eq!(parse_font_size_and_family("14PX/1.4"), (14.0, ""));
+        assert_eq!(
+            parse_font_size_and_family("sans-serif"),
+            (DEFAULT_FONT_SIZE_PX, "")
+        );
+    }
 
     #[test]
     fn font_size_accepts_pixel_sizes_with_line_height() {

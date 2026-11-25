@@ -46,13 +46,13 @@ impl NativePainter {
     fn layout(&self, text: &str, css: &str) -> pango::Layout {
         let layout = pangocairo::functions::create_layout(&self.context);
         let mut font = pango::FontDescription::new();
-        let size = parse_font_size_px(css);
-        let family = css
-            .find("px")
-            .map(|i| css[i + 2..].trim().trim_matches('"'))
-            .filter(|s| !s.is_empty())
-            .unwrap_or("sans-serif");
-        font.set_family(family);
+        let (size, family) = parse_font_size_and_family(css);
+        let family = family.trim_matches('"');
+        font.set_family(if family.is_empty() {
+            "sans-serif"
+        } else {
+            family
+        });
         font.set_absolute_size(size * f64::from(pango::SCALE));
         if css.split_whitespace().any(|v| v == "bold") {
             font.set_weight(pango::Weight::Bold);
@@ -390,6 +390,32 @@ mod tests {
                 .with_data(|data| assert_eq!(data, argb.to_ne_bytes(), "{name}"))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn pixel_unit_case_and_line_height_preserve_the_font_family() {
+        let surface = ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        let painter = NativePainter::new(&surface).unwrap();
+        let run = "iiiiiiiiii";
+        let expected = painter.measure_text_width(run, "14px monospace");
+        for css in [
+            "14PX monospace",
+            "14Px/1.4 monospace",
+            "14pX /1.4 monospace",
+            "14PX/ 1.4 monospace",
+            "14px / 20px monospace",
+        ] {
+            let font = painter.layout(run, css).font_description().unwrap();
+            assert_eq!(font.family().as_deref(), Some("monospace"), "{css}");
+            assert_eq!(painter.measure_text_width(run, css), expected, "{css}");
+        }
+
+        let css = "bold italic 14.5PX / 1.4 \"DejaVu Sans Mono\"";
+        let font = painter.layout(run, css).font_description().unwrap();
+        assert_eq!(font.family().as_deref(), Some("DejaVu Sans Mono"));
+        assert_eq!(font.weight(), pango::Weight::Bold);
+        assert_eq!(font.style(), pango::Style::Italic);
+        assert_eq!(f64::from(font.size()), 14.5 * f64::from(pango::SCALE));
     }
 
     #[test]
