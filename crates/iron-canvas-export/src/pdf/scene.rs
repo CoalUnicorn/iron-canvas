@@ -2,9 +2,8 @@
 use super::PdfPainter;
 use iron_canvas_core::{
     painter::TextMetrics,
-    scene::{GridScene, RenderBackend},
+    scene::{FrameChange, FrameScene, GridScene, RenderBackend, SceneClipError},
 };
-use std::convert::Infallible;
 
 pub struct PdfSceneBackend {
     metrics: PdfPainter,
@@ -22,24 +21,37 @@ impl PdfSceneBackend {
             committed: None,
         }
     }
+    fn render_document(scene: &GridScene) -> Vec<u8> {
+        let width = scene.clip.width as u32;
+        let height = scene.clip.height as u32;
+        let painter = PdfPainter::new(width, height);
+        scene.paint(&painter);
+        painter.finish()
+    }
+
     pub fn document(&self) -> Option<&[u8]> {
         self.committed.as_deref()
     }
 }
 impl RenderBackend for PdfSceneBackend {
     type StagedFrame = Vec<u8>;
-    type Error = Infallible;
+    type Error = SceneClipError;
     fn metrics(&self) -> &dyn TextMetrics {
         &self.metrics
     }
-    fn stage_frame(&mut self, scene: &GridScene) -> Result<Vec<u8>, Infallible> {
-        let width = scene.clip.width.max(0) as u32;
-        let height = scene.clip.height.max(0) as u32;
-        let painter = PdfPainter::new(width, height);
-        scene.paint(&painter);
-        Ok(painter.finish())
+    fn stage_frame(&mut self, scene: &GridScene) -> Result<Vec<u8>, Self::Error> {
+        scene.validate_clips()?;
+        Ok(Self::render_document(scene))
     }
-    fn commit_frame(&mut self, staged: Vec<u8>) -> Result<(), Infallible> {
+    fn stage_layers(
+        &mut self,
+        frame: &FrameScene<'_>,
+        _: FrameChange,
+    ) -> Result<Vec<u8>, Self::Error> {
+        let scene = crate::checked_combined_scene(frame)?;
+        Ok(Self::render_document(&scene))
+    }
+    fn commit_frame(&mut self, staged: Vec<u8>) -> Result<(), Self::Error> {
         self.committed = Some(staged);
         Ok(())
     }

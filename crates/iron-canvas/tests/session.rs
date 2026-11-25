@@ -29,7 +29,7 @@ impl TextMetrics for CountingMetricsBackend {
 }
 impl RenderBackend for CountingMetricsBackend {
     type StagedFrame = String;
-    type Error = std::convert::Infallible;
+    type Error = <SvgSceneBackend as RenderBackend>::Error;
     fn metrics(&self) -> &dyn TextMetrics {
         self
     }

@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use iron_canvas_core::{CanvasTheme, CellCoord};
+use iron_canvas_core::{CanvasTheme, CellCoord, scene::SceneClipError};
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_core::{painter::TextMetrics, scene::RenderBackend};
 use iron_canvas_ironcalc::{
@@ -87,6 +87,7 @@ pub enum WorkbookExportError {
     SheetSelection(String),
     Viewport(String),
     Compile(WorksheetCompileError),
+    Clip(SceneClipError),
     Backend(&'static str),
     Write { path: PathBuf, source: io::Error },
 }
@@ -109,6 +110,7 @@ impl fmt::Display for WorkbookExportError {
             }
             Self::SheetSelection(message) | Self::Viewport(message) => f.write_str(message),
             Self::Compile(error) => write!(f, "could not compile worksheet: {error}"),
+            Self::Clip(error) => write!(f, "could not export scene: {error}"),
             Self::Backend(message) => f.write_str(message),
             Self::Write { path, source } => {
                 write!(f, "could not write {}: {source}", path.display())
@@ -121,6 +123,7 @@ impl Error for WorkbookExportError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Compile(error) => Some(error),
+            Self::Clip(error) => Some(error),
             Self::Write { source, .. } => Some(source),
             _ => None,
         }
@@ -206,13 +209,12 @@ fn write_svg(
 ) -> Result<(), WorkbookExportError> {
     let mut backend = crate::SvgSceneBackend::new();
     let prepared = prepare(context, range, backend.metrics())?;
-    let staged = match backend.stage_frame(&prepared.scene) {
-        Ok(staged) => staged,
-        Err(never) => match never {},
-    };
-    if let Err(never) = backend.commit_frame(staged) {
-        match never {}
-    }
+    let staged = backend
+        .stage_frame(&prepared.scene)
+        .map_err(WorkbookExportError::Clip)?;
+    backend
+        .commit_frame(staged)
+        .map_err(WorkbookExportError::Clip)?;
     let document = backend.document().ok_or(WorkbookExportError::Backend(
         "SVG backend did not produce a document",
     ))?;
@@ -236,13 +238,12 @@ fn write_pdf(
 ) -> Result<(), WorkbookExportError> {
     let mut backend = crate::PdfSceneBackend::new();
     let prepared = prepare(context, range, backend.metrics())?;
-    let staged = match backend.stage_frame(&prepared.scene) {
-        Ok(staged) => staged,
-        Err(never) => match never {},
-    };
-    if let Err(never) = backend.commit_frame(staged) {
-        match never {}
-    }
+    let staged = backend
+        .stage_frame(&prepared.scene)
+        .map_err(WorkbookExportError::Clip)?;
+    backend
+        .commit_frame(staged)
+        .map_err(WorkbookExportError::Clip)?;
     let document = backend.document().ok_or(WorkbookExportError::Backend(
         "PDF backend did not produce a document",
     ))?;
