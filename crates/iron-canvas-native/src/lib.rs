@@ -4,7 +4,7 @@ mod painter;
 use cairo::{Context, Format, ImageSurface, Operator};
 use iron_canvas_core::{
     painter::TextMetrics,
-    scene::{FrameChange, FrameScene, GridScene, RenderBackend},
+    scene::{FrameChange, FrameScene, GridScene, RenderBackend, SceneClipError},
 };
 pub use painter::NativePainter;
 
@@ -96,11 +96,16 @@ impl RenderBackend for NativeSceneBackend {
         frame: &FrameScene<'_>,
         change: FrameChange,
     ) -> Result<NativeStagedFrame, cairo::Error> {
+        // Viewport clipping can discard an offscreen overlay and its commands.
+        frame.overlay.validate_clips().map_err(clip_error)?;
         // Keep a surface reference so a later commit can restore this grid
         // even if another frame becomes visible first.
         let grid = match (change, &self.committed) {
             (FrameChange::OverlayOnly, Some(committed)) => committed.grid.clone(),
-            _ => self.rasterize(frame.grid)?,
+            _ => {
+                frame.grid.validate_clips().map_err(clip_error)?;
+                self.rasterize(frame.grid)?
+            }
         };
         let overlay = frame.overlay.with_viewport(frame.grid.clip);
         let overlay = if overlay.passes.is_empty() {
@@ -120,6 +125,13 @@ impl RenderBackend for NativeSceneBackend {
         staged.composite.status()?;
         self.committed = Some(staged);
         Ok(())
+    }
+}
+
+fn clip_error(error: SceneClipError) -> cairo::Error {
+    match error {
+        SceneClipError::InvalidRectangle => cairo::Error::InvalidSize,
+        SceneClipError::UnmatchedEnd | SceneClipError::UnclosedClip => cairo::Error::InvalidRestore,
     }
 }
 
