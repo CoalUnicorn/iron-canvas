@@ -97,7 +97,7 @@ impl SvgPainter {
         let mut out = String::with_capacity(defs.len() + body.len() + 256);
         let _ = write!(
             out,
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" style=\"font-kerning:normal\">",
             attr_w, attr_h, self.width, self.height
         );
         if !defs.is_empty() {
@@ -116,10 +116,8 @@ impl TextMetrics for SvgPainter {
         Some(metrics::inter_font_metrics(parse_font_size_px(font_css)))
     }
 
-    // Export always renders (and now always emits) the bundled Inter font —
-    // see `fill_text` — so wrap math must measure that same font, not the
-    // cell's declared family. `metrics::inter_advance_width` is the real
-    // glyph-advance sum; unmapped glyphs fall back to the flat estimate.
+    // Use the embedded face for every cell family. Measure the complete run
+    // so the line breaker includes the spacing between adjacent letters.
     fn measure_text_width(&self, text: &str, font_css: &str) -> f64 {
         let size = parse_font_size_px(font_css);
         metrics::inter_advance_width(text, size)
