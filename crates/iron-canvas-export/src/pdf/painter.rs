@@ -15,7 +15,7 @@ use std::io::Write as _;
 
 use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, quad_to_cubic};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
-use iron_canvas_core::geometry::prim::{Line, Span};
+use iron_canvas_core::geometry::prim::{Line, Point, Span};
 use iron_canvas_core::painter::DASHED_RECT_PATTERN;
 use iron_canvas_core::painter::{
     FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
@@ -92,6 +92,11 @@ impl PdfPainter {
     /// Consume the painter and return a complete single-page PDF.
     /// Balance every clip and group before this call.
     pub fn finish(self) -> Vec<u8> {
+        self.finish_at(Point::default())
+    }
+
+    /// Use the scene coordinates at the top-left corner of the page.
+    pub(super) fn finish_at(self, origin: Point) -> Vec<u8> {
         self.assert_balanced();
         // Assemble the stream and registry with the painter's own dimensions.
         // No independent owner can change them during finalization.
@@ -100,6 +105,7 @@ impl PdfPainter {
             &self.shadings.into_inner(),
             self.width,
             self.height,
+            origin,
         )
     }
 
@@ -531,7 +537,6 @@ impl Painter for PdfPainter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iron_canvas_core::geometry::prim::Point;
 
     fn content(painter: &PdfPainter) -> String {
         String::from_utf8(painter.stream().bytes().to_vec()).expect("content stream is UTF-8")

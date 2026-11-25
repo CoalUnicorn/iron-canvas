@@ -24,7 +24,7 @@ impl SvgSceneBackend {
     fn render_document(scene: &GridScene) -> String {
         let painter = SvgPainter::new(scene.clip.width as u32, scene.clip.height as u32);
         scene.paint(&painter);
-        painter.finish()
+        painter.finish_at(scene.clip.top_left)
     }
 
     pub fn document(&self) -> Option<&str> {

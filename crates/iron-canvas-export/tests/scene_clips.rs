@@ -95,3 +95,51 @@ fn pdf_rejects_invalid_clips_before_publishing() {
         backend.document()
     });
 }
+
+fn filled_scene_at(x: i32, y: i32) -> GridScene {
+    let clip = PixelRect {
+        top_left: Point { x, y },
+        width: 20,
+        height: 12,
+    };
+    GridScene {
+        clip,
+        passes: vec![Rc::from([Primitive::RectFill {
+            rect: clip,
+            color: "#ff0000".into(),
+        }])],
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_view_box_covers_the_scene_clip() {
+    let mut backend = iron_canvas_export::SvgSceneBackend::new();
+    for (x, y) in [(100, 80), (-30, -40)] {
+        let svg = backend.stage_frame(&filled_scene_at(x, y)).unwrap();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let page = doc.root_element();
+        assert_eq!(page.attribute("width"), Some("20"));
+        assert_eq!(page.attribute("height"), Some("12"));
+        assert_eq!(page.attribute("viewBox").unwrap(), format!("{x} {y} 20 12"));
+    }
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn pdf_page_transform_places_the_scene_clip_on_the_page() {
+    let mut backend = iron_canvas_export::PdfSceneBackend::new();
+    for (x, y, page_transform) in [
+        (100, 80, "1 0 0 -1 -100 92 cm"),
+        (-30, -40, "1 0 0 -1 30 -28 cm"),
+        (i32::MIN, 0, "1 0 0 -1 2147483648 12 cm"),
+    ] {
+        let pdf = backend.stage_frame(&filled_scene_at(x, y)).unwrap();
+        let doc = String::from_utf8_lossy(&pdf);
+        assert!(doc.contains("/MediaBox [0 0 20 12]"));
+        assert!(
+            doc.contains(&format!("stream\n{page_transform}\n")),
+            "{page_transform}"
+        );
+    }
+}

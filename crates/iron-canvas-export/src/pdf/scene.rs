@@ -26,7 +26,7 @@ impl PdfSceneBackend {
         let height = scene.clip.height as u32;
         let painter = PdfPainter::new(width, height);
         scene.paint(&painter);
-        painter.finish()
+        painter.finish_at(scene.clip.top_left)
     }
 
     pub fn document(&self) -> Option<&[u8]> {

@@ -12,7 +12,7 @@ use std::mem;
 
 use iron_canvas_core::geometry::path::{Path, PathCmd, PointF};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
-use iron_canvas_core::geometry::prim::{Line, Span};
+use iron_canvas_core::geometry::prim::{Line, Point, Span};
 use iron_canvas_core::painter::DASHED_RECT_PATTERN;
 use iron_canvas_core::painter::{
     FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
@@ -60,6 +60,11 @@ impl SvgPainter {
     /// `Rc` can finish without unwrapping.
     /// Asserts clip and group balance.
     pub fn finish(&self) -> String {
+        self.finish_at(Point::default())
+    }
+
+    /// Use the scene coordinates at the top-left corner of the page.
+    pub(super) fn finish_at(&self, origin: Point) -> String {
         debug_assert_eq!(
             self.clip_depth.get(),
             0,
@@ -97,8 +102,8 @@ impl SvgPainter {
         let mut out = String::with_capacity(defs.len() + body.len() + 256);
         let _ = write!(
             out,
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" style=\"font-kerning:normal\">",
-            attr_w, attr_h, self.width, self.height
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"{} {} {} {}\" style=\"font-kerning:normal\">",
+            attr_w, attr_h, origin.x, origin.y, self.width, self.height
         );
         if !defs.is_empty() {
             out.push_str("<defs>");
