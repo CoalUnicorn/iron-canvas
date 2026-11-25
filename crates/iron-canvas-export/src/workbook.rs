@@ -6,7 +6,7 @@
 
 use std::{
     error::Error,
-    fmt, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -18,10 +18,11 @@ use iron_canvas_ironcalc::{
 };
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_ironcalc::{PreparedWorksheet, WorksheetCompiler, WorksheetViewport};
-use ironcalc::import::load_from_xlsx;
-use ironcalc_base::UserModel;
-#[cfg(any(feature = "svg", feature = "pdf"))]
-use std::fs;
+use ironcalc::{
+    error::XlsxError,
+    import::{load_from_xlsx, load_from_xlsx_bytes},
+};
+use ironcalc_base::{Model, UserModel};
 
 #[cfg(any(feature = "svg", feature = "pdf"))]
 const HEADER_HEIGHT: i32 = 24;
@@ -152,7 +153,7 @@ pub fn export_xlsx(
     let input_path = input_path.as_ref();
     let output_path = output_path.as_ref();
     let format = output_format(output_path)?;
-    let mut workbook = load_from_xlsx(&input_path.to_string_lossy(), "en", "UTC", "en")
+    let mut workbook = load_workbook(input_path)
         .map(UserModel::from_model)
         .map_err(|error| WorkbookExportError::OpenWorkbook {
             path: input_path.to_owned(),
@@ -182,6 +183,22 @@ pub fn export_xlsx(
         )?,
     }
     Ok(sheet)
+}
+
+fn load_workbook(path: &Path) -> Result<Model<'static>, XlsxError> {
+    if let Some(path) = path.to_str() {
+        return load_from_xlsx(path, "en", "UTC", "en");
+    }
+
+    // IronCalc accepts only UTF-8 paths. Open the native path before converting
+    // the file stem to text for the workbook title.
+    let bytes = fs::read(path)?;
+    let title = path
+        .file_stem()
+        .ok_or_else(|| XlsxError::IO("Could not extract workbook name".to_owned()))?
+        .to_string_lossy();
+    let workbook = load_from_xlsx_bytes(&bytes, &title, "en", "UTC")?;
+    Model::from_workbook(workbook, "en").map_err(XlsxError::Workbook)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
