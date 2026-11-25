@@ -23,7 +23,8 @@ struct Cli {
     #[arg(value_name = "WORKBOOK.xlsx")]
     input: PathBuf,
 
-    /// Worksheet name or zero-based index (default: first sheet).
+    /// Worksheet name or zero-based index. An in-range index takes precedence.
+    /// Use name:0 to select the sheet named 0. The default is the first sheet.
     #[arg(long, value_name = "NAME|INDEX")]
     sheet: Option<String>,
 

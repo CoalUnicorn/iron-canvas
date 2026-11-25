@@ -133,6 +133,8 @@ impl Error for WorkbookExportError {
 /// Load an `.xlsx` workbook and export the selected worksheet range.
 ///
 /// `sheet` accepts a case-insensitive worksheet name or a zero-based index.
+/// An in-range index takes precedence. Use `name:0` to select a worksheet
+/// named `0`. A number outside the index range can match a worksheet name.
 /// When omitted, the first worksheet is exported. The output extension chooses
 /// SVG or PDF; the workbook's frozen rows and columns remain visible.
 /// A hidden first row or column moves the origin to the first visible cell.
@@ -481,31 +483,41 @@ fn resolve_sheet(workbook: &UserModel<'_>, selector: Option<&str>) -> Result<She
         return Ok(SheetIndex::new(0));
     };
 
-    if let Ok(index) = selector.parse::<usize>() {
-        return if index < sheets.len() {
-            Ok(SheetIndex::new(
-                u32::try_from(index).map_err(|_| "worksheet index is too large")?,
-            ))
-        } else {
-            Err(format!(
-                "worksheet index {index} is out of range; workbook has {} sheets",
-                sheets.len()
-            ))
-        };
-    }
-    sheets
-        .iter()
-        .position(|properties| properties.name.eq_ignore_ascii_case(selector))
-        .and_then(|index| u32::try_from(index).ok())
-        .map(SheetIndex::new)
-        .ok_or_else(|| {
+    // A worksheet name cannot contain a colon. The prefix can therefore
+    // select a numeric name without changing what an existing index selects.
+    let (name, index) = match selector.strip_prefix("name:") {
+        Some(name) => (name, None),
+        None => (selector, selector.parse::<usize>().ok()),
+    };
+    let selected = index
+        .filter(|&index| index < sheets.len())
+        .or_else(|| sheets.iter().position(|sheet| sheet.name == name))
+        .or_else(|| {
+            // IronCalc compares worksheet names using Unicode uppercase.
+            let uppercase = name.to_uppercase();
+            sheets
+                .iter()
+                .position(|sheet| sheet.name.to_uppercase() == uppercase)
+        });
+    match (selected, index) {
+        (Some(selected), _) => u32::try_from(selected)
+            .map(SheetIndex::new)
+            .map_err(|_| "worksheet index is too large".to_owned()),
+        (None, Some(index)) => Err(format!(
+            "worksheet index {index} is out of range; workbook has {} sheets",
+            sheets.len()
+        )),
+        (None, None) => {
             let available = sheets
                 .iter()
                 .map(|properties| properties.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("worksheet {selector:?} was not found; available sheets: {available}")
-        })
+            Err(format!(
+                "worksheet {name:?} was not found; available sheets: {available}"
+            ))
+        }
+    }
 }
 
 fn parse_range(input: &str) -> Result<CellRange, String> {
@@ -569,9 +581,55 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "svg", feature = "pdf"))]
     fn empty_model() -> UserModel<'static> {
         UserModel::new_empty("export-origin", "en", "UTC", "en").expect("create workbook")
+    }
+
+    #[test]
+    fn sheet_selector_matches_unicode_names() {
+        let mut workbook = empty_model();
+        workbook.rename_sheet(0, "Été").unwrap();
+        workbook.new_sheet().unwrap();
+        workbook.rename_sheet(1, "Straße").unwrap();
+
+        assert_eq!(
+            resolve_sheet(&workbook, Some("été")).unwrap(),
+            SheetIndex::new(0)
+        );
+        assert_eq!(
+            resolve_sheet(&workbook, Some("STRASSE")).unwrap(),
+            SheetIndex::new(1)
+        );
+    }
+
+    #[test]
+    fn sheet_selector_resolves_numeric_names_and_keeps_valid_indices() {
+        let mut workbook = empty_model();
+        workbook.rename_sheet(0, "2026").unwrap();
+        workbook.new_sheet().unwrap();
+        workbook.rename_sheet(1, "0").unwrap();
+
+        for (selector, expected) in [
+            (Some("2026"), 0),
+            (Some("0"), 0),
+            (Some("name:0"), 1),
+            (None, 0),
+        ] {
+            assert_eq!(
+                resolve_sheet(&workbook, selector).unwrap(),
+                SheetIndex::new(expected)
+            );
+        }
+        assert!(
+            resolve_sheet(&workbook, Some("2"))
+                .unwrap_err()
+                .contains("index 2 is out of range")
+        );
+        assert!(
+            resolve_sheet(&workbook, Some("name:1"))
+                .unwrap_err()
+                .contains("was not found")
+        );
     }
 
     #[cfg(any(feature = "svg", feature = "pdf"))]
