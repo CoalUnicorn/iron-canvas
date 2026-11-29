@@ -15,31 +15,8 @@ main {
 }
 
 header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
   margin-bottom: 1rem;
   padding-inline: 0.25rem;
-}
-
-#reset-game {
-  flex: none;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid #176144;
-  border-radius: 5px;
-  background: #176144;
-  color: white;
-  font: inherit;
-  font-weight: 600;
-}
-
-#reset-game:enabled {
-  cursor: pointer;
-}
-
-#reset-game:disabled {
-  opacity: 0.55;
 }
 
 h1 {
@@ -151,10 +128,4 @@ canvas,
 
 #guess-cells input[readonly] {
   pointer-events: none;
-}
-
-#submit-guess {
-  margin-top: 0.75rem;
-  padding: 0.45rem 0.75rem;
-  font: inherit;
 }

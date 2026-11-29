@@ -6,17 +6,17 @@ draws the board without row or column headers. The page uses the
 [existing WebAssembly binding](../../bindings/wasm/README.md).
 
 Enter five letters in the active row, or paste a five-letter word. Press Enter
-or select **Submit guess**. The page converts letters to uppercase. If the
+to submit it. The page converts letters to uppercase. If the
 word is missing from the list, edit the same row and submit again. An
 accepted guess locks the row. Play ends after a correct guess or six accepted
-guesses. Select **Reset** to play the daily puzzle again. The daily answer
+guesses. Reload the page to play the daily puzzle again. The daily answer
 uses Coordinated Universal Time (UTC).
 
 Each row in `Engine!M3:M8` joins the five letters from its guess row in
 `Wordle!D4:H9`. The adjacent cell in `Engine!N3:N8` checks the word against
 `Words!A2:A1000`. The page draws the guess when this check returns TRUE.
 The five flags in `Wordle!R:V` identify a correct guess. The page clears
-the sample guesses in memory when a game starts or resets.
+the sample guesses in memory when a game starts.
 
 ## Run locally
 
