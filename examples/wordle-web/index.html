@@ -11,7 +11,7 @@
       <header>
         <div>
           <h1>Daily word worksheet</h1>
-          <p>Enter one letter per cell.</p>
+          <p>Enter a five-letter word. Press Enter to submit it.</p>
         </div>
         <button id="reset-game" type="button" disabled>Reset</button>
       </header>
@@ -20,6 +20,7 @@
         <canvas aria-hidden="true"></canvas>
         <div id="guess-cells" role="group" aria-label="Guess cells"></div>
       </div>
+      <button id="submit-guess" type="button" disabled>Submit guess</button>
       <p id="result" class="screen-reader" role="status"></p>
       <ul id="legend" aria-label="Letter results" hidden>
         <li>Right place</li>

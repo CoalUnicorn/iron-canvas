@@ -142,3 +142,19 @@ canvas,
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+#guess-cells input:not([readonly]) {
+  color: #222b26;
+  -webkit-text-fill-color: currentColor;
+  font-weight: bold;
+}
+
+#guess-cells input[readonly] {
+  pointer-events: none;
+}
+
+#submit-guess {
+  margin-top: 0.75rem;
+  padding: 0.45rem 0.75rem;
+  font: inherit;
+}

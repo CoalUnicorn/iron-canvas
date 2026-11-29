@@ -1,18 +1,22 @@
 # Daily word worksheet
 
-This Vite example opens [the Wordle workbook](../games/wordle.xlsx). IronCalc
+This Vite example opens [the Wordle workbook](assets/wordle.xlsx). IronCalc
 calculates the daily answer, letter results, and game status. Iron Canvas
 draws the board without row or column headers. The page uses the
 [existing WebAssembly binding](../../bindings/wasm/README.md).
 
-The page has text controls for `Wordle!D4:H9`. Each cell accepts one letter
-from A to Z. The page converts lowercase input to uppercase. Backspace and
-Delete clear a cell. The page uses Coordinated Universal Time (UTC) for the
-daily answer. Select **Reset** to clear the guesses for the daily puzzle.
+Enter five letters in the active row, or paste a five-letter word. Press Enter
+or select **Submit guess**. The page converts letters to uppercase. If the
+word is missing from the list, edit the same row and submit again. An
+accepted guess locks the row. Play ends after a correct guess or six accepted
+guesses. Select **Reset** to play the daily puzzle again. The daily answer
+uses Coordinated Universal Time (UTC).
 
-The workbook gives feedback after each letter. Its status counts entries in
-column D. On the last row, it can show the answer as soon as you fill D9.
-You can continue to edit all 30 guess cells.
+Each row in `Engine!M3:M8` joins the five letters from its guess row in
+`Wordle!D4:H9`. The adjacent cell in `Engine!N3:N8` checks the word against
+`Words!A2:A1000`. The page draws the guess when this check returns TRUE.
+The five flags in `Wordle!R:V` identify a correct guess. The page clears
+the sample guesses in memory when a game starts or resets.
 
 ## Run locally
 

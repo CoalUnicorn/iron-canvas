@@ -2,7 +2,7 @@ import init, {
   Model,
   WorksheetRenderer,
 } from "../../../bindings/wasm/pkg/iron_canvas_wasm.js";
-import workbookUrl from "../../games/wordle.xlsx?url";
+import workbookUrl from "../assets/wordle.xlsx?url";
 import "./style.css";
 
 const firstRow = 4;
@@ -13,8 +13,6 @@ const letter = /^[A-Za-z]$/;
 const arrowOffsets = new Map<string, readonly [row: number, column: number]>([
   ["ArrowLeft", [0, -1]],
   ["ArrowRight", [0, 1]],
-  ["ArrowUp", [-1, 0]],
-  ["ArrowDown", [1, 0]],
 ]);
 
 interface GuessCell {
@@ -56,6 +54,15 @@ function loadWorkbook(bytes: Uint8Array): Model {
   try {
     if (model.sheetName(model.selectedSheet()) !== "Wordle") {
       throw new Error("The selected sheet is not Wordle");
+    }
+    // The source workbook contains sample guesses. Start each game with empty input cells.
+    const sheet = model.selectedSheet();
+    for (let row = firstRow; row <= lastRow; row += 1) {
+      for (let column = firstColumn; column <= lastColumn; column += 1) {
+        if (model.formattedCellValue(sheet, row, column) !== "") {
+          model.setUserInput(sheet, row, column, "");
+        }
+      }
     }
     model.evaluate();
     model.setTopLeftVisibleCell(2, 2);
@@ -107,6 +114,69 @@ async function openWorksheet(): Promise<void> {
   canvas.style.height = percent(canvasHeight, bodyHeight);
 
   const cells: GuessCell[] = [];
+  const submit = requireElement("#submit-guess", HTMLButtonElement);
+  const engine = Array.from({ length: model.sheetCount() }, (_, index) => index)
+    .find((index) => model.sheetName(index) === "Engine");
+  if (engine === undefined) throw new Error("Missing Engine worksheet");
+  const engineSheet = engine;
+  let activeRow = firstRow;
+
+  function enableActiveRow(): void {
+    for (const cell of cells) {
+      cell.input.readOnly = cell.row !== activeRow;
+      cell.input.tabIndex = cell.row === activeRow ? 0 : -1;
+    }
+    submit.disabled = activeRow > lastRow;
+  }
+
+  function submitGuess(): void {
+    if (activeRow > lastRow) return;
+    const row = cells.filter((cell) => cell.row === activeRow);
+    const word = row.map((cell) => cell.value).join("");
+    if (!/^[A-Z]{5}$/.test(word)) {
+      load.textContent = "Enter five letters.";
+      load.hidden = false;
+      row.find((cell) => !cell.value)?.input.focus();
+      return;
+    }
+    try {
+      // M joins this row's letters. N checks the joined word against Words.
+      // Render the row only after N accepts it. Keep a rejected draft in the inputs.
+      let accepted = false;
+      let won = false;
+      try {
+        for (const cell of row) model.setUserInput(sheet, activeRow, cell.column, cell.value);
+        const valid = model.formattedCellValue(engineSheet, activeRow - 1, 14);
+        if (valid === "FALSE") {
+          load.textContent = word + " is not in the word list. Try another word.";
+          load.hidden = false;
+          focusCell(activeRow, firstColumn);
+          return;
+        }
+        if (valid !== "TRUE") throw new Error("Invalid word-list result: " + valid);
+        won = row.every((cell) =>
+          model.formattedCellValue(sheet, activeRow, cell.column + 14) === "TRUE"
+        );
+        accepted = true;
+      } finally {
+        if (!accepted) {
+          for (const cell of row) model.setUserInput(sheet, activeRow, cell.column, "");
+        }
+      }
+      activeRow = won ? lastRow + 1 : activeRow + 1;
+      enableActiveRow();
+      revision += 1n;
+      renderer.renderView(model, workbookId, revision);
+      showResults();
+      load.hidden = true;
+      if (activeRow <= lastRow) focusCell(activeRow, firstColumn);
+      else resetGame.focus();
+    } catch (error) {
+      reportError("The worksheet could not update.", error);
+    }
+  }
+
+  submit.addEventListener("click", submitGuess);
 
   function focusCell(row: number, column: number): void {
     cells.find((cell) => cell.row === row && cell.column === column)?.input.focus();
@@ -118,7 +188,7 @@ async function openWorksheet(): Promise<void> {
 
     // R:V and W:AA contain the flags that the workbook uses to colour D4:H9.
     for (const { row, column, input, value } of cells) {
-      if (!value) {
+      if (!value || row === activeRow) {
         input.removeAttribute("aria-description");
         continue;
       }
@@ -129,7 +199,7 @@ async function openWorksheet(): Promise<void> {
     }
   }
 
-  // Create edit controls only for D4:H9. Each handler writes its own cell.
+  // Keep draft letters in the active row until the player submits the word.
   for (let row = firstRow; row <= lastRow; row += 1) {
     for (let column = firstColumn; column <= lastColumn; column += 1) {
       const { left, top, width, height } = getCellRect(renderer, row, column);
@@ -155,61 +225,53 @@ async function openWorksheet(): Promise<void> {
       cells.push(cell);
       guessCells.append(input);
 
-      function commit(text: string): void {
-        if (text !== "" && !letter.test(text)) {
+      function edit(text: string): void {
+        if (row !== activeRow || (text !== "" && !letter.test(text))) {
           input.value = cell.value;
           input.select();
           return;
         }
-        const value = text.toUpperCase();
-        try {
-          // A browser can report the same value at compositionend and input.
-          if (value !== cell.value) {
-            model.setUserInput(sheet, row, column, value);
-            cell.value = value;
-            revision += 1n;
-          }
-          input.value = value;
-          renderer.renderView(model, workbookId, revision);
-          showResults();
-          load.hidden = true;
-          if (value && document.activeElement === input) {
-            if (column < lastColumn) focusCell(row, column + 1);
-            else focusCell(row + 1, firstColumn);
-          }
-        } catch (error) {
-          input.value = cell.value;
-          reportError("The worksheet could not update. Try again.", error);
-        }
+        cell.value = text.toUpperCase();
+        input.value = cell.value;
+        load.hidden = true;
+        if (cell.value && column < lastColumn) focusCell(row, column + 1);
       }
 
-      input.addEventListener("focus", () => {
-        input.select();
-        try {
-          renderer.goToCell(model, workbookId, revision, row, column);
-        } catch (error) {
-          reportError("The worksheet could not select this cell. Try again.", error);
-        }
-      });
+      input.addEventListener("focus", () => input.select());
       input.addEventListener("click", () => input.select());
       input.addEventListener("input", (event) => {
         if (event instanceof InputEvent && event.isComposing) return;
-        commit(input.value);
+        edit(input.value);
       });
-      input.addEventListener("compositionend", () => commit(input.value));
+      input.addEventListener("compositionend", () => edit(input.value));
       input.addEventListener("paste", (event) => {
         event.preventDefault();
         const text = event.clipboardData?.getData("text/plain");
-        if (text) commit(text);
+        if (!text || row !== activeRow) return;
+        if (/^[A-Za-z]{5}$/.test(text)) {
+          for (const target of cells.filter((item) => item.row === activeRow)) {
+            target.value = text[target.column - firstColumn]!.toUpperCase();
+            target.input.value = target.value;
+          }
+          load.hidden = true;
+          focusCell(row, lastColumn);
+        } else edit(text);
       });
       input.addEventListener("drop", (event) => event.preventDefault());
       input.addEventListener("keydown", (event) => {
         if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
           return;
         }
+        if (row !== activeRow) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          if (!event.repeat) submitGuess();
+          return;
+        }
         if (event.key === "Backspace" || event.key === "Delete") {
           event.preventDefault();
-          if (cell.value) commit("");
+          if (cell.value) edit("");
+          else if (event.key === "Backspace") focusCell(row, column - 1);
           return;
         }
         const offset = arrowOffsets.get(event.key);
@@ -245,6 +307,8 @@ async function openWorksheet(): Promise<void> {
         cell.value = value;
         cell.input.value = value;
       }
+      activeRow = firstRow;
+      enableActiveRow();
       showResults();
       load.hidden = true;
       focusCell(firstRow, firstColumn);
@@ -253,6 +317,7 @@ async function openWorksheet(): Promise<void> {
     }
   });
 
+  enableActiveRow();
   showResults();
   worksheet.hidden = false;
   legend.hidden = false;
