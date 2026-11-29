@@ -10,10 +10,6 @@ const lastRow = 9;
 const firstColumn = 4;
 const lastColumn = 8;
 const letter = /^[A-Za-z]$/;
-const arrowOffsets = new Map<string, readonly [row: number, column: number]>([
-  ["ArrowLeft", [0, -1]],
-  ["ArrowRight", [0, 1]],
-]);
 
 interface GuessCell {
   row: number;
@@ -142,8 +138,7 @@ async function openWorksheet(): Promise<void> {
     try {
       // M joins this row's letters. N checks the joined word against Words.
       // Render the row only after N accepts it. Keep a rejected draft in the inputs.
-      let accepted = false;
-      let won = false;
+      let feedback: string[] | undefined;
       try {
         for (const cell of row) model.setUserInput(sheet, activeRow, cell.column, cell.value);
         const valid = model.formattedCellValue(engineSheet, activeRow - 1, 14);
@@ -154,20 +149,24 @@ async function openWorksheet(): Promise<void> {
           return;
         }
         if (valid !== "TRUE") throw new Error("Invalid word-list result: " + valid);
-        won = row.every((cell) =>
-          model.formattedCellValue(sheet, activeRow, cell.column + 14) === "TRUE"
-        );
-        accepted = true;
+        feedback = row.map(({ column }) => {
+          // R:V mark correct positions. W:AA mark letters in other positions.
+          if (model.formattedCellValue(sheet, activeRow, column + 14) === "TRUE") return "Right place";
+          return model.formattedCellValue(sheet, activeRow, column + 19) === "TRUE"
+            ? "Wrong place" : "Absent";
+        });
       } finally {
-        if (!accepted) {
+        if (!feedback) {
           for (const cell of row) model.setUserInput(sheet, activeRow, cell.column, "");
         }
       }
+      row.forEach((cell, index) => cell.input.setAttribute("aria-description", feedback[index]!));
+      const won = feedback.every((description) => description === "Right place");
       activeRow = won ? lastRow + 1 : activeRow + 1;
       enableActiveRow();
       revision += 1n;
       renderer.renderView(model, workbookId, revision);
-      showResults();
+      showGameStatus();
       load.hidden = true;
       if (activeRow <= lastRow) focusCell(activeRow, firstColumn);
       else resetGame.focus();
@@ -182,21 +181,9 @@ async function openWorksheet(): Promise<void> {
     cells.find((cell) => cell.row === row && cell.column === column)?.input.focus();
   }
 
-  function showResults(): void {
+  function showGameStatus(): void {
     const status = model.formattedCellValue(sheet, 11, firstColumn);
     if (result.textContent !== status) result.textContent = status;
-
-    // R:V and W:AA contain the flags that the workbook uses to colour D4:H9.
-    for (const { row, column, input, value } of cells) {
-      if (!value || row === activeRow) {
-        input.removeAttribute("aria-description");
-        continue;
-      }
-      const correct = model.formattedCellValue(sheet, row, column + 14) === "TRUE";
-      const present = model.formattedCellValue(sheet, row, column + 19) === "TRUE";
-      const description = correct ? "Right place" : present ? "Wrong place" : "Absent";
-      input.setAttribute("aria-description", description);
-    }
   }
 
   // Keep draft letters in the active row until the player submits the word.
@@ -215,13 +202,7 @@ async function openWorksheet(): Promise<void> {
       input.style.width = percent(width, bodyWidth);
       input.style.height = percent(height, bodyHeight);
 
-      const cell: GuessCell = {
-        row,
-        column,
-        input,
-        value: model.formattedCellValue(sheet, row, column),
-      };
-      input.value = cell.value;
+      const cell: GuessCell = { row, column, input, value: "" };
       cells.push(cell);
       guessCells.append(input);
 
@@ -274,11 +255,10 @@ async function openWorksheet(): Promise<void> {
           else if (event.key === "Backspace") focusCell(row, column - 1);
           return;
         }
-        const offset = arrowOffsets.get(event.key);
-        if (offset === undefined) return;
-        event.preventDefault();
-        const [rowOffset, columnOffset] = offset;
-        focusCell(row + rowOffset, column + columnOffset);
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          focusCell(row, event.key === "ArrowLeft" ? column - 1 : column + 1);
+        }
       });
     }
   }
@@ -287,12 +267,7 @@ async function openWorksheet(): Promise<void> {
     // Reload from the original bytes to reset the guesses and results together.
     try {
       const next = loadWorkbook(bytes);
-      let nextGuesses: { cell: GuessCell; value: string }[];
       try {
-        nextGuesses = cells.map((cell) => ({
-          cell,
-          value: next.formattedCellValue(sheet, cell.row, cell.column),
-        }));
         renderer.renderView(next, workbookId + 1n, 0n);
       } catch (error) {
         next.free();
@@ -303,13 +278,14 @@ async function openWorksheet(): Promise<void> {
       workbookId += 1n;
       revision = 0n;
 
-      for (const { cell, value } of nextGuesses) {
-        cell.value = value;
-        cell.input.value = value;
+      for (const cell of cells) {
+        cell.value = "";
+        cell.input.value = "";
+        cell.input.removeAttribute("aria-description");
       }
       activeRow = firstRow;
       enableActiveRow();
-      showResults();
+      showGameStatus();
       load.hidden = true;
       focusCell(firstRow, firstColumn);
     } catch (error) {
@@ -318,7 +294,7 @@ async function openWorksheet(): Promise<void> {
   });
 
   enableActiveRow();
-  showResults();
+  showGameStatus();
   worksheet.hidden = false;
   legend.hidden = false;
   load.hidden = true;
