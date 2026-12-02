@@ -24,7 +24,8 @@ pub struct RevisionToken {
 
 /// The worksheet content requested for one complete frame.
 ///
-/// Headers are always visible. Empty overlays give a content-only export.
+/// The session controls whether the frame shows headers. Empty overlays give
+/// a frame without selection or other interaction marks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderRequest {
     pub sheet: SheetIndex,

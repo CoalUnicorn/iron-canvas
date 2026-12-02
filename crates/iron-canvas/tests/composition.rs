@@ -322,6 +322,85 @@ fn frozen_panes_hidden_axes_headers_and_explicit_sheet_share_hit_geometry() {
     }
     assert_eq!(w.to_bytes(), before);
 }
+
+#[test]
+fn hidden_headers_give_their_space_to_cells_with_frozen_panes() {
+    let mut w = workbook();
+    w.set_user_input(0, 1, 1, "Cell text").unwrap();
+    let mut request = request();
+    // Use distinct colors so the test can identify each drawing command.
+    request.theme.header_bg = "#123456".into();
+    request.theme.header_border_color = "#234567".into();
+    request.theme.grid_separator_color = "#345678".into();
+    request.viewport.scroll.offset_x = 7;
+    request.viewport.scroll.offset_y = 3;
+    request.overlays.selection_snapshot = Some(test_selection::snapshot(
+        request.sheet_ref(),
+        request.revision.revision,
+        vec![range(1, 1, 5, 5)],
+        coord(1, 1),
+    ));
+
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
+    session.set_show_headers(false);
+    let pane = session
+        .scrollable_pane(
+            &w,
+            request.sheet,
+            request.viewport.width,
+            request.viewport.height,
+        )
+        .unwrap();
+    session.render(&w, &request).unwrap();
+
+    let origin = Point { x: 0, y: 0 };
+    assert_eq!(session.cell_rect(1, 1).unwrap().top_left, origin);
+    assert_eq!(session.hit_test(origin), Some(GridHit::Cell(coord(1, 1))));
+    let scroll_rect = session.scroll_pane_rect().unwrap();
+    assert_eq!(
+        (scroll_rect.width, scroll_rect.height),
+        (pane.width, pane.height)
+    );
+    assert_eq!(
+        session.hit_test(scroll_rect.top_left),
+        Some(GridHit::Cell(coord(5, 5)))
+    );
+    let scrolled_cell = session.cell_rect(5, 5).unwrap();
+    assert_eq!(scrolled_cell.left(), scroll_rect.left() - 7);
+    assert_eq!(scrolled_cell.top(), scroll_rect.top() - 3);
+    let frozen_edge = Point {
+        x: scroll_rect.left(),
+        y: 1,
+    };
+    assert_eq!(session.resize_target(frozen_edge, 3), None);
+
+    let scene = session.backend().scene();
+    let mut separators = 0;
+    let mut labels = Vec::new();
+    for primitive in scene.passes.iter().flat_map(|pass| pass.iter()) {
+        match primitive {
+            Primitive::Text { text, .. } => labels.push(text.as_str()),
+            Primitive::RectFill { color, .. } => {
+                assert_ne!(color.as_ref(), request.theme.header_bg.as_ref());
+            }
+            Primitive::Line { color, .. } => {
+                assert_ne!(color.as_ref(), request.theme.header_border_color.as_ref());
+                assert_ne!(color.as_ref(), request.theme.selection_color.as_ref());
+                if color.as_ref() == request.theme.grid_separator_color.as_ref() {
+                    separators += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(labels, ["Cell text"]);
+    assert_eq!(separators, 2);
+    assert_eq!(
+        selection_fill_count(scene, &request.theme, scroll_rect.top_left),
+        1
+    );
+}
+
 #[test]
 fn offscreen_merge_anchor_is_read_once_and_link_intents_do_not_write() {
     let mut w = workbook();

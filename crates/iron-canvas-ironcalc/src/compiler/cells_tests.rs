@@ -40,7 +40,9 @@ fn cell_reads_distinguish_empty_display_text_from_empty_storage() {
         },
         WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
         &metrics,
-        None,
+        HeaderLayout::Visible {
+            measured_row_width: None,
+        },
     )
     .unwrap();
     for column in 1..=9 {
@@ -91,7 +93,9 @@ fn cell_reads_reject_invalid_coordinates_and_absent_sheets() {
             },
             WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
             &metrics,
-            None,
+            HeaderLayout::Visible {
+                measured_row_width: None,
+            },
         )
         .is_err()
     );
@@ -103,7 +107,9 @@ fn cell_reads_reject_invalid_coordinates_and_absent_sheets() {
         },
         WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
         &metrics,
-        None,
+        HeaderLayout::Visible {
+            measured_row_width: None,
+        },
     )
     .unwrap();
     for coordinate in [
@@ -143,7 +149,9 @@ fn cell_reads_keep_neighbour_borders_at_sheet_edges() {
         },
         WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
         &metrics,
-        None,
+        HeaderLayout::Visible {
+            measured_row_width: None,
+        },
     )
     .unwrap();
     for coordinate in [

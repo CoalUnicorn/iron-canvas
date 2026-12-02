@@ -1,7 +1,9 @@
 use crate::test_utils::{
     Metrics, external_link, prepare, prepare_with, try_prepare, try_prepare_with, viewport,
 };
-use crate::{CellPlacement, PreparedWorksheet, SheetIndex};
+use crate::{
+    CellPlacement, HeaderLayout, PreparedWorksheet, SheetIndex, WorksheetCompiler, WorksheetContext,
+};
 use iron_canvas_core::{
     CanvasTheme, CellCoord, PixelRect, Point, Side, scene::Primitive, scene_geometry::GridRange,
 };
@@ -14,6 +16,48 @@ use ironcalc_base::{
 /// Compile a viewport tall enough for the metadata cases.
 fn prepared(workbook: &UserModel<'_>) -> PreparedWorksheet {
     prepare(workbook, viewport(1, 1, 400, 200), &Metrics::new(8.0))
+}
+
+#[test]
+fn negative_header_width_uses_the_default_for_rendering_and_scrolling() {
+    let workbook = UserModel::new_empty("headers", "en", "UTC", "en").unwrap();
+    let sheet = SheetIndex::new(0);
+    let viewport = viewport(1, 1, 200, 80);
+    let fallback =
+        WorksheetCompiler::scrollable_pane(&workbook, sheet, viewport.width, viewport.height, None)
+            .unwrap();
+
+    for width in [-1, i32::MIN] {
+        let headers = HeaderLayout::Visible {
+            measured_row_width: Some(width),
+        };
+        let pane = WorksheetCompiler::scrollable_pane_with_headers(
+            &workbook,
+            sheet,
+            viewport.width,
+            viewport.height,
+            headers,
+        )
+        .unwrap();
+        assert_eq!(pane, fallback);
+
+        let prepared = WorksheetCompiler::new()
+            .prepare_with_headers(
+                WorksheetContext {
+                    workbook: &workbook,
+                    sheet,
+                    theme: &CanvasTheme::light(),
+                },
+                viewport,
+                &Metrics::new(8.0),
+                headers,
+            )
+            .unwrap();
+        assert_eq!(
+            prepared.data.geometry.scroll_pane_rect().width,
+            fallback.width
+        );
+    }
 }
 
 #[test]

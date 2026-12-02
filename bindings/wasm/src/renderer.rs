@@ -51,10 +51,18 @@ impl WorksheetRenderer {
         if metrics != self.metrics {
             // The new backend clears the target. Drop the frame queries for the old target.
             let canvas = self.session.backend().canvas().clone();
-            self.session = CanvasSession::new(Canvas2dSceneBackend::new(canvas, metrics)?);
+            let mut session = CanvasSession::new(Canvas2dSceneBackend::new(canvas, metrics)?);
+            session.set_show_headers(self.session.show_headers());
+            self.session = session;
             self.metrics = metrics;
         }
         Ok(())
+    }
+
+    /// Set whether the next render draws row and column headers. The default is true.
+    #[wasm_bindgen(js_name = "setShowHeaders")]
+    pub fn set_show_headers(&mut self, show: bool) {
+        self.session.set_show_headers(show);
     }
 
     #[wasm_bindgen(js_name = "fontsChanged")]

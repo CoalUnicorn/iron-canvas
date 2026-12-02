@@ -2,9 +2,11 @@
 
 use std::rc::Rc;
 
-use iron_canvas_core::{CellCoord, GridThemeKey, OverlayThemeKey, scene::GridScene};
+use iron_canvas_core::{
+    CellCoord, GridThemeKey, OverlayThemeKey, painter::TextMetrics, scene::GridScene,
+};
 use iron_canvas_ironcalc::{
-    CellReadOperation, ScrollablePane, SheetId, SheetIndex, WorksheetCompileError,
+    CellReadOperation, HeaderLayout, ScrollablePane, SheetId, SheetIndex, WorksheetCompileError,
     WorksheetCompiler, WorksheetContext, WorksheetQueryData, WorksheetViewport,
 };
 use ironcalc_base::UserModel;
@@ -24,6 +26,7 @@ struct GridKey {
     sheet_id: SheetId,
     revision: RevisionToken,
     viewport: WorksheetViewport,
+    show_headers: bool,
     theme: GridThemeKey,
 }
 
@@ -55,6 +58,7 @@ pub struct CanvasSession<B> {
     /// Stage pixels on the next render even when the request matches.
     output_invalidated: bool,
     next_sequence: u64,
+    show_headers: bool,
     /// Row-header width for this backend. `None` until one measure succeeds.
     measured_header_width: Option<i32>,
 }
@@ -70,7 +74,25 @@ impl<B: RenderBackend> CanvasSession<B> {
             backend_needs_grid: false,
             output_invalidated: false,
             next_sequence: 1,
+            show_headers: true,
             measured_header_width: None,
+        }
+    }
+
+    /// Return whether the next frame draws row and column headers.
+    pub fn show_headers(&self) -> bool {
+        self.show_headers
+    }
+
+    /// Set whether the next frame draws row and column headers.
+    ///
+    /// Recalculate the scrollable pane before rendering. Frame queries keep
+    /// using the displayed layout until the next successful render.
+    pub fn set_show_headers(&mut self, show: bool) {
+        if self.show_headers != show {
+            self.show_headers = show;
+            // An earlier candidate carries the old cell and header positions.
+            self.candidate_generation = Rc::new(());
         }
     }
 
@@ -82,11 +104,12 @@ impl<B: RenderBackend> CanvasSession<B> {
         width: i32,
         height: i32,
     ) -> Result<ScrollablePane, String> {
-        if self.measured_header_width.is_none() {
-            self.measured_header_width =
-                WorksheetCompiler::row_header_width(self.backend.metrics());
-        }
-        WorksheetCompiler::scrollable_pane(model, sheet, width, height, self.measured_header_width)
+        let headers = header_layout(
+            self.show_headers,
+            self.backend.metrics(),
+            &mut self.measured_header_width,
+        );
+        WorksheetCompiler::scrollable_pane_with_headers(model, sheet, width, height, headers)
     }
 
     /// Prepare and stage a full candidate before publishing either backend
@@ -144,6 +167,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             sheet_id,
             revision: request.revision,
             viewport: request.viewport,
+            show_headers: self.show_headers,
             theme: request.theme.grid_key(),
         };
         let overlay_key = OverlayKey {
@@ -174,19 +198,10 @@ impl<B: RenderBackend> CanvasSession<B> {
                 theme: &request.theme,
             };
             let metrics = self.backend.metrics();
-            // The label and font are fixed. One measurement serves this
-            // session until a font or display-scale change invalidates it.
-            if measured_header_width.is_none() {
-                measured_header_width = WorksheetCompiler::row_header_width(metrics);
-            }
+            let headers = header_layout(self.show_headers, metrics, &mut measured_header_width);
             let worksheet = self
                 .compiler
-                .prepare_with_header_width(
-                    context,
-                    request.viewport,
-                    metrics,
-                    measured_header_width,
-                )
+                .prepare_with_headers(context, request.viewport, metrics, headers)
                 .map_err(RenderError::Preparation)?;
             (
                 worksheet.scene,
@@ -327,5 +342,22 @@ impl<B: RenderBackend> CanvasSession<B> {
 
     pub fn backend_mut(&mut self) -> &mut B {
         &mut self.backend
+    }
+}
+
+fn header_layout(
+    show_headers: bool,
+    metrics: &dyn TextMetrics,
+    measured_width: &mut Option<i32>,
+) -> HeaderLayout {
+    if !show_headers {
+        return HeaderLayout::Hidden;
+    }
+    // Reuse the fixed label width until the font or display scale changes.
+    if measured_width.is_none() {
+        *measured_width = WorksheetCompiler::row_header_width(metrics);
+    }
+    HeaderLayout::Visible {
+        measured_row_width: *measured_width,
     }
 }

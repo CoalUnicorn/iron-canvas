@@ -39,6 +39,10 @@ a change to the workbook contents. Draw again after `resize`, because a size
 change clears the canvas. Call `fontsChanged` and draw again after a font
 loads. Use the same draw method for each redraw.
 
+Call `renderer.setShowHeaders(false)` to hide the row numbers and column
+letters. Draw again to use the full canvas for cells. The setting stays in
+effect after `resize`. New renderers show headers by default.
+
 Use `render(model, workbookId, revision)` for a cell-aligned view. It reads
 the first visible cell and the active cell from the model. It draws with zero
 pixel offsets and shows only the active cell as the selection.

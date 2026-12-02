@@ -319,6 +319,65 @@ fn unchanged_requests_reuse_the_retained_grid_layer() {
 }
 
 #[test]
+fn header_changes_publish_with_the_grid() {
+    let workbook = UserModel::new_empty("headers", "en", "UTC", "en").unwrap();
+    let mut session = CanvasSession::new(FailingBackend {
+        svg: SvgSceneBackend::new(),
+        fail_stage: false,
+        fail_commit: false,
+        stages: 0,
+        grid_passes: Vec::new(),
+        overlay_passes: Vec::new(),
+    });
+    let mut request = request();
+    session.render(&workbook, &request).unwrap();
+    let visible_rect = session.cell_rect(1, 1).unwrap();
+    let visible_svg = session.backend().svg.document().unwrap().to_owned();
+    let stale = session.prepare_frame(&workbook, &request).unwrap();
+
+    session.set_show_headers(false);
+    assert!(matches!(
+        session.render_prepared(stale),
+        Err(RenderError::StaleCandidate)
+    ));
+    session.backend_mut().fail_commit = true;
+    assert!(matches!(
+        session.render(&workbook, &request),
+        Err(RenderError::Backend("commit"))
+    ));
+    assert_eq!(session.cell_rect(1, 1), Some(visible_rect));
+    assert_eq!(session.backend().svg.document().unwrap(), visible_svg);
+
+    session.backend_mut().fail_commit = false;
+    let hidden = session.prepare_frame(&workbook, &request).unwrap();
+    assert!(matches!(hidden.layers(), Some((_, FrameChange::Full))));
+    session.render_prepared(hidden).unwrap();
+    assert_eq!(
+        session.cell_rect(1, 1).unwrap().top_left,
+        Point { x: 0, y: 0 }
+    );
+
+    request.overlays.clipboard = Some(GridRange {
+        first: CellCoord { row: 1, col: 2 },
+        last: CellCoord { row: 2, col: 2 },
+    });
+    let overlay = session.prepare_frame(&workbook, &request).unwrap();
+    assert!(matches!(
+        overlay.layers(),
+        Some((_, FrameChange::OverlayOnly))
+    ));
+    session.render_prepared(overlay).unwrap();
+
+    session.set_show_headers(true);
+    request.overlays.clipboard = None;
+    let restored = session.prepare_frame(&workbook, &request).unwrap();
+    assert!(matches!(restored.layers(), Some((_, FrameChange::Full))));
+    session.render_prepared(restored).unwrap();
+    assert_eq!(session.cell_rect(1, 1), Some(visible_rect));
+    assert_eq!(session.backend().svg.document().unwrap(), visible_svg);
+}
+
+#[test]
 fn revision_changes_and_invalidation_prepare_new_content() {
     let mut workbook = UserModel::new_empty("invalidate", "en", "UTC", "en").unwrap();
     workbook.set_user_input(0, 1, 1, "old").unwrap();
@@ -659,9 +718,27 @@ fn row_header_width_is_measured_once_per_session() {
         measurements: std::cell::Cell::new(0),
     });
     let mut request = request();
+    session.set_show_headers(false);
+    session
+        .scrollable_pane(
+            &workbook,
+            request.sheet,
+            request.viewport.width,
+            request.viewport.height,
+        )
+        .unwrap();
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.backend().measurements.get(), 0);
+
+    session.set_show_headers(true);
     session.render(&workbook, &request).unwrap();
     // A new viewport prepares again but reuses the measured label width.
     request.viewport = WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 220, 90);
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.backend().measurements.get(), 1);
+    session.set_show_headers(false);
+    session.render(&workbook, &request).unwrap();
+    session.set_show_headers(true);
     session.render(&workbook, &request).unwrap();
     assert_eq!(session.backend().measurements.get(), 1);
     // A font or display-scale change must measure the new width.

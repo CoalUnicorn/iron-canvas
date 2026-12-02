@@ -190,7 +190,10 @@ impl OverlayState {
             }
         }
         let mut header = SceneBuilder::default();
-        self.paint_headers(geometry, areas, theme, &mut header);
+        // Header strokes can still paint when their rectangles have zero size.
+        if geometry.origin.x > 0 || geometry.origin.y > 0 {
+            self.paint_headers(geometry, areas, theme, &mut header);
+        }
 
         let autofill_range = selection.and_then(|snapshot| {
             let range = snapshot.autofill_range()?;

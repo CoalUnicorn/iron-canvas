@@ -104,6 +104,30 @@ fn draws_the_same_model_that_ironcalc_edits() {
 }
 
 #[wasm_bindgen_test]
+fn header_setting_applies_to_both_draw_methods_and_survives_resize() {
+    let mut renderer = renderer();
+    let mut model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+    renderer.render(&model, 1, 0).unwrap();
+    let visible = renderer.cell_rect(1, 1).unwrap();
+    assert!(visible[0] > 0 && visible[1] > 0);
+
+    renderer.set_show_headers(false);
+    assert_eq!(renderer.cell_rect(1, 1).unwrap(), visible);
+    renderer.render_view(&mut model, 1, 0).unwrap();
+    assert_eq!(&renderer.cell_rect(1, 1).unwrap()[..2], &[0, 0]);
+    let (_, pane) = renderer.active_view.unwrap();
+    assert_eq!((pane.width, pane.height), (640, 400));
+
+    renderer.resize(500.0, 300.0, 1.0).unwrap();
+    renderer.render(&model, 1, 0).unwrap();
+    assert_eq!(&renderer.cell_rect(1, 1).unwrap()[..2], &[0, 0]);
+
+    renderer.set_show_headers(true);
+    renderer.render_view(&mut model, 1, 0).unwrap();
+    assert_eq!(renderer.cell_rect(1, 1).unwrap(), visible);
+}
+
+#[wasm_bindgen_test]
 fn renders_an_imported_model_with_a_new_identity() {
     const XLSX: &[u8] =
         include_bytes!("../../../../crates/iron-canvas-ironcalc/tests/fixtures/cf_tests.xlsx");

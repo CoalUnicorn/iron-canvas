@@ -44,10 +44,16 @@ pub(super) fn row_header_width(metrics: &dyn TextMetrics) -> Option<i32> {
     Some((measured as i32 + HEADER_LABEL_PADDING).max(MIN_HEADER_WIDTH))
 }
 
-fn header_origin(width: i32, height: i32, measured_header_width: Option<i32>) -> Point {
-    Point {
-        x: measured_header_width.unwrap_or(MIN_HEADER_WIDTH).min(width),
-        y: HEADER_STRIP_HEIGHT.min(height),
+fn header_origin(width: i32, height: i32, headers: HeaderLayout) -> Point {
+    match headers {
+        HeaderLayout::Visible { measured_row_width } => Point {
+            x: measured_row_width
+                .filter(|&width| width >= 0)
+                .unwrap_or(MIN_HEADER_WIDTH)
+                .min(width),
+            y: HEADER_STRIP_HEIGHT.min(height),
+        },
+        HeaderLayout::Hidden => Point { x: 0, y: 0 },
     }
 }
 
@@ -56,13 +62,13 @@ pub(super) fn scrollable_pane(
     sheet: SheetIndex,
     width: i32,
     height: i32,
-    measured_header_width: Option<i32>,
+    headers: HeaderLayout,
 ) -> Result<ScrollablePane, String> {
     let frozen = FrozenAxes {
         rows: workbook.get_frozen_rows_count(sheet.get())?,
         cols: workbook.get_frozen_columns_count(sheet.get())?,
     };
-    let origin = header_origin(width.max(0), height.max(0), measured_header_width);
+    let origin = header_origin(width.max(0), height.max(0), headers);
     // Sample the frozen band only. This gives the same occupied space as
     // frame preparation even when the saved scroll origin needs normalization.
     let remaining = |pixels, frozen, last, extent: &mut dyn FnMut(i32) -> Result<f64, String>| {
@@ -111,23 +117,9 @@ impl<'w, 'm> Attempt<'w, 'm> {
         context: WorksheetContext<'w, 'm>,
         viewport: WorksheetViewport,
         metrics: &'w dyn TextMetrics,
+        headers: HeaderLayout,
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        let header_width = row_header_width(metrics);
-        Self::prepare_with_header_width(context, viewport, metrics, header_width)
-    }
-
-    /// Compose with a row-header width measured before this call.
-    ///
-    /// `measured` is the result of [`row_header_width`]. A caller that
-    /// prepares many frames measures the fixed label once. `None` keeps the
-    /// minimum width.
-    pub(super) fn prepare_with_header_width(
-        context: WorksheetContext<'w, 'm>,
-        viewport: WorksheetViewport,
-        metrics: &'w dyn TextMetrics,
-        measured: Option<i32>,
-    ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        let mut attempt = Self::new(context, viewport, metrics, measured)?;
+        let mut attempt = Self::new(context, viewport, metrics, headers)?;
         attempt.compose()
     }
 
@@ -310,7 +302,6 @@ impl Attempt<'_, '_> {
     ) -> Result<GridGeometry, WorksheetCompileError> {
         let viewport = self.viewport;
         let first = viewport.scroll.first_cell;
-        let measured_header_width = self.measured_header_width;
         self.validate_scroll_axis(
             Axis::Row,
             first.row,
@@ -328,7 +319,7 @@ impl Attempt<'_, '_> {
         // Reserve one stable width for the largest row label. File export uses
         // the same width so the page includes the complete last column. Invalid
         // metrics keep the narrow fallback instead of failing the frame.
-        let origin = header_origin(viewport.width, viewport.height, measured_header_width);
+        let origin = header_origin(viewport.width, viewport.height, self.headers);
         let rows = sample_viewport_bands(
             AxisBandOptions {
                 scroll: AxisScroll {
@@ -473,16 +464,18 @@ impl Attempt<'_, '_> {
             }
             passes.pop_clip();
         }
-        // Header strips lie outside every pane clip. They share the background
-        // pass, so no sixth pass is needed.
-        self.paint_headers_and_separators(&mut passes.fill, geometry);
+        self.paint_frozen_separators(&mut passes.fill, geometry);
+        // Header strips lie outside every pane clip and use the background pass.
+        if matches!(self.headers, HeaderLayout::Visible { .. }) {
+            self.paint_headers(&mut passes.fill, geometry);
+        }
         Ok(GridScene {
             clip: geometry.bounds,
             passes: passes.finish(),
         })
     }
 
-    fn paint_headers_and_separators(&self, out: &mut SceneBuilder, geometry: &GridGeometry) {
+    fn paint_frozen_separators(&self, out: &mut SceneBuilder, geometry: &GridGeometry) {
         let theme = self.context.theme;
         for (axis, bands) in [
             (Axis::Row, &geometry.row_bands),
@@ -519,10 +512,9 @@ impl Attempt<'_, '_> {
                 );
             }
         }
-        self.headers(out, geometry);
     }
 
-    fn headers(&self, out: &mut SceneBuilder, geometry: &GridGeometry) {
+    fn paint_headers(&self, out: &mut SceneBuilder, geometry: &GridGeometry) {
         let origin = geometry.origin;
         let theme = self.context.theme;
         let font = HEADER_FONT_CSS;
