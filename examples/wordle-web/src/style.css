@@ -39,7 +39,11 @@ p {
   box-shadow: 0 3px 12px #2e281314;
 }
 
-canvas,
+canvas {
+  display: block;
+  width: 100%;
+}
+
 #guess-cells,
 #guess-cells input {
   position: absolute;

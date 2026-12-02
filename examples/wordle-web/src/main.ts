@@ -82,24 +82,14 @@ async function openWorksheet(): Promise<void> {
   let revision = 0n;
 
   // Use the cell bounds of B2:K15 to show only the board and its results.
+  renderer.setShowHeaders(false);
   renderer.resize(800, 760, dpr);
   renderer.renderView(model, workbookId, revision);
-  const firstCell = getCellRect(renderer, 2, 2);
   const lastCell = getCellRect(renderer, 15, 11);
   const canvasWidth = lastCell.left + lastCell.width;
   const canvasHeight = lastCell.top + lastCell.height;
-  // The header divider extends one pixel into the first cell.
-  const bodyLeft = firstCell.left + 1;
-  const bodyTop = firstCell.top + 1;
-  const bodyWidth = canvasWidth - bodyLeft;
-  const bodyHeight = canvasHeight - bodyTop;
   renderer.resize(canvasWidth, canvasHeight, dpr);
   renderer.renderView(model, workbookId, revision);
-  worksheet.style.aspectRatio = `${bodyWidth} / ${bodyHeight}`;
-  canvas.style.left = percent(-bodyLeft, bodyWidth);
-  canvas.style.top = percent(-bodyTop, bodyHeight);
-  canvas.style.width = percent(canvasWidth, bodyWidth);
-  canvas.style.height = percent(canvasHeight, bodyHeight);
 
   const guessRows: GuessCell[][] = [];
   const engine = Array.from({ length: model.sheetCount() }, (_, index) => index)
@@ -187,10 +177,10 @@ async function openWorksheet(): Promise<void> {
       input.autocapitalize = "characters";
       input.spellcheck = false;
       input.setAttribute("aria-label", address);
-      input.style.left = percent(left - bodyLeft, bodyWidth);
-      input.style.top = percent(top - bodyTop, bodyHeight);
-      input.style.width = percent(width, bodyWidth);
-      input.style.height = percent(height, bodyHeight);
+      input.style.left = percent(left, canvasWidth);
+      input.style.top = percent(top, canvasHeight);
+      input.style.width = percent(width, canvasWidth);
+      input.style.height = percent(height, canvasHeight);
 
       const cell: GuessCell = { row, column, input, value: "" };
       rowCells.push(cell);
