@@ -448,7 +448,19 @@ async fn dedicated_worker_matches_the_page_at_fractional_scale() {
     let result = session.present_external_frame(candidate, |page| page.present_bitmap(&bitmap));
     bitmap.close();
     result.unwrap();
-    assert_eq!(read(), expected);
+    let actual = read();
+    let (width, _) = metrics.backing_size();
+    for (index, (worker, page)) in actual
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(expected.as_chunks::<4>().0)
+        .enumerate()
+    {
+        let x = index as u32 % width;
+        let y = index as u32 / width;
+        assert_eq!(worker, page, "Worker and page differ at pixel ({x}, {y})");
+    }
 }
 
 #[wasm_bindgen_test]
