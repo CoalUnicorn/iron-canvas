@@ -39,7 +39,7 @@ function percent(value: number, total: number): string {
 }
 
 function loadWorkbook(bytes: Uint8Array): Model {
-  const model = Model.fromXlsx(bytes, "Daily word worksheet", "en", "UTC", "en");
+  const model = Model.fromXlsx(bytes, "Xlsx Wordle", "en", "UTC", "en");
   try {
     if (model.sheetName(model.selectedSheet()) !== "Wordle") {
       throw new Error("The selected sheet is not Wordle");

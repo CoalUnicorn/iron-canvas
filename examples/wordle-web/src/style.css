@@ -17,6 +17,15 @@ main {
 header {
   margin-bottom: 1rem;
   padding-inline: 0.25rem;
+  text-align: center;
+}
+
+header p {
+  font-size: 0.9rem;
+}
+
+header a {
+  color: #176144;
 }
 
 h1 {

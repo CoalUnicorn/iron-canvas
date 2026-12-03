@@ -37,9 +37,13 @@ and build `dist/`. Run `npm run preview` to serve the build locally.
 
 Add the example, workflow, and source workbook to the default branch. In the
 repository settings, open **Pages**. Select **GitHub Actions** as the source.
-Run **Publish daily word worksheet** from the Actions tab. The workflow uses
-this example as the complete Pages site. It shows the site URL after
-deployment. [GitHub Pages publishing settings](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#publishing-with-a-custom-github-actions-workflow)
+Run **Publish worksheet examples** from the Actions tab.
 
-The build includes the original XLSX file. Visitors can download it from the
-site assets. The browser loads it to calculate the puzzle.
+After deployment, open [Wordle](https://coalunicorn.github.io/iron-canvas/wordle/)
+or the [worksheet list](https://coalunicorn.github.io/iron-canvas/).
+To publish another example, add its build to a separate folder in `_site/` in
+the same workflow. Add its link to the [worksheet list](../pages/index.html).
+
+The build includes an adapted copy of the
+[Wordle workbook from IronCalc](https://github.com/ironcalc/IronCalc/blob/main/xlsx/tests/templates/wordle.xlsx).
+The browser loads this copy to calculate the puzzle.
