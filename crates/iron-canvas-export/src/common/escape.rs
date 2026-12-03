@@ -1,3 +1,4 @@
+/// Escape SVG text and attribute values. Replace characters that XML 1.0 excludes.
 pub fn xml_escape(s: &str, out: &mut String) {
     for ch in s.chars() {
         match ch {
@@ -6,7 +7,8 @@ pub fn xml_escape(s: &str, out: &mut String) {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            other => out.push(other),
+            '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'.. => out.push(ch),
+            _ => out.push(char::REPLACEMENT_CHARACTER),
         }
     }
 }
@@ -72,7 +74,20 @@ fn win_ansi_byte(ch: char) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::pdf_string_escape;
+    use super::{pdf_string_escape, xml_escape};
+
+    #[test]
+    fn xml_escape_replaces_only_characters_excluded_by_xml() {
+        let valid = "\t\n\r \u{7f}\u{85}\u{d7ff}\u{e000}\u{fffd}\u{10000}\u{10ffff}";
+        let mut escaped = String::new();
+        xml_escape(valid, &mut escaped);
+        assert_eq!(escaped, valid);
+
+        let invalid = "\0\u{8}\u{b}\u{c}\u{e}\u{1f}\u{fffe}\u{ffff}";
+        escaped.clear();
+        xml_escape(invalid, &mut escaped);
+        assert_eq!(escaped, "\u{fffd}".repeat(invalid.chars().count()));
+    }
 
     #[test]
     fn pdf_string_escape_encodes_accented_currency_and_punctuation_as_win_ansi() {

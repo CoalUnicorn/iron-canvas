@@ -1,43 +1,42 @@
 //! Read only IronCalc worksheet compilation. No legacy model adapter is used.
+mod blocks;
+#[cfg(test)]
+mod blocks_tests;
 mod borders;
-mod cells;
-#[cfg(test)]
-#[path = "../tests/cells_block_evidence.rs"]
-mod cells_block_evidence;
-#[cfg(test)]
-mod cells_block_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../tests/cells_fill_tests.rs"]
 mod cells_fill_tests;
+#[cfg(test)]
+mod cells_tests;
 mod cf;
 mod composition;
 mod glyphs;
+mod merge;
 mod spill;
 mod text;
+pub(crate) use cf::text_inset as cf_text_inset;
+pub use merge::MergeRange;
 pub(crate) use text::font_css;
 
 pub use cf::{CfDataBarPaint, CfDecorationPaint, CfIconPaint, CfRatingPaint};
 
+use crate::{LAST_COLUMN, LAST_ROW, SheetIndex};
+use borders::BorderPaint;
+pub use iron_canvas_core::scroll::ScrollPosition;
 use iron_canvas_core::{CanvasTheme, CellCoord, PixelRect};
 use iron_canvas_core::{
-    painter::{PaintColor, TextMetrics},
-    scene::{GridScene, SceneBuilder},
+    painter::TextMetrics,
+    scene::{GridScene, Primitive, SceneBuilder},
     scene_geometry::GridGeometry,
-    text_shaper::{TextLayoutCache, TextMetricsKey, TextShaper},
+    text_layout::TextLine,
 };
 use ironcalc_base::{
     UserModel,
     cf_types::ExtendedStyle,
     links::CellLinkView,
-    types::{CellType, MergedCell},
+    types::{CellType, Color, MergedCell, Worksheet},
 };
-use std::rc::Rc;
-use std::{collections::HashMap, fmt};
-
-// The pinned engine keeps these limits private. Keep the worksheet limits
-// here, outside the generic core geometry.
-const LAST_ROW: i32 = 1_048_576;
-const LAST_COLUMN: i32 = 16_384;
+use spill::WorksheetCells;
+use std::{collections::HashMap, fmt, rc::Rc};
 
 /// Borrowed inputs for one worksheet compilation.
 /// The host retains ownership of the workbook and theme.
@@ -45,8 +44,18 @@ const LAST_COLUMN: i32 = 16_384;
 #[derive(Clone, Copy)]
 pub struct WorksheetContext<'a, 'm> {
     pub workbook: &'a UserModel<'m>,
-    pub sheet: u32,
+    pub sheet: SheetIndex,
     pub theme: &'a CanvasTheme,
+}
+
+impl<'a, 'm> WorksheetContext<'a, 'm> {
+    /// Borrow the worksheet that this context names.
+    pub(crate) fn worksheet(&self) -> Result<&'a Worksheet, String> {
+        self.workbook
+            .get_model()
+            .workbook
+            .worksheet(self.sheet.get())
+    }
 }
 
 /// A cell and its full logical drawing rectangle. Multiple fragments can share
@@ -59,9 +68,22 @@ pub struct CellPlacement {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorksheetViewport {
-    pub first_cell: CellCoord,
+    pub scroll: ScrollPosition,
     pub width: i32,
     pub height: i32,
+}
+
+impl WorksheetViewport {
+    /// Align the first visible cell with the pane corner.
+    /// The host normalizes the cell against frozen and hidden dimensions
+    /// before it submits the viewport.
+    pub const fn aligned(first_cell: CellCoord, width: i32, height: i32) -> Self {
+        Self {
+            scroll: ScrollPosition::aligned(first_cell),
+            width,
+            height,
+        }
+    }
 }
 
 /// Frozen row and column counts of the compiled viewport. Query paths use
@@ -72,100 +94,76 @@ pub struct FrozenAxes {
     pub cols: i32,
 }
 
-/// Worksheet content and query data from [`WorksheetCompiler`].
-/// Use [`Self::cell_count`] and [`Self::cells`] to inspect placements.
-/// Regular viewports derive placements from [`Self::geometry`].
+/// Space for the row and column headers in a worksheet viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderLayout {
+    Visible {
+        /// Width from [`WorksheetCompiler::row_header_width`].
+        /// Use the minimum width if this value is missing or negative.
+        measured_row_width: Option<i32>,
+    },
+    Hidden,
+}
+
+/// Logical viewport space after headers and frozen cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollablePane {
+    pub width: i32,
+    pub height: i32,
+    pub frozen: FrozenAxes,
+}
+
+/// Drawing commands and query data for one render attempt.
+/// Publish `data` after drawing succeeds. Drop `scene` after publication.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedWorksheet {
     pub scene: GridScene,
-    // Arbitrary rectangles cannot be recovered from grid axes. Regular
-    // viewports use geometry alone and do not allocate this slice.
-    explicit_cells: Option<Rc<[CellPlacement]>>,
-    pub geometry: Option<Rc<GridGeometry>>,
-    pub frozen: FrozenAxes,
-    pub merges: Rc<[MergedCell]>,
-    pub links: Rc<[CellLinkView]>,
-    /// Calls to `get_extended_cell_style`, including calls inside block reads.
-    /// At the pinned engine revision, each block style entry counts as one call.
+    pub data: WorksheetQueryData,
+    /// Cells whose style and text were read during this preparation.
+    /// A cells block resolves each shared style once for its covered cells.
     pub extended_style_reads: usize,
-    #[cfg(test)]
-    read_stats: ReadStats,
 }
 
-/// Borrowed complete link and merge lists from a prepared viewport.
-/// Reuse only for the same workbook, sheet, and content revision.
-/// Keep the source lists unchanged after compilation.
-#[derive(Debug, Clone, Copy)]
-pub struct WorksheetMetadata<'a> {
-    links: &'a Rc<[CellLinkView]>,
-    merges: &'a Rc<[MergedCell]>,
+/// Owned query data for one prepared viewport.
+/// Derive cell placements from the geometry of the displayed frame.
+/// Metadata covers the viewport: `merges` holds each merge that reaches it,
+/// and `links` holds each link that can paint in it. Offscreen records are
+/// not kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorksheetQueryData {
+    pub geometry: GridGeometry,
+    pub frozen: FrozenAxes,
+    /// Merges that intersect the viewport. An anchor can be offscreen.
+    pub merges: Vec<MergedCell>,
+    /// Links on visible cells, reachable spill sources, and merge anchors.
+    pub links: Vec<CellLinkView>,
 }
 
-/// Optional inputs from an earlier compilation. The default reuses neither input.
-/// Geometry and metadata have separate validity rules.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct WorksheetReuse<'a> {
-    /// Resample dimensions and reuse this geometry only when it is equal.
-    pub geometry: Option<&'a Rc<GridGeometry>>,
-    /// Supply complete lists for the same workbook, sheet, and content revision.
-    /// Advance the revision after evaluation changes links or after merges change.
-    /// Use `None` when the revision is unknown.
-    pub metadata: Option<WorksheetMetadata<'a>>,
-}
-
-impl PreparedWorksheet {
-    /// Borrow metadata for another viewport at the same content revision.
-    /// Explicit cell preparation has no complete merge list and returns `None`.
-    pub fn metadata(&self) -> Option<WorksheetMetadata<'_>> {
-        self.explicit_cells.is_none().then_some(WorksheetMetadata {
-            links: &self.links,
-            merges: &self.merges,
-        })
-    }
-
-    /// Return the number of placements, including repeated explicit coordinates.
-    /// Exclude additional cells read for text spill and merge anchors.
+impl WorksheetQueryData {
+    /// Count visible placements. Exclude extra text-spill and merge reads.
     pub fn cell_count(&self) -> usize {
-        if let Some(cells) = &self.explicit_cells {
-            cells.len()
-        } else {
-            self.geometry
-                .iter()
-                .flat_map(|geometry| &geometry.panes)
-                .map(|pane| pane.rows.len() * pane.columns.len())
-                .sum()
-        }
+        self.geometry
+            .panes
+            .iter()
+            .map(|pane| pane.rows.len() * pane.columns.len())
+            .sum()
     }
 
-    /// Return placements by value without allocating a list.
-    ///
-    /// Regular viewports use pane order, then row order, then column order.
+    /// Return placements in pane, row, and column order.
     /// Bounds include the full cell, even where the pane clips it.
-    /// Explicit placements keep their input order and rectangles.
     /// Exclude additional cells read for text spill and merge anchors.
     pub fn cells(&self) -> impl Iterator<Item = CellPlacement> + '_ {
-        let explicit = self
-            .explicit_cells
-            .iter()
-            .flat_map(|cells| cells.iter())
-            .copied();
-        let regular = self
-            .geometry
-            .iter()
-            .filter(|_| self.explicit_cells.is_none())
-            .flat_map(|geometry| &geometry.panes)
-            .flat_map(|pane| {
-                pane.rows.iter().flat_map(move |row| {
-                    pane.columns.iter().map(move |col| CellPlacement {
-                        coordinate: CellCoord {
-                            row: row.index,
-                            col: col.index,
-                        },
-                        bounds: composition::cell_rect(row, col),
-                    })
+        self.geometry.panes.iter().flat_map(|pane| {
+            pane.rows.iter().flat_map(move |row| {
+                pane.columns.iter().map(move |col| CellPlacement {
+                    coordinate: CellCoord {
+                        row: row.index,
+                        col: col.index,
+                    },
+                    bounds: PixelRect::from_axis(row, col),
                 })
-            });
-        explicit.chain(regular)
+            })
+        })
     }
 }
 
@@ -179,14 +177,13 @@ pub enum CellReadOperation {
     RowHeight,
     ColumnWidth,
     ExtendedStyle,
-    CellType,
     FormattedValue,
     CellsBlock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorksheetCompileError {
-    pub sheet: u32,
+    pub sheet: SheetIndex,
     pub cell: CellCoord,
     pub operation: CellReadOperation,
     pub message: String,
@@ -209,175 +206,239 @@ impl WorksheetCompiler {
         Self
     }
 
-    /// Compose a complete worksheet viewport with visible headers and frozen panes.
+    /// Measure the row-header strip width for a text backend.
+    ///
+    /// Compilation and file export use the same width. A shared width keeps
+    /// the last exported column inside the page.
+    pub fn row_header_width(metrics: &dyn TextMetrics) -> Option<i32> {
+        composition::row_header_width(metrics)
+    }
+
+    /// Calculate scroll limits before a frame exists.
+    pub fn scrollable_pane(
+        workbook: &UserModel<'_>,
+        sheet: SheetIndex,
+        width: i32,
+        height: i32,
+        measured_header_width: Option<i32>,
+    ) -> Result<ScrollablePane, String> {
+        Self::scrollable_pane_with_headers(
+            workbook,
+            sheet,
+            width,
+            height,
+            HeaderLayout::Visible {
+                measured_row_width: measured_header_width,
+            },
+        )
+    }
+
+    /// Calculate scroll limits with the same header layout as frame preparation.
+    pub fn scrollable_pane_with_headers(
+        workbook: &UserModel<'_>,
+        sheet: SheetIndex,
+        width: i32,
+        height: i32,
+        headers: HeaderLayout,
+    ) -> Result<ScrollablePane, String> {
+        composition::scrollable_pane(workbook, sheet, width, height, headers)
+    }
+
+    /// Compose a complete worksheet viewport from current model data.
     pub fn prepare(
         &self,
         context: WorksheetContext<'_, '_>,
         viewport: WorksheetViewport,
         metrics: &dyn TextMetrics,
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        self.prepare_reusing_geometry(context, viewport, metrics, None)
+        self.prepare_with_header_width(context, viewport, metrics, Self::row_header_width(metrics))
     }
 
-    /// Resample dimensions after a revision, but retain equal slot buffers.
-    pub fn prepare_reusing_geometry(
+    /// Compose with a row-header width measured by [`Self::row_header_width`].
+    ///
+    /// Use this when one text backend prepares many frames. It avoids a
+    /// repeat of the fixed-label measurement. `None` keeps the minimum width.
+    pub fn prepare_with_header_width(
         &self,
         context: WorksheetContext<'_, '_>,
         viewport: WorksheetViewport,
         metrics: &dyn TextMetrics,
-        geometry: Option<&Rc<GridGeometry>>,
+        measured_header_width: Option<i32>,
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        let mut cache = TextLayoutCache::default();
-        let mut shaper = TextShaper::new(metrics, TextMetricsKey::new(0, 0), &mut cache);
-        self.prepare_with_shaper(
+        self.prepare_with_headers(
             context,
             viewport,
-            &mut shaper,
-            WorksheetReuse {
-                geometry,
-                ..WorksheetReuse::default()
+            metrics,
+            HeaderLayout::Visible {
+                measured_row_width: measured_header_width,
             },
         )
     }
 
-    /// Prepare with caller-owned text storage and optional geometry and metadata reuse.
-    /// Bind the shaper to the same metrics that the backend uses to paint.
-    /// Use [`WorksheetReuse::default`] for an independent compilation.
-    /// Check the validity rules on [`WorksheetReuse`] before supplying prior data.
-    pub fn prepare_with_shaper(
+    /// Compose a complete worksheet viewport with the specified header layout.
+    pub fn prepare_with_headers(
         &self,
         context: WorksheetContext<'_, '_>,
         viewport: WorksheetViewport,
-        shaper: &mut TextShaper<'_>,
-        reuse: WorksheetReuse<'_>,
-    ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        composition::prepare(context, viewport, shaper, reuse)
-    }
-
-    /// Lower positioned cells into five shared paint buffers. Repeated
-    /// coordinates reuse one preparation-local engine record. Text stays
-    /// clipped because arbitrary placements do not establish adjacent geometry.
-    pub fn prepare_cells(
-        &self,
-        context: WorksheetContext<'_, '_>,
-        clip: PixelRect,
-        cells: impl IntoIterator<Item = CellPlacement>,
         metrics: &dyn TextMetrics,
+        headers: HeaderLayout,
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        let mut cache = TextLayoutCache::default();
-        let mut shaper = TextShaper::new(metrics, TextMetricsKey::new(0, 0), &mut cache);
-        let mut attempt = Attempt::new(context, &mut shaper, None)?;
-        if !valid_rect(clip) {
-            return Err(attempt.error(
-                CellCoord { row: 1, col: 1 },
-                CellReadOperation::Request,
-                "invalid viewport clip".into(),
-            ));
-        }
-        let mut passes = new_passes();
-        passes[0].rect_fill(clip, PaintColor::Borrowed(&context.theme.cell_bg));
-        let mut placements = Vec::new();
-        for placement in cells {
-            attempt.paint(placement, &mut passes, false, None, false)?;
-            placements.push(placement);
-        }
-        Ok(PreparedWorksheet {
-            scene: GridScene {
-                clip,
-                passes: passes.into_iter().map(SceneBuilder::finish).collect(),
-            },
-            explicit_cells: Some(placements.into()),
-            geometry: None,
-            frozen: FrozenAxes::default(),
-            merges: Rc::from([]),
-            links: attempt.links,
-            extended_style_reads: attempt.reads,
-            #[cfg(test)]
-            read_stats: attempt.read_stats,
-        })
+        Attempt::prepare(context, viewport, metrics, headers)
     }
 }
 
-fn valid_rect(rect: PixelRect) -> bool {
-    rect.width >= 0
-        && rect.height >= 0
-        && rect.left().checked_add(rect.width).is_some()
-        && rect.top().checked_add(rect.height).is_some()
+/// The five drawing passes of one frame, in paint order.
+///
+/// Each pass paints over the earlier passes. The field order matches the
+/// output order, so no numeric index reaches a call site.
+#[derive(Default)]
+struct ScenePasses {
+    fill: SceneBuilder,
+    cf: SceneBuilder,
+    grid: SceneBuilder,
+    border: SceneBuilder,
+    text: SceneBuilder,
 }
-fn new_passes() -> [SceneBuilder; 5] {
-    std::array::from_fn(|_| SceneBuilder::default())
+
+impl ScenePasses {
+    /// Reserve space for the passes that scale with the cell count.
+    fn with_capacity(cells: usize, clips: usize) -> Self {
+        Self {
+            grid: SceneBuilder::with_capacity(cells * 2 + clips),
+            text: SceneBuilder::with_capacity(cells * 3 + clips),
+            ..Self::default()
+        }
+    }
+
+    /// Open one pane clip in every pass.
+    fn push_clip(&mut self, clip: PixelRect) {
+        self.fill.push_clip(clip);
+        self.cf.push_clip(clip);
+        self.grid.push_clip(clip);
+        self.border.push_clip(clip);
+        self.text.push_clip(clip);
+    }
+
+    /// Close the clip that [`Self::push_clip`] opened in every pass.
+    fn pop_clip(&mut self) {
+        self.fill.pop_clip();
+        self.cf.pop_clip();
+        self.grid.pop_clip();
+        self.border.pop_clip();
+        self.text.pop_clip();
+    }
+
+    /// Finish the passes in paint order.
+    fn finish(self) -> Vec<Rc<[Primitive]>> {
+        [self.fill, self.cf, self.grid, self.border, self.text]
+            .into_iter()
+            .map(SceneBuilder::finish)
+            .collect()
+    }
 }
-/// The engine reads one painted cell needs.
+/// Data from an individual cell read.
 struct CellRecord {
     extended: ExtendedStyle,
-    kind: CellType,
-    value: String,
-    occupied: bool,
+    stored_kind: Option<CellType>,
+    display_text: String,
 }
 
-/// Borrow cell data only while a consumer needs it. The view does not clone
-/// styles or text, and it can later refer to shared block storage.
+/// Borrow current cell data without copying its style or text.
 #[derive(Clone, Copy)]
 struct CellView<'a> {
     extended: &'a ExtendedStyle,
-    kind: &'a CellType,
-    value: &'a str,
-    occupied: bool,
+    /// `None` identifies an unoccupied cell. Display text can be empty in
+    /// an occupied cell.
+    stored_kind: Option<&'a CellType>,
+    display_text: &'a str,
 }
 
-#[derive(Default)]
-struct CellRecords {
-    individual: HashMap<CellCoord, CellRecord>,
-    blocks: cells::CellBlocks,
-    covered: HashMap<CellCoord, cells::BlockRecord>,
-}
-impl CellRecords {
-    // Keep lookup on cell storage so mutable shaper and paint caches remain
-    // available while a consumer borrows the cell view.
-    // Call Attempt::read before requesting the view, including offscreen cells.
-    fn view(&self, coordinate: CellCoord) -> CellView<'_> {
-        if let Some(record) = self.covered.get(&coordinate) {
-            return self.blocks.view(record);
-        }
-        let record = &self.individual[&coordinate];
+impl CellRecord {
+    fn view(&self) -> CellView<'_> {
         CellView {
-            extended: &record.extended,
-            kind: &record.kind,
-            value: &record.value,
-            occupied: record.occupied,
+            extended: &self.extended,
+            stored_kind: self.stored_kind.as_ref(),
+            display_text: &self.display_text,
         }
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
-struct ReadStats {
-    block_calls: usize,
-    block_cells: usize,
-    block_styles: usize,
-    fallback_cells: usize,
+/// Cell sources for one preparation.
+///
+/// A block cell answers from the block. Only cells outside the accepted
+/// blocks get an owned record.
+#[derive(Default)]
+struct CellSources {
+    blocks: blocks::Blocks,
+    records: HashMap<CellCoord, CellRecord>,
 }
 
-// Lifetimes
-// 'w covers the context references and the mutable shaper borrow.
-// 'm covers references inside UserModel.
-// 's covers the metrics and cache references inside TextShaper.
-struct Attempt<'w, 'm, 's> {
-    context: WorksheetContext<'w, 'm>,
-    shaper: &'w mut TextShaper<'s>,
-    show_grid: bool,
-    fill_paint: cells::FillPaint,
-    cached: CellRecords,
-    reads: usize,
-    read_stats: ReadStats,
-    links: Rc<[CellLinkView]>,
-    lines: Vec<iron_canvas_core::text_layout::TextLine>,
-    shades: cf::LightShades,
+impl CellSources {
+    fn view(&self, cell: CellCoord) -> Option<CellView<'_>> {
+        self.blocks
+            .view(cell)
+            .or_else(|| self.records.get(&cell).map(CellRecord::view))
+    }
 }
-impl<'w, 'm, 's> Attempt<'w, 'm, 's> {
+
+/// Cap for the linear color search. A workbook with more distinct colors
+/// stops caching, so no cell scans a large list.
+const MAX_CACHED_COLORS: usize = 64;
+
+/// Resolved CSS colors for one preparation.
+///
+/// The workbook theme and the color values are fixed while a preparation
+/// runs. A workbook uses a small palette, so a linear scan is cheaper than
+/// hashing a color for every cell.
+#[derive(Default)]
+struct ResolvedColors {
+    entries: Vec<(Color, Rc<str>)>,
+}
+
+impl ResolvedColors {
+    fn resolve(&mut self, workbook: &UserModel<'_>, color: &Color) -> Rc<str> {
+        if let Some((_, resolved)) = self.entries.iter().find(|(cached, _)| cached == color) {
+            return Rc::clone(resolved);
+        }
+        // `Rgb` resolves to its own string and `None` to an empty string.
+        // Build the shared value directly and avoid a temporary `String`.
+        let resolved: Rc<str> = match color {
+            Color::Rgb(value) => Rc::from(value.as_str()),
+            Color::None => Rc::from(""),
+            Color::Theme(..) => Rc::from(workbook.resolve_color(color)),
+        };
+        if self.entries.len() < MAX_CACHED_COLORS {
+            self.entries.push((color.clone(), Rc::clone(&resolved)));
+        }
+        resolved
+    }
+}
+
+// Keep reads, metadata, and layout state only for this operation. Text spill
+// and merge paint need cells that ordinary paint also reads. No state outlives
+// a completed preparation.
+struct Attempt<'w, 'm> {
+    context: WorksheetContext<'w, 'm>,
+    viewport: WorksheetViewport,
+    metrics: &'w dyn TextMetrics,
+    headers: HeaderLayout,
+    /// Rounded extents already read during this attempt.
+    row_extents: HashMap<i32, i32>,
+    column_extents: HashMap<i32, i32>,
+    show_grid: bool,
+    sources: CellSources,
+    reads: usize,
+    links: Vec<CellLinkView>,
+    lines: Vec<TextLine>,
+    fonts: text::FontCssCache,
+    colors: ResolvedColors,
+}
+impl<'w, 'm> Attempt<'w, 'm> {
     fn new(
         context: WorksheetContext<'w, 'm>,
-        shaper: &'w mut TextShaper<'s>,
-        links: Option<&Rc<[CellLinkView]>>,
+        viewport: WorksheetViewport,
+        metrics: &'w dyn TextMetrics,
+        headers: HeaderLayout,
     ) -> Result<Self, WorksheetCompileError> {
         let WorksheetContext {
             workbook, sheet, ..
@@ -389,26 +450,22 @@ impl<'w, 'm, 's> Attempt<'w, 'm, 's> {
             message,
         };
         let show_grid = workbook
-            .get_show_grid_lines(sheet)
+            .get_show_grid_lines(sheet.get())
             .map_err(|e| err(CellReadOperation::Sheet, e))?;
-        let links = match links {
-            Some(links) => Rc::clone(links),
-            None => workbook
-                .get_links_list(sheet)
-                .map_err(|e| err(CellReadOperation::Links, e))?
-                .into(),
-        };
         Ok(Self {
             context,
-            shaper,
+            viewport,
+            metrics,
+            headers,
+            row_extents: HashMap::new(),
+            column_extents: HashMap::new(),
             show_grid,
-            fill_paint: cells::FillPaint::Cells,
-            cached: CellRecords::default(),
+            sources: CellSources::default(),
             reads: 0,
-            read_stats: ReadStats::default(),
-            links,
+            links: Vec::new(),
             lines: Vec::new(),
-            shades: cf::LightShades::default(),
+            fonts: text::FontCssCache::default(),
+            colors: ResolvedColors::default(),
         })
     }
     fn error(
@@ -424,49 +481,35 @@ impl<'w, 'm, 's> Attempt<'w, 'm, 's> {
             message,
         }
     }
-    fn load_blocks(
-        &mut self,
-        geometry: &GridGeometry,
-        limits: cells::BlockLimits,
-    ) -> Result<(), WorksheetCompileError> {
-        let rectangles = cells::plan_blocks(&geometry.panes, limits).map_err(|e| {
-            self.error(
-                CellCoord { row: 1, col: 1 },
-                CellReadOperation::CellsBlock,
-                format!("invalid block plan: {e:?}"),
-            )
-        })?;
-        for rect in rectangles {
-            let error = |message| {
-                self.error(
-                    CellCoord {
-                        row: rect.row,
-                        col: rect.column,
-                    },
-                    CellReadOperation::CellsBlock,
-                    format!("block {}x{}: {message}", rect.width, rect.height),
-                )
-            };
-            let block = self
-                .context
-                .workbook
-                .get_cells_block(
-                    self.context.sheet,
-                    rect.row,
-                    rect.column,
-                    rect.width,
-                    rect.height,
-                )
-                .map_err(error)?;
-            let block =
-                cells::ValidatedBlock::new(rect, block).map_err(|message| error(message.into()))?;
-            self.read_stats.block_calls += 1;
-            self.read_stats.block_cells += block.cell_count();
-            self.read_stats.block_styles += block.style_count();
-            self.reads += block.style_count();
-            self.cached.blocks.insert(block);
+
+    /// Borrow the worksheet independently of the records for this operation.
+    fn worksheet(&self, cell: CellCoord) -> Result<&'w Worksheet, WorksheetCompileError> {
+        self.context
+            .worksheet()
+            .map_err(|e| self.error(cell, CellReadOperation::Sheet, e))
+    }
+    /// Fetch one bounded block for each visible pane rectangle.
+    ///
+    /// A budget overflow keeps the direct-read path. A fetch or validation
+    /// failure fails the attempt.
+    fn prefetch_blocks(&mut self, geometry: &GridGeometry) -> Result<(), WorksheetCompileError> {
+        let Some(rects) = blocks::Blocks::plan(geometry) else {
+            // With no blocks every visible cell needs an owned record.
+            let cells = geometry
+                .panes
+                .iter()
+                .map(|pane| pane.rows.len() * pane.columns.len())
+                .sum();
+            self.sources.records.reserve(cells);
+            return Ok(());
+        };
+        match self.context.fetch_blocks(rects) {
+            Ok(blocks) => {
+                self.sources.blocks = blocks;
+                Ok(())
+            }
+            Err(error) => Err(self.error(error.cell, CellReadOperation::CellsBlock, error.message)),
         }
-        Ok(())
     }
 
     fn read(&mut self, cell: CellCoord) -> Result<(), WorksheetCompileError> {
@@ -477,72 +520,50 @@ impl<'w, 'm, 's> Attempt<'w, 'm, 's> {
                 "invalid cell coordinate".into(),
             ));
         }
-        if self.cached.individual.contains_key(&cell) || self.cached.covered.contains_key(&cell) {
+        if let Some((block, offset)) = self.sources.blocks.locate(cell) {
+            if self.sources.blocks.mark(block, offset) {
+                self.reads += 1;
+            }
             return Ok(());
         }
-        if let Some((block, slot)) = self.cached.blocks.locate(cell) {
-            let stored_kind = self.occupied_kind(cell)?;
-            let occupied = stored_kind.is_some();
-            let kind = self
-                .cached
-                .blocks
-                .text_kind(block, slot)
-                .unwrap_or_else(|| stored_kind.unwrap_or(CellType::Number));
-            self.cached.covered.insert(
-                cell,
-                cells::BlockRecord {
-                    block,
-                    slot,
-                    kind,
-                    occupied,
-                },
-            );
+        if self.sources.records.contains_key(&cell) {
             return Ok(());
         }
-        let record = self.read_individual(cell)?;
-        self.cached.individual.insert(cell, record);
-        Ok(())
-    }
-
-    // Keep this path independent of block storage. Tests use it as the reference
-    // when later changes select block reads for visible cells.
-    fn read_individual(&mut self, cell: CellCoord) -> Result<CellRecord, WorksheetCompileError> {
         self.reads += 1;
-        self.read_stats.fallback_cells += 1;
+
         let style = self
             .context
             .workbook
-            .get_extended_cell_style(self.context.sheet, cell.row, cell.col)
+            .get_extended_cell_style(self.context.sheet.get(), cell.row, cell.col)
             .map_err(|e| self.error(cell, CellReadOperation::ExtendedStyle, format!("{e:?}")))?;
-        let kind = self
-            .context
-            .workbook
-            .get_cell_type(self.context.sheet, cell.row, cell.col)
-            .map_err(|e| self.error(cell, CellReadOperation::CellType, e))?;
         let text = self
             .context
             .workbook
-            .get_formatted_cell_value(self.context.sheet, cell.row, cell.col)
+            .get_formatted_cell_value(self.context.sheet.get(), cell.row, cell.col)
             .map_err(|e| self.error(cell, CellReadOperation::FormattedValue, e))?;
         // Display text cannot identify empty cells: formulas and number formats
-        // can hide occupied values. Inspect the stored cell without changing it.
-        let occupied = self.occupied(cell)?;
-        Ok(CellRecord {
-            extended: style,
-            kind,
-            value: text,
-            occupied,
-        })
+        // can hide occupied values. One stored-cell read gives kind and occupancy.
+        let sheet = self.worksheet(cell)?;
+        self.sources.records.insert(
+            cell,
+            CellRecord {
+                extended: style,
+                stored_kind: sheet.occupied_kind(cell),
+                display_text: text,
+            },
+        );
+        Ok(())
     }
     fn paint(
         &mut self,
         placement: CellPlacement,
-        passes: &mut [SceneBuilder; 5],
+        passes: &mut ScenePasses,
         merged: bool,
         spill_clip: Option<PixelRect>,
         hide_left_grid: bool,
+        cached: Option<&text::CachedTextLayout>,
     ) -> Result<(), WorksheetCompileError> {
-        if !valid_rect(placement.bounds) {
+        if !placement.bounds.is_valid() {
             return Err(self.error(
                 placement.coordinate,
                 CellReadOperation::Request,
@@ -550,38 +571,36 @@ impl<'w, 'm, 's> Attempt<'w, 'm, 's> {
             ));
         }
         self.read(placement.coordinate)?;
-        let record = self.cached.view(placement.coordinate);
+        let context = self.context;
+        let view = self
+            .sources
+            .view(placement.coordinate)
+            .expect("read created a cell source");
         let rect = placement.bounds;
-        let style = &record.extended.style;
-        let fill = self.context.workbook.resolve_color(&style.fill.color);
-        // Covered ordinary cells already have one background from their run.
-        // Merges still cover ordinary content in their later composition pass.
-        let run_fill = self.fill_paint == cells::FillPaint::Runs
-            && self.cached.covered.contains_key(&placement.coordinate);
-        if merged || (!run_fill && !fill.is_empty()) {
-            passes[0].rect_fill(
+        let style = &view.extended.style;
+        let fill = self.colors.resolve(context.workbook, &style.fill.color);
+        // A merge covers earlier cell content. An ordinary empty fill leaves
+        // the sheet background unchanged, including its transparency.
+        if merged || !fill.is_empty() {
+            passes.fill.rect_fill(
                 rect,
-                PaintColor::Borrowed(if fill.is_empty() {
-                    &self.context.theme.cell_bg
+                if fill.is_empty() {
+                    context.theme.cell_bg.as_ref()
                 } else {
-                    &fill
-                }),
+                    fill.as_ref()
+                },
             );
         }
-        let cf = cf::CfDecorationPaint::resolve_memoized(
-            record.extended,
-            self.context.workbook,
-            &mut self.shades,
-        );
-        cf.paint(&mut passes[1], rect);
+        let cf = cf::CfDecorationPaint::resolve(view.extended, context.workbook);
+        cf.paint(&mut passes.cf, rect);
         if !merged {
-            // The border pass and the grid pass are two slots of one array.
-            let (grid_side, border_side) = passes.split_at_mut(3);
-            borders::compile_borders(
-                &mut border_side[0],
-                &mut grid_side[2],
-                self.context,
-                &style.border,
+            // Explicit edges paint in the border pass; fallback edges use the
+            // grid pass.
+            style.border.paint(
+                &mut passes.border,
+                &mut passes.grid,
+                context,
+                &mut self.colors,
                 rect,
                 borders::GridEdges {
                     top: self.show_grid && fill.is_empty(),
@@ -589,42 +608,21 @@ impl<'w, 'm, 's> Attempt<'w, 'm, 's> {
                 },
             );
         }
-        self.paint_text(placement, &mut passes[4], spill_clip, &cf);
-        Ok(())
-    }
-
-    /// Emit text without cell backgrounds. Offscreen sources use this path
-    /// because their backgrounds and query rectangles are outside the pane.
-    fn paint_text(
-        &mut self,
-        placement: CellPlacement,
-        out: &mut SceneBuilder,
-        spill_clip: Option<PixelRect>,
-        cf: &cf::CfDecorationPaint,
-    ) {
-        let record = self.cached.view(placement.coordinate);
-        let rect = placement.bounds;
-        if !cf.hides_value() {
-            let link = self
-                .links
-                .binary_search_by_key(&(placement.coordinate.row, placement.coordinate.col), |l| {
-                    (l.row, l.column)
-                })
-                .ok()
-                .map(|index| &self.links[index]);
-            text::compile_text(
-                out,
-                self.context,
-                text::CellTextPaint {
-                    record,
-                    bounds: rect,
-                    reserved_left: cf.reserved_left(rect),
-                    spill_clip,
-                    has_link: link.is_some(),
-                },
-                self.shaper,
-                &mut self.lines,
-            );
+        text::CellTextPaint {
+            view,
+            links: &self.links,
+            placement,
+            spill_clip,
+            cached,
         }
+        .paint(
+            &mut passes.text,
+            context,
+            self.metrics,
+            &mut self.lines,
+            &mut self.fonts,
+            &mut self.colors,
+        );
+        Ok(())
     }
 }

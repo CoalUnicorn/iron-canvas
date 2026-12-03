@@ -10,13 +10,13 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::mem;
 
-use iron_canvas_core::geometry::constants::DASHED_RECT_PATTERN;
-use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, arc_segments};
+use iron_canvas_core::geometry::path::{Path, PathCmd, PointF};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
-use iron_canvas_core::geometry::prim::{Line, Span};
+use iron_canvas_core::geometry::prim::{Line, Point, Span};
+use iron_canvas_core::painter::DASHED_RECT_PATTERN;
 use iron_canvas_core::painter::{
-    BlitPainter, FontMetrics, GroupClass, LineCap, LineJoin, PaintColor, Painter, StrokeStyle,
-    TextAlign, TextBaseline, TextMetrics, parse_font_size_px,
+    FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
+    TextMetrics, parse_font_size_px,
 };
 
 use crate::common::escape::xml_escape;
@@ -60,6 +60,11 @@ impl SvgPainter {
     /// `Rc` can finish without unwrapping.
     /// Asserts clip and group balance.
     pub fn finish(&self) -> String {
+        self.finish_at(Point::default())
+    }
+
+    /// Use the scene coordinates at the top-left corner of the page.
+    pub(super) fn finish_at(&self, origin: Point) -> String {
         debug_assert_eq!(
             self.clip_depth.get(),
             0,
@@ -97,8 +102,8 @@ impl SvgPainter {
         let mut out = String::with_capacity(defs.len() + body.len() + 256);
         let _ = write!(
             out,
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",
-            attr_w, attr_h, self.width, self.height
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"{} {} {} {}\" style=\"font-kerning:normal\">",
+            attr_w, attr_h, origin.x, origin.y, self.width, self.height
         );
         if !defs.is_empty() {
             out.push_str("<defs>");
@@ -116,10 +121,8 @@ impl TextMetrics for SvgPainter {
         Some(metrics::inter_font_metrics(parse_font_size_px(font_css)))
     }
 
-    // Export always renders (and now always emits) the bundled Inter font —
-    // see `fill_text` — so wrap math must measure that same font, not the
-    // cell's declared family. `metrics::inter_advance_width` is the real
-    // glyph-advance sum; unmapped glyphs fall back to the flat estimate.
+    // Use the embedded face for every cell family. Measure the complete run
+    // so the line breaker includes the spacing between adjacent letters.
     fn measure_text_width(&self, text: &str, font_css: &str) -> f64 {
         let size = parse_font_size_px(font_css);
         metrics::inter_advance_width(text, size)
@@ -182,7 +185,7 @@ fn write_path_d(path: &Path<'_>, out: &mut String) {
                 }
                 // A full turn has start == end, which one `A` cannot express;
                 // split into at most half-turn segments.
-                arc_segments(*spec, std::f64::consts::PI, |start, sweep| {
+                spec.for_each_segment(std::f64::consts::PI, |start, sweep| {
                     let end = spec.point_at(start + sweep);
                     let large = u8::from(sweep.abs() > std::f64::consts::PI);
                     let sweep_flag = u8::from(sweep > 0.0);
@@ -221,15 +224,15 @@ fn svg_join(join: LineJoin) -> &'static str {
 }
 
 impl Painter for SvgPainter {
-    fn rect_fill(&self, rect: PixelRect, color: PaintColor) {
+    fn rect_fill(&self, rect: PixelRect, color: &str) {
         let mut body = self.body.borrow_mut();
         open_rect(rect, &mut body);
         body.push_str(" fill=\"");
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         body.push_str("\"/>");
     }
 
-    fn rect_fill_hgradient(&self, rect: PixelRect, from: PaintColor, to: PaintColor) {
+    fn rect_fill_hgradient(&self, rect: PixelRect, from: &str, to: &str) {
         let (_, _, w, h) = rect.as_f64_tuple();
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -246,9 +249,9 @@ impl Painter for SvgPainter {
                 "<linearGradient id=\"g{id}\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\
                  <stop offset=\"0\" stop-color=\""
             );
-            xml_escape(from.as_str(), &mut defs);
+            xml_escape(from, &mut defs);
             defs.push_str("\"/><stop offset=\"1\" stop-color=\"");
-            xml_escape(to.as_str(), &mut defs);
+            xml_escape(to, &mut defs);
             defs.push_str("\"/></linearGradient>");
         }
         let mut body = self.body.borrow_mut();
@@ -256,7 +259,7 @@ impl Painter for SvgPainter {
         let _ = write!(body, " fill=\"url(#g{id})\"/>");
     }
 
-    fn fill_path(&self, path: &Path<'_>, color: PaintColor) {
+    fn fill_path(&self, path: &Path<'_>, color: &str) {
         if path.validate().is_err() || path.is_empty() {
             return;
         }
@@ -264,7 +267,7 @@ impl Painter for SvgPainter {
         body.push_str("<path d=\"");
         write_path_d(path, &mut body);
         body.push_str("\" fill=\"");
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         body.push_str("\" fill-rule=\"nonzero\"/>");
     }
 
@@ -272,7 +275,7 @@ impl Painter for SvgPainter {
     /// attribute is written on this path: color, width, cap, join, miter
     /// limit, and dash. `fill="none"` keeps the outline unfilled. A styled
     /// path therefore cannot affect a later grid line, border, or underline.
-    fn stroke_path(&self, path: &Path<'_>, color: PaintColor, style: &StrokeStyle<'_>) {
+    fn stroke_path(&self, path: &Path<'_>, color: &str, style: &StrokeStyle<'_>) {
         if path.validate().is_err() || !style.is_valid() || path.is_empty() {
             return;
         }
@@ -280,7 +283,7 @@ impl Painter for SvgPainter {
         body.push_str("<path d=\"");
         write_path_d(path, &mut body);
         body.push_str("\" fill=\"none\" stroke=\"");
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         let _ = write!(
             body,
             "\" stroke-width=\"{:.3}\" stroke-linecap=\"{}\" stroke-linejoin=\"{}\" \
@@ -305,7 +308,7 @@ impl Painter for SvgPainter {
         body.push_str("/>");
     }
 
-    fn fill_circle(&self, cx: f64, cy: f64, radius: f64, color: PaintColor) {
+    fn fill_circle(&self, cx: f64, cy: f64, radius: f64, color: &str) {
         if !radius.is_finite() || radius <= 0.0 {
             return;
         }
@@ -314,7 +317,7 @@ impl Painter for SvgPainter {
             body,
             "<circle cx=\"{cx:.3}\" cy=\"{cy:.3}\" r=\"{radius:.3}\" fill=\""
         );
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         body.push_str("\"/>");
     }
 
@@ -323,19 +326,19 @@ impl Painter for SvgPainter {
         // simply compose on top. The overlay-clear contract is a no-op here.
     }
 
-    fn rect_stroke(&self, rect: PixelRect, color: PaintColor, width: f64) {
+    fn rect_stroke(&self, rect: PixelRect, color: &str, width: f64) {
         let mut body = self.body.borrow_mut();
         open_rect(rect, &mut body);
         body.push_str(" fill=\"none\" stroke=\"");
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         let _ = write!(body, "\" stroke-width=\"{width:.3}\"/>");
     }
 
-    fn rect_dashed(&self, rect: PixelRect, color: PaintColor, width: f64) {
+    fn rect_dashed(&self, rect: PixelRect, color: &str, width: f64) {
         let mut body = self.body.borrow_mut();
         open_rect(rect, &mut body);
         body.push_str(" fill=\"none\" stroke=\"");
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         let _ = write!(
             body,
             "\" stroke-width=\"{width:.3}\" stroke-dasharray=\"{} {}\"/>",
@@ -343,14 +346,14 @@ impl Painter for SvgPainter {
         );
     }
 
-    fn stroke_line(&self, line: Line, color: PaintColor, width: f64) {
+    fn stroke_line(&self, line: Line, color: &str, width: f64) {
         match line {
             Line::H { span, y } => self.stroke_hline(span, f64::from(y), color, width),
             Line::V { x, span } => self.stroke_vline(f64::from(x), span, color, width),
         }
     }
 
-    fn stroke_hline(&self, span: Span, y: f64, color: PaintColor, width: f64) {
+    fn stroke_hline(&self, span: Span, y: f64, color: &str, width: f64) {
         let mut body = self.body.borrow_mut();
         let _ = write!(
             body,
@@ -360,11 +363,11 @@ impl Painter for SvgPainter {
             f64::from(span.to),
             y
         );
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         let _ = write!(body, "\" stroke-width=\"{:.3}\"/>", width);
     }
 
-    fn stroke_vline(&self, x: f64, span: Span, color: PaintColor, width: f64) {
+    fn stroke_vline(&self, x: f64, span: Span, color: &str, width: f64) {
         let mut body = self.body.borrow_mut();
         let _ = write!(
             body,
@@ -374,18 +377,18 @@ impl Painter for SvgPainter {
             x,
             f64::from(span.to),
         );
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         let _ = write!(body, "\" stroke-width=\"{:.3}\"/>", width);
     }
 
-    fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: PaintColor, width: f64) {
+    fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: &str, width: f64) {
         let mut body = self.body.borrow_mut();
         let _ = write!(
             body,
             "<line x1=\"{:.3}\" y1=\"{:.3}\" x2=\"{:.3}\" y2=\"{:.3}\" stroke=\"",
             x1, y, x2, y
         );
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         let _ = write!(body, "\" stroke-width=\"{:.3}\"/>", width);
     }
 
@@ -415,13 +418,13 @@ impl Painter for SvgPainter {
         &self,
         text: &str,
         position: PointF,
-        font_css: PaintColor,
-        color: PaintColor,
+        font_css: &str,
+        color: &str,
         align: TextAlign,
         baseline: TextBaseline,
     ) {
-        let size = parse_font_size_px(font_css.as_str());
-        let (bold, italic) = crate::common::font::bold_italic(font_css.as_str());
+        let size = parse_font_size_px(font_css);
+        let (bold, italic) = crate::common::font::bold_italic(font_css);
         let anchor = match align {
             TextAlign::Start => "start",
             TextAlign::Center => "middle",
@@ -452,7 +455,7 @@ impl Painter for SvgPainter {
             body.push_str(" font-style=\"italic\"");
         }
         body.push_str(" fill=\"");
-        xml_escape(color.as_str(), &mut body);
+        xml_escape(color, &mut body);
         let _ = write!(
             body,
             "\" text-anchor=\"{}\" dominant-baseline=\"{}\" xml:space=\"preserve\">",
@@ -461,8 +464,6 @@ impl Painter for SvgPainter {
         xml_escape(text, &mut body);
         body.push_str("</text>");
     }
-
-    fn invalidate_cache(&self) {}
 
     fn reset_text_defaults(&self) {}
 
@@ -488,14 +489,6 @@ impl Painter for SvgPainter {
     }
 }
 
-impl BlitPainter for SvgPainter {
-    fn blit(&self, _src: PixelRect, _dst: PixelRect) {
-        unreachable!(
-            "SvgPainter::blit invoked — SVG export must always run via a FullRebuild frame"
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{SvgPainter, write_path_d};
@@ -503,9 +496,7 @@ mod tests {
     use iron_canvas_core::geometry::path::{ArcSpec, Path, PathCmd, PointF};
     use iron_canvas_core::geometry::pixel_rect::PixelRect;
     use iron_canvas_core::geometry::prim::Point;
-    use iron_canvas_core::painter::{
-        GroupClass, PaintColor, Painter, TextAlign, TextBaseline, TextMetrics,
-    };
+    use iron_canvas_core::painter::{GroupClass, Painter, TextAlign, TextBaseline, TextMetrics};
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> PixelRect {
         PixelRect {
@@ -530,7 +521,7 @@ mod tests {
     #[test]
     fn rect_fill_emits_rect_element() {
         let p = SvgPainter::new(100, 50);
-        p.rect_fill(rect(1, 2, 3, 4), PaintColor::Static("#ff0000"));
+        p.rect_fill(rect(1, 2, 3, 4), "#ff0000");
         let svg = p.finish();
         assert!(svg.contains("<rect"));
         assert!(svg.contains("fill=\"#ff0000\""));
@@ -573,7 +564,7 @@ mod tests {
     fn push_pop_clip_balances_and_emits_defs() {
         let p = SvgPainter::new(10, 10);
         p.push_clip(rect(0, 0, 5, 5));
-        p.rect_fill(rect(0, 0, 5, 5), PaintColor::Static("#abc"));
+        p.rect_fill(rect(0, 0, 5, 5), "#abc");
         p.pop_clip();
         let svg = p.finish();
         assert!(svg.contains("<defs><clipPath id=\"c0\""));
@@ -585,7 +576,7 @@ mod tests {
     fn group_wrappers_emit_classed_g() {
         let p = SvgPainter::new(10, 10);
         p.begin_group(GroupClass::Grid);
-        p.rect_fill(rect(0, 0, 1, 1), PaintColor::Static("#000"));
+        p.rect_fill(rect(0, 0, 1, 1), "#000");
         p.end_group();
         let svg = p.finish();
         assert!(svg.contains("<g class=\"grid\">"));
@@ -601,7 +592,7 @@ mod tests {
         let p = SvgPainter::new(10, 10);
         p.begin_group(GroupClass::Grid);
         p.begin_group(GroupClass::Cells);
-        p.rect_fill(rect(0, 0, 1, 1), PaintColor::Static("#fff"));
+        p.rect_fill(rect(0, 0, 1, 1), "#fff");
         p.end_group();
         p.begin_group(GroupClass::FrozenSep);
         p.end_group();
@@ -673,8 +664,8 @@ mod tests {
         p.fill_text(
             "a<b&c\"d",
             PointF::new(1.0, 2.0),
-            PaintColor::Static("12px sans-serif"),
-            PaintColor::Static("#000"),
+            "12px sans-serif",
+            "#000",
             TextAlign::Start,
             TextBaseline::Alphabetic,
         );
@@ -690,8 +681,8 @@ mod tests {
         p.fill_text(
             "styled",
             PointF::new(1.0, 2.0),
-            PaintColor::Static("bold italic 12px Calibri"),
-            PaintColor::Static("#000"),
+            "bold italic 12px Calibri",
+            "#000",
             TextAlign::Start,
             TextBaseline::Alphabetic,
         );
@@ -707,8 +698,8 @@ mod tests {
         p.fill_text(
             "  A  B  ",
             PointF::new(1.0, 2.0),
-            PaintColor::Static("12px Calibri"),
-            PaintColor::Static("#000"),
+            "12px Calibri",
+            "#000",
             TextAlign::Center,
             TextBaseline::Alphabetic,
         );
@@ -745,15 +736,15 @@ mod tests {
     #[test]
     fn finish_embeds_inter_font_face_only_when_text_was_drawn() {
         let empty = SvgPainter::new(10, 10);
-        empty.rect_fill(rect(0, 0, 5, 5), PaintColor::Static("#fff"));
+        empty.rect_fill(rect(0, 0, 5, 5), "#fff");
         assert!(!empty.finish().contains("@font-face"));
 
         let with_text = SvgPainter::new(10, 10);
         with_text.fill_text(
             "hi",
             PointF::new(0.0, 0.0),
-            PaintColor::Static("12px Aptos Narrow"),
-            PaintColor::Static("#000"),
+            "12px Aptos Narrow",
+            "#000",
             TextAlign::Start,
             TextBaseline::Alphabetic,
         );
@@ -781,8 +772,8 @@ mod tests {
                 width: 40,
                 height: 8,
             },
-            PaintColor::Static("#ffffff"),
-            PaintColor::Static("#3366cc"),
+            "#ffffff",
+            "#3366cc",
         );
         let svg = p.finish();
         assert!(svg.contains("<linearGradient id=\"g0\""), "{svg}");
@@ -800,8 +791,8 @@ mod tests {
                 width: 0,
                 height: 8,
             },
-            PaintColor::Static("#ffffff"),
-            PaintColor::Static("#000000"),
+            "#ffffff",
+            "#000000",
         );
         let svg = p.finish();
         assert!(!svg.contains("linearGradient"), "{svg}");
@@ -810,7 +801,7 @@ mod tests {
     #[test]
     fn circle_emits_a_native_circle_element() {
         let p = SvgPainter::new(100, 50);
-        p.fill_circle(20.0, 10.0, 4.5, PaintColor::Static("#84cb1f"));
+        p.fill_circle(20.0, 10.0, 4.5, "#84cb1f");
         let svg = p.finish();
         assert!(
             svg.contains("<circle cx=\"20.000\" cy=\"10.000\" r=\"4.500\""),
@@ -826,7 +817,7 @@ mod tests {
     #[test]
     fn non_positive_circle_radius_emits_nothing() {
         let p = SvgPainter::new(100, 50);
-        p.fill_circle(20.0, 10.0, 0.0, PaintColor::Static("#000000"));
+        p.fill_circle(20.0, 10.0, 0.0, "#000000");
         assert!(!p.finish().contains("<circle"));
     }
 

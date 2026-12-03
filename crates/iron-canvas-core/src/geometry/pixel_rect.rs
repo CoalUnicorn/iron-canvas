@@ -2,7 +2,7 @@ use std::fmt::{self, Display};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CanvasSize, geometry::prim::Point};
+use super::{CanvasSize, Line, Point, Span};
 
 /// A rectangle in logical (CSS) pixels on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -24,6 +24,49 @@ impl PixelRect {
     }
     pub fn bottom(&self) -> i32 {
         self.top_left.y + self.height
+    }
+
+    /// Return the line along the specified edge.
+    pub fn edge(self, side: Side) -> Line {
+        let vertical = |x| Line::V {
+            x,
+            span: Span {
+                from: self.top(),
+                to: self.bottom(),
+            },
+        };
+        let horizontal = |y| Line::H {
+            span: Span {
+                from: self.left(),
+                to: self.right(),
+            },
+            y,
+        };
+        match side {
+            Side::Left => vertical(self.left()),
+            Side::Top => horizontal(self.top()),
+            Side::Right => vertical(self.right()),
+            Side::Bottom => horizontal(self.bottom()),
+        }
+    }
+
+    /// True when `point` is inside this half-open rectangle.
+    ///
+    /// The right and bottom edges are outside. This matches
+    /// [`intersection`](Self::intersection), which rejects edge-only contact.
+    pub fn contains(self, point: Point) -> bool {
+        point.x >= self.left()
+            && point.x < self.right()
+            && point.y >= self.top()
+            && point.y < self.bottom()
+    }
+
+    /// True when both extents are nonnegative and both far edges fit in `i32`.
+    pub fn is_valid(self) -> bool {
+        self.width >= 0
+            && self.height >= 0
+            && self.left().checked_add(self.width).is_some()
+            && self.top().checked_add(self.height).is_some()
     }
 
     /// Return the positive-area overlap between two pixel rectangles.
@@ -77,15 +120,18 @@ impl PixelRect {
         }
     }
 
-    /// True when this rect overlaps the canvas drawable area at all.
-    /// Pure pixel-space AABB test - used inside per-cell loops to skip cells
-    /// that fall off-canvas (notably when a frozen band is wider/taller than
-    /// the canvas itself).
+    /// True when this rectangle and the canvas share a positive area.
     pub fn intersects(&self, canvas: CanvasSize) -> bool {
-        f64::from(self.left()) < canvas.w
-            && self.right() > 0
-            && f64::from(self.top()) < canvas.h
-            && self.bottom() > 0
+        let left = f64::from(self.left());
+        let top = f64::from(self.top());
+        self.width > 0
+            && self.height > 0
+            && canvas.w > 0.0
+            && canvas.h > 0.0
+            && left < canvas.w
+            && left + f64::from(self.width) > 0.0
+            && top < canvas.h
+            && top + f64::from(self.height) > 0.0
     }
 
     pub fn as_f64_tuple(self) -> (f64, f64, f64, f64) {
@@ -97,6 +143,49 @@ impl PixelRect {
         )
     }
 }
+
+/// Cardinal side of a rectangle.
+///
+/// Border paint uses [`PixelRect::edge`] to project the side onto a stroke
+/// segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+impl Side {
+    /// Return the line along this side of the rectangle.
+    pub fn line(self, rect: PixelRect) -> Line {
+        rect.edge(self)
+    }
+
+    /// All four sides in the renderer's explicit-stroke order.
+    ///
+    /// The order is observable where differently styled strokes overlap at a
+    /// corner, so border paint must preserve it.
+    pub const ALL: [Self; 4] = [Self::Left, Self::Top, Self::Right, Self::Bottom];
+
+    /// Position in a side-keyed array, in [`Side::ALL`] order.
+    pub const fn index(self) -> usize {
+        match self {
+            Side::Left => 0,
+            Side::Top => 1,
+            Side::Right => 2,
+            Side::Bottom => 3,
+        }
+    }
+}
+
+// `index` must agree with `ALL`.
+const _: () = {
+    assert!(matches!(Side::ALL[Side::Left.index()], Side::Left));
+    assert!(matches!(Side::ALL[Side::Top.index()], Side::Top));
+    assert!(matches!(Side::ALL[Side::Right.index()], Side::Right));
+    assert!(matches!(Side::ALL[Side::Bottom.index()], Side::Bottom));
+};
 
 /// Inline-CSS layout string (`left:Xpx;top:Ypx;width:Wpx;height:Hpx;`),
 /// useful for setting a Leptos element's `style` attribute.
@@ -131,6 +220,39 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn contains_uses_half_open_edges() {
+        let r = rect(10, 20, 5, 7);
+        assert!(r.contains(Point { x: 10, y: 20 }));
+        assert!(r.contains(Point { x: 14, y: 26 }));
+        assert!(!r.contains(Point { x: 15, y: 26 }));
+        assert!(!r.contains(Point { x: 14, y: 27 }));
+        assert!(!r.contains(Point { x: 9, y: 20 }));
+        assert!(!r.contains(Point { x: 10, y: 19 }));
+    }
+
+    #[test]
+    fn is_valid_rejects_negative_extent_and_overflow() {
+        assert!(rect(0, 0, 5, 5).is_valid());
+        assert!(rect(0, 0, 0, 0).is_valid());
+        assert!(!rect(0, 0, -1, 5).is_valid());
+        assert!(!rect(0, 0, 5, -1).is_valid());
+        assert!(!rect(i32::MAX, 0, 1, 1).is_valid());
+        assert!(!rect(0, i32::MAX, 1, 1).is_valid());
+    }
+
+    #[test]
+    fn canvas_overlap_requires_positive_area_on_both_sides() {
+        let canvas = CanvasSize { w: 8.0, h: 8.0 };
+        assert!(!rect(2, 2, 0, 3).intersects(canvas));
+        assert!(!rect(2, 2, 3, 0).intersects(canvas));
+        assert!(!rect(2, 2, -1, 3).intersects(canvas));
+        let crossing_origin = rect(-2, -2, 3, 3);
+        assert!(!crossing_origin.intersects(CanvasSize { w: 0.0, h: 8.0 }));
+        assert!(!crossing_origin.intersects(CanvasSize { w: 8.0, h: 0.0 }));
+        assert!(crossing_origin.intersects(CanvasSize { w: 0.5, h: 0.5 }));
     }
 
     #[test]

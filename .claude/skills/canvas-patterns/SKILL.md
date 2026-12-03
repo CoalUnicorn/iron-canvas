@@ -33,55 +33,48 @@ candidate.
 
 ```text
 RenderRequest { sheet, revision, viewport, theme, overlays }
-  -> reuse check (sheet, workbook_id, theme, revision, viewport)
-  -> WorksheetCompiler::prepare_reusing_geometry
-  -> overlays::compose
-  -> plan (Fresh | Reuse | Damage | Blit)
-  -> backend.stage_update
+  -> grid key (sheet, revision, viewport, theme.grid_key())
+  -> reuse retained grid layer, or WorksheetCompiler::prepare
+  -> overlays::compose (transparent overlay scene)
+  -> matching grid and overlay keys: stage nothing
+     otherwise backend.stage_layers(FrameScene, FrameChange)
   -> backend.commit_frame
-  -> publish frame + request + reuse data together
+  -> publish frame + query data + retained grid together
 ```
 
-- Reuse skips preparation only when sheet, `revision.workbook_id`, theme,
-  revision, and viewport all match. An overlay-only change reuses content and
-  recomposes overlays.
-- A revision change recompiles all visible content. Conditional formatting can
+- Grid reuse requires sheet, `revision`, viewport, and grid colours to match.
+  An overlay-only change reuses the grid layer and stages only overlay paint.
+- An overlay change with a matching grid key reports zero
+  `extended_style_reads` and `grid_reused: true`.
+- A revision change prepares all visible content. Conditional formatting can
   depend on offscreen cells.
-- Any preparation, stage, or commit error leaves the previous committed frame
-  and its cache truth unchanged.
+- Any preparation, stage, or commit error leaves the previous committed frame,
+  sequence, and retained grid layer unchanged.
 - `RenderOutcome` reports `sequence`, `sheet`, `revision`, `cell_count`,
-  `extended_style_reads`, `reused_geometry`, and `strategy`.
-- `render_fresh` bypasses reuse for reference frames. `invalidate` drops
-  prepared reuse and clears backend metric caches after a font change; the
-  published frame stays queryable.
+  `extended_style_reads`, and `grid_reused`.
+- `invalidate_grid` drops the retained grid layer after a font or display-scale
+  change; the published frame stays queryable.
 - Sequence numbers start at 1. An exhausted sequence is
   `RenderError::SequenceExhausted`.
 
 Do not collapse the stages. Preparation is pure and fallible. Staging may
 fail. Commit publishes.
 
-## Retained rendering
+## Frame layers
 
-Core hashes every resolved primitive and its effective clip into 32-pixel
-bands in one traversal (`SceneFingerprint`). A backend that reports
-`supports_partial_updates` receives a `SceneUpdate`:
+A frame has two scenes: the grid layer and the overlay layer. The session keys
+the grid on sheet, revision, viewport, and grid colours. A matching key reuses
+the retained grid scene and query data. It keys the overlay on `OverlayState`
+and overlay colours. A matching overlay key with a matching grid key stages
+nothing.
 
-- `Reuse` — no paint change.
-- `Damage(bands)` — changed bands; the backend clears their union and repaints
-  intersecting commands.
-- `Blit { .. }` — a verified translated overlap plus exposed strips.
-- `Fresh` — full repaint.
+An overlay-only change calls `stage_layers` with `FrameChange::OverlayOnly`.
+A backend that keeps grid pixels draws only the transparent overlay layer and
+composes it over the retained grid image. `FrameChange::Full` replaces both
+layers. The default `stage_layers` draws `FrameScene::combined`.
 
-`RenderStrategy` (`Fresh`/`Reuse`/`Damage`/`Blit`) is the recorded verdict from
-`SceneUpdate::strategy`.
-
-Blit needs an unfrozen, unmerged, single-axis vertical scroll with integral
-device-pixel movement. `retained::scroll_plan` also requires
-`translated_overlap_matches` on the interior overlap, minus a 4-pixel inset
-that repaints boundary pixels. Merges force `Fresh`.
-
-A backend without partial updates receives `Fresh` only. Do not stage a
-`Damage` or `Blit` update on such a backend.
+No damage bands, fingerprints, blits, or partial scene updates exist.
+`invalidate_grid` drops the retained grid after a font or display-scale change.
 
 ## Scene and painter contract
 
@@ -103,15 +96,14 @@ type StagedFrame;
 type Error;
 fn metrics(&self) -> &dyn TextMetrics;
 fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error>;
+fn stage_layers(&mut self, frame: &FrameScene<'_>, change: FrameChange)
+    -> Result<Self::StagedFrame, Self::Error>;
 fn commit_frame(&mut self, staged: Self::StagedFrame) -> Result<(), Self::Error>;
-// Optional retained hooks:
-fn invalidate_metrics(&mut self) {}
-fn retained_scale(&self) -> Option<f64> { None }
-fn supports_partial_updates(&self) -> bool { false }
-fn stage_update(&mut self, scene: &GridScene, update: &SceneUpdate)
-    -> Result<Self::StagedFrame, Self::Error> { self.stage_frame(scene) }
 ```
 
+`stage_layers` receives the grid layer and the overlay layer. A backend that
+keeps grid pixels draws only the overlay layer for
+`FrameChange::OverlayOnly`; the default redraws the combined scene.
 `commit_frame` publishes in one operation. A failed stage or commit must leave
 the previous visible frame intact.
 
@@ -178,14 +170,13 @@ retains the target from `resize_target`.
 
 ## Overlays
 
-`OverlayState { selection, active_cell, clipboard, formula_references }` is
-composed onto the candidate scene, so it shares the frame commit.
-`overlays::compose` runs on a freshly prepared worksheet only; a composed
-scene would replay its own overlay passes inside the restore clip.
+`OverlayState { selection, active_cell, clipboard, formula_references }`
+composes into its own transparent scene, so it shares the frame commit and
+never repeats grid commands.
 
 - Selection fill and outline are edge-aware per fragment.
-- Active-cell restoration replays prepared content under the fragment clip, so
-  CF and merged content reappear under the selection. No engine reads.
+- The selection fill omits the active cell's logical range, including a merged
+  block. The grid layer supplies that content.
 - Header highlights stay in their strips.
 - `FormulaOverlay { sheet, range, color_index }` describes paint only. The host
   resolves formula references.

@@ -19,6 +19,11 @@
 //! pre-unification cardinal and diagonal tables are replaced by this one
 //! definition and its five rotations.
 
+use iron_canvas_core::{
+    geometry::path::PathCmd,
+    shape::{place::Placement, star_vertices},
+};
+
 /// One drawing part of a glyph, in unit-box coordinates.
 #[derive(Debug, Clone, Copy)]
 pub enum GlyphPart {
@@ -36,6 +41,10 @@ pub enum GlyphPart {
     Star { inner: f64 },
 }
 
+pub(super) fn write_star(inner: f64, placement: &Placement, out: &mut [PathCmd]) -> Option<usize> {
+    placement.write_polygon(&star_vertices(inner), out)
+}
+
 /// Geometry used for the triangle-style CF icons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriangleStyle {
@@ -49,7 +58,7 @@ pub enum TriangleStyle {
 impl GlyphPart {
     /// Command slots this part needs in the placement buffer. A circle needs
     /// none: it draws through the native `fill_circle` primitive.
-    pub const fn cmd_count(&self) -> usize {
+    const fn cmd_count(&self) -> usize {
         match self {
             GlyphPart::Poly(v) => v.len() + 1,
             GlyphPart::Segment { .. } => 2,
@@ -137,27 +146,29 @@ const THUMBS_DOWN_FINGER: [(f64, f64); 4] =
 /// a consumer that needs a different star supplies another ratio.
 pub const STAR_INNER: f64 = 0.382;
 
-/// Build the shared +x arrow with a clockwise rotation in Y-down space.
-///
-/// Placement applies the angle to the shared parts. This avoids one static
-/// shape definition for each arrow direction.
-pub const fn arrow(rotation: f64) -> GlyphDef {
-    GlyphDef {
-        parts: &ARROW_PARTS,
-        rotation,
+impl GlyphDef {
+    /// Build the shared +x arrow with a clockwise rotation in Y-down space.
+    ///
+    /// Placement applies the angle to the shared parts. This avoids one static
+    /// shape definition for each arrow direction.
+    pub const fn arrow(rotation: f64) -> Self {
+        Self {
+            parts: &ARROW_PARTS,
+            rotation,
+        }
     }
-}
 
-/// Build an up- or down-facing triangle icon from shared geometry.
-///
-/// `rotation` is clockwise in Y-down space. Use a half turn for down-facing
-/// variants.
-pub const fn triangle(style: TriangleStyle, rotation: f64) -> GlyphDef {
-    let parts: &'static [GlyphPart] = match style {
-        TriangleStyle::Chevron => &TRIANGLE_CHEVRON_PARTS,
-        TriangleStyle::Filled => &TRIANGLE_FILLED_PARTS,
-    };
-    GlyphDef { parts, rotation }
+    /// Build an up- or down-facing triangle icon from shared geometry.
+    ///
+    /// `rotation` is clockwise in Y-down space. Use a half turn for down-facing
+    /// variants.
+    pub const fn triangle(style: TriangleStyle, rotation: f64) -> Self {
+        let parts: &'static [GlyphPart] = match style {
+            TriangleStyle::Chevron => &TRIANGLE_CHEVRON_PARTS,
+            TriangleStyle::Filled => &TRIANGLE_FILLED_PARTS,
+        };
+        Self { parts, rotation }
+    }
 }
 
 pub const CIRCLE: GlyphDef = GlyphDef {
@@ -252,7 +263,7 @@ pub const THUMBS_DOWN: GlyphDef = GlyphDef {
 fn all_glyphs() -> Vec<GlyphDef> {
     let mut defs: Vec<GlyphDef> = super::cf::ALL_ICONS
         .into_iter()
-        .map(super::cf::glyph_def)
+        .map(GlyphDef::for_icon)
         .collect();
     defs.push(RATING_BAR);
     defs
@@ -307,11 +318,11 @@ mod tests {
     #[test]
     fn the_five_arrow_variants_share_one_definition() {
         let arrows = [
-            arrow(-FRAC_PI_2),
-            arrow(0.0),
-            arrow(FRAC_PI_2),
-            arrow(-FRAC_PI_4),
-            arrow(FRAC_PI_4),
+            GlyphDef::arrow(-FRAC_PI_2),
+            GlyphDef::arrow(0.0),
+            GlyphDef::arrow(FRAC_PI_2),
+            GlyphDef::arrow(-FRAC_PI_4),
+            GlyphDef::arrow(FRAC_PI_4),
         ];
         for def in &arrows {
             assert!(std::ptr::eq(def.parts.as_ptr(), ARROW_PARTS.as_ptr()));
@@ -326,10 +337,10 @@ mod tests {
 
     #[test]
     fn triangle_variants_share_geometry_and_rotate_for_down() {
-        let chevron_up = triangle(TriangleStyle::Chevron, 0.0);
-        let chevron_down = triangle(TriangleStyle::Chevron, std::f64::consts::PI);
-        let filled_up = triangle(TriangleStyle::Filled, 0.0);
-        let filled_down = triangle(TriangleStyle::Filled, std::f64::consts::PI);
+        let chevron_up = GlyphDef::triangle(TriangleStyle::Chevron, 0.0);
+        let chevron_down = GlyphDef::triangle(TriangleStyle::Chevron, std::f64::consts::PI);
+        let filled_up = GlyphDef::triangle(TriangleStyle::Filled, 0.0);
+        let filled_down = GlyphDef::triangle(TriangleStyle::Filled, std::f64::consts::PI);
 
         assert_eq!(chevron_up.parts.as_ptr(), chevron_down.parts.as_ptr());
         assert_eq!(chevron_up.parts.len(), 2);
@@ -346,15 +357,15 @@ mod tests {
         let place = |def: &GlyphDef| Placement::fit(0.0, 0.0, 1.0, 1.0, def.rotation).unwrap();
         let p = |def: &GlyphDef| place(def).point(tip);
 
-        let right = p(&arrow(0.0));
+        let right = p(&GlyphDef::arrow(0.0));
         assert!(right.x > 0.9 && (right.y - 0.5).abs() < 1e-9);
-        let down = p(&arrow(FRAC_PI_2));
+        let down = p(&GlyphDef::arrow(FRAC_PI_2));
         assert!((down.x - 0.5).abs() < 1e-9 && down.y > 0.9);
-        let up = p(&arrow(-FRAC_PI_2));
+        let up = p(&GlyphDef::arrow(-FRAC_PI_2));
         assert!((up.x - 0.5).abs() < 1e-9 && up.y < 0.1);
-        let angle_down = p(&arrow(FRAC_PI_4));
+        let angle_down = p(&GlyphDef::arrow(FRAC_PI_4));
         assert!(angle_down.x > 0.7 && angle_down.y > 0.7);
-        let angle_up = p(&arrow(-FRAC_PI_4));
+        let angle_up = p(&GlyphDef::arrow(-FRAC_PI_4));
         assert!(angle_up.x > 0.7 && angle_up.y < 0.3);
     }
 }

@@ -1,21 +1,22 @@
-//! Host intents derived only from the committed worksheet snapshot.
-use crate::{CanvasSession, RenderBackend};
+//! Queries and host intents for a committed worksheet frame.
+use crate::{CanvasSession, CommittedFrame, RenderBackend};
 use iron_canvas_core::{
-    CellCoord, PixelRect, Point, Side,
-    geometry::constants::REF_HANDLE_HIT_PAD_PX,
-    scene_geometry::{GridGeometry, GridHit, GridRange, GridResize, RangeFragment, contains},
+    Axis, CellCoord, PixelRect, Point,
+    scene_geometry::{GridHit, GridRange, GridResize, RangeFragment, RefZone},
 };
+pub(crate) use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
 use iron_canvas_ironcalc::{
-    PreparedWorksheet, WorksheetViewport,
+    MergeRange, SheetIndex, WorksheetViewport,
     autofit::{self, AutoFitError},
 };
 use ironcalc_base::{UserModel, links::CellLinkView, types::MergedCell};
 
+/// Pointer tolerance around a formula reference edge or corner.
+const REF_HANDLE_HIT_PAD_PX: i32 = 8;
+
 /// Autofill-handle size in canvas pixels, applied on each side of the
 /// selection's bottom-right corner.
 pub const AUTOFILL_HANDLE_PX: i32 = 6;
-pub(crate) const LAST_ROW: i32 = 1_048_576;
-pub(crate) const LAST_COLUMN: i32 = 16_384;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayCell<'a> {
@@ -24,23 +25,6 @@ pub struct DisplayCell<'a> {
     pub merged: Option<MergedCell>,
     pub fragment: RangeFragment,
     pub link: Option<&'a CellLinkView>,
-}
-
-/// Which part of a formula-reference rectangle the pointer hits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefZone {
-    Body,
-    Edge(Side),
-    Corner(RefCorner),
-}
-
-/// One of the four corners of a formula-reference rectangle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefCorner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
 }
 
 /// A draggable formula reference under the pointer in the committed frame.
@@ -59,36 +43,35 @@ pub enum PointerAction {
     ExtendSelection,
     ActivateLink,
 }
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostIntent {
     Select {
-        sheet: u32,
+        sheet: SheetIndex,
         anchor: CellCoord,
         range: GridRange,
         extend: bool,
     },
     ActivateLink {
-        sheet: u32,
+        sheet: SheetIndex,
         link: CellLinkView,
     },
     ResizeRow {
-        sheet: u32,
+        sheet: SheetIndex,
         row: i32,
         pixels: i32,
     },
     ResizeColumn {
-        sheet: u32,
+        sheet: SheetIndex,
         column: i32,
         pixels: i32,
     },
 }
-impl<B: RenderBackend> CanvasSession<B> {
+
+impl CommittedFrame {
+    /// Find the cell or header at a point in the committed frame.
     pub fn hit_test(&self, point: Point) -> Option<GridHit> {
-        self.committed_frame()?
-            .worksheet
-            .geometry
-            .as_ref()?
-            .hit_test(point)
+        self.worksheet.geometry.hit_test(point)
     }
 
     /// Resolve a draggable formula-reference overlay against the committed
@@ -99,19 +82,16 @@ impl<B: RenderBackend> CanvasSession<B> {
         point: Point,
         draggable_ref_indices: &[usize],
     ) -> Option<FormulaRefHit> {
-        let frame = self.committed_frame()?;
-        let geometry = frame.worksheet.geometry.as_deref()?;
+        let geometry = &self.worksheet.geometry;
         let GridHit::Cell(grab_cell) = geometry.hit_test(point)? else {
             return None;
         };
-        let request = self.committed_request()?;
-
-        for (ref_idx, reference) in request.overlays.formula_references.iter().enumerate().rev() {
-            if !draggable_ref_indices.contains(&ref_idx) || reference.sheet != frame.sheet {
+        for (ref_idx, reference) in self.formula_references.iter().enumerate().rev() {
+            if !draggable_ref_indices.contains(&ref_idx) || reference.sheet != self.sheet {
                 continue;
             }
             for fragment in geometry.fragments(reference.range).iter().rev() {
-                if let Some(zone) = classify_ref_zone(*fragment, point) {
+                if let Some(zone) = fragment.ref_zone(point, REF_HANDLE_HIT_PAD_PX) {
                     return Some(FormulaRefHit {
                         ref_idx,
                         zone,
@@ -123,10 +103,10 @@ impl<B: RenderBackend> CanvasSession<B> {
         None
     }
 
+    /// Get the visible cell fragment and its logical anchor at this point.
     pub fn display_cell_at(&self, point: Point) -> Option<DisplayCell<'_>> {
-        let worksheet = &self.committed_frame()?.worksheet;
-        let geometry = worksheet.geometry.as_ref()?;
-        let GridHit::Cell(physical) = geometry.hit_test(point)? else {
+        let worksheet = &self.worksheet;
+        let GridHit::Cell(physical) = self.hit_test(point)? else {
             return None;
         };
         let merged = worksheet
@@ -139,12 +119,9 @@ impl<B: RenderBackend> CanvasSession<B> {
                 first: physical,
                 last: physical,
             },
-            merge_range,
+            |merge| merge.range(),
         );
-        let fragment = geometry
-            .fragments(range)
-            .into_iter()
-            .find(|f| contains(f.rect, point))?;
+        let fragment = self.fragment_at(range, point)?;
         Some(DisplayCell {
             physical,
             anchor: range.first,
@@ -156,158 +133,76 @@ impl<B: RenderBackend> CanvasSession<B> {
                 .find(|l| l.row == range.first.row && l.column == range.first.col),
         })
     }
+    /// Visible pieces of a range, clipped to each pane. Use [`cell_rect`] for
+    /// an editor's full text box and these fragments to clip its surface.
+    /// An empty result hides the editor surface.
+    ///
+    /// [`cell_rect`]: Self::cell_rect
     pub fn visible_fragments(&self, range: GridRange) -> Vec<RangeFragment> {
-        self.committed_frame()
-            .and_then(|f| f.worksheet.geometry.as_ref())
-            .map_or_else(Vec::new, |g| g.fragments(range))
+        self.worksheet.geometry.fragments(range)
     }
+    /// Get the link of the cell anchor at this point.
     pub fn link_at(&self, point: Point) -> Option<&CellLinkView> {
         self.display_cell_at(point)?.link
     }
     /// Slot rectangle of one cell from the committed frame, before viewport
-    /// clipping. `None` before the first commit or outside the sampled panes.
+    /// clipping. Return `None` outside the sampled panes.
     pub fn cell_rect(&self, row: i32, col: i32) -> Option<PixelRect> {
-        self.committed_geometry()?.cell_rect(row, col)
+        self.worksheet.geometry.cell_rect(row, col)
     }
-    /// Canvas-space rect of the scrollable pane, or `None` before the first
-    /// commit. A frozen band that consumes an axis collapses that extent to 0.
-    pub fn scroll_pane_rect(&self) -> Option<PixelRect> {
-        Some(self.committed_geometry()?.scroll_pane_rect())
+    /// Canvas-space rectangle of the scrollable pane. A frozen band that
+    /// consumes an axis collapses that extent to zero.
+    pub fn scroll_pane_rect(&self) -> PixelRect {
+        self.worksheet.geometry.scroll_pane_rect()
     }
     /// Bottom-right autofill-handle corner for `range`'s last cell, before
     /// viewport clipping. The host suppresses it at the model's last row/column.
     pub fn autofill_handle(&self, range: GridRange) -> Option<Point> {
-        self.committed_geometry()?.autofill_handle(range)
+        self.worksheet.geometry.autofill_handle(range)
     }
-    /// Handle square around [`autofill_handle`](Self::autofill_handle)'s corner,
-    /// sized [`AUTOFILL_HANDLE_PX`] per side.
+    /// Visible autofill handle in the pane that owns its anchor.
+    /// Use this rectangle for pointer hit tests.
     pub fn autofill_handle_rect(&self, range: GridRange) -> Option<PixelRect> {
-        autofill_handle_rect(self.committed_geometry()?, range)
+        self.worksheet
+            .geometry
+            .autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
     }
     /// Header edge within `tolerance` of `point` from the committed frame.
     pub fn resize_target(&self, point: Point, tolerance: i32) -> Option<GridResize> {
-        self.committed_geometry()?.resize_target(point, tolerance)
-    }
-    /// The viewport of the last committed request, after a successful commit.
-    pub fn committed_viewport(&self) -> Option<WorksheetViewport> {
-        self.committed
-            .as_ref()
-            .map(|committed| committed.request.viewport)
+        self.worksheet.geometry.resize_target(point, tolerance)
     }
     /// The `(row, column)` origin the committed frame actually scrolled to,
     /// after freeze clamping. Falls back to the requested viewport on an axis
     /// with no scrolling band (a frozen band that consumed the extent).
-    pub fn scroll_origin(&self) -> Option<CellCoord> {
-        let requested = self.committed.as_ref()?.request.viewport.first_cell;
-        let geometry = self.committed_geometry();
+    pub fn scroll_origin(&self) -> CellCoord {
+        let requested = self.viewport.scroll.first_cell;
+        let geometry = &self.worksheet.geometry;
         let row = geometry
-            .and_then(|g| g.row_bands.iter().find(|b| !b.frozen))
+            .row_bands
+            .iter()
+            .find(|b| !b.frozen)
             .map_or(requested.row, |b| b.first_index);
         let col = geometry
-            .and_then(|g| g.column_bands.iter().find(|b| !b.frozen))
+            .column_bands
+            .iter()
+            .find(|b| !b.frozen)
             .map_or(requested.col, |b| b.first_index);
-        Some(CellCoord { row, col })
-    }
-    /// Minimal `(row, column)` origin that brings `(row, column)` fully inside
-    /// the committed scroll pane, or `None` when it already is (or the target
-    /// lies in a frozen band). Reads model extents, so it accounts for hidden
-    /// rows/columns and overrides the pane arithmetic cannot see.
-    pub fn scroll_to_show(
-        &self,
-        workbook: &UserModel<'_>,
-        row: i32,
-        column: i32,
-    ) -> Option<(i32, i32)> {
-        let frame = self.committed_frame()?;
-        let sheet = frame.sheet;
-        let geometry = frame.worksheet.geometry.as_deref()?;
-        let frozen = frame.worksheet.frozen;
-        let origin = self.scroll_origin()?;
-        let pane = geometry.scroll_pane_rect();
-        let height = |id| {
-            workbook
-                .get_row_height(sheet, id)
-                .ok()
-                .map(|h| h.round() as i32)
-        };
-        let width = |id| {
-            workbook
-                .get_column_width(sheet, id)
-                .ok()
-                .map(|w| w.round() as i32)
-        };
-        let top = origin_showing(row, origin.row, frozen.rows, pane.height, height)?;
-        let left = origin_showing(column, origin.col, frozen.cols, pane.width, width)?;
-        ((top, left) != (origin.row, origin.col)).then_some((top, left))
-    }
-    /// Widest formatted value across `col` over `[first_row, last_row]`, plus
-    /// padding, measured with the committed backend's text metrics.
-    pub fn fit_column_width(
-        &self,
-        workbook: &UserModel<'_>,
-        col: i32,
-        first_row: i32,
-        last_row: i32,
-    ) -> Result<Option<f64>, AutoFitError> {
-        let sheet = self.committed_sheet()?;
-        autofit::fit_width(
-            workbook,
-            self.backend.metrics(),
-            sheet,
-            col,
-            first_row,
-            last_row,
-        )
-    }
-    /// Tallest wrapped text block across `row` over `[first_col, last_col]`,
-    /// plus padding, measured with the committed backend's text metrics.
-    pub fn fit_row_height(
-        &self,
-        workbook: &UserModel<'_>,
-        row: i32,
-        first_col: i32,
-        last_col: i32,
-    ) -> Result<Option<f64>, AutoFitError> {
-        let sheet = self.committed_sheet()?;
-        autofit::fit_height(
-            workbook,
-            self.backend.metrics(),
-            sheet,
-            row,
-            first_col,
-            last_col,
-        )
-    }
-    fn committed_sheet(&self) -> Result<u32, AutoFitError> {
-        self.committed_frame()
-            .map(|frame| frame.sheet)
-            .ok_or(AutoFitError::Sheet)
-    }
-    fn committed_geometry(&self) -> Option<&GridGeometry> {
-        self.committed_frame()?.worksheet.geometry.as_deref()
+        CellCoord { row, col }
     }
     /// Return an intent. The host decides whether and how to apply it.
     pub fn pointer_intent(&self, point: Point, action: PointerAction) -> Option<HostIntent> {
-        let frame = self.committed_frame()?;
         if action == PointerAction::ActivateLink {
             return Some(HostIntent::ActivateLink {
-                sheet: frame.sheet,
+                sheet: self.sheet,
                 link: self.link_at(point)?.clone(),
             });
         }
         let (anchor, range) = match self.hit_test(point)? {
-            GridHit::Cell(_) => {
-                let cell = self.display_cell_at(point)?;
-                (
-                    cell.anchor,
-                    cell.merged.map_or(
-                        GridRange {
-                            first: cell.anchor,
-                            last: cell.anchor,
-                        },
-                        merge_range,
-                    ),
-                )
+            GridHit::Cell(physical) => {
+                let range = self.worksheet.logical_range(physical);
+                // A merge can cross a pane boundary. Use the fragment at the hit.
+                self.fragment_at(range, point)?;
+                (range.first, range)
             }
             GridHit::RowHeader(row) => {
                 let first = CellCoord { row, col: 1 };
@@ -347,7 +242,7 @@ impl<B: RenderBackend> CanvasSession<B> {
             }
         };
         Some(HostIntent::Select {
-            sheet: frame.sheet,
+            sheet: self.sheet,
             anchor,
             range,
             extend: action == PointerAction::ExtendSelection,
@@ -359,7 +254,7 @@ impl<B: RenderBackend> CanvasSession<B> {
         if pixels < 0 {
             return None;
         }
-        let sheet = self.committed_frame()?.sheet;
+        let sheet = self.sheet;
         match self.resize_target(point, 0)? {
             GridResize::Row(row) => Some(HostIntent::ResizeRow { sheet, row, pixels }),
             GridResize::Column(column) => Some(HostIntent::ResizeColumn {
@@ -369,116 +264,225 @@ impl<B: RenderBackend> CanvasSession<B> {
             }),
         }
     }
-}
-fn classify_ref_zone(fragment: RangeFragment, point: Point) -> Option<RefZone> {
-    let rect = fragment.rect;
-    let x = i64::from(point.x);
-    let y = i64::from(point.y);
-    let left = i64::from(rect.left());
-    let top = i64::from(rect.top());
-    let right = i64::from(rect.right());
-    let bottom = i64::from(rect.bottom());
-    let pad = i64::from(REF_HANDLE_HIT_PAD_PX);
 
-    if x < left - pad || x > right + pad || y < top - pad || y > bottom + pad {
-        return None;
-    }
-
-    let near_left = fragment.edges[Side::Left.index()] && (x - left).abs() <= pad;
-    let near_right = fragment.edges[Side::Right.index()] && (x - right).abs() <= pad;
-    let near_top = fragment.edges[Side::Top.index()] && (y - top).abs() <= pad;
-    let near_bottom = fragment.edges[Side::Bottom.index()] && (y - bottom).abs() <= pad;
-
-    let corner = match (near_top, near_right, near_bottom, near_left) {
-        (true, _, _, true) => Some(RefCorner::TopLeft),
-        (true, true, _, _) => Some(RefCorner::TopRight),
-        (_, _, true, true) => Some(RefCorner::BottomLeft),
-        (_, true, true, _) => Some(RefCorner::BottomRight),
-        _ => None,
-    };
-    if let Some(corner) = corner {
-        return Some(RefZone::Corner(corner));
-    }
-
-    if near_top {
-        return Some(RefZone::Edge(Side::Top));
-    }
-    if near_bottom {
-        return Some(RefZone::Edge(Side::Bottom));
-    }
-    if near_left {
-        return Some(RefZone::Edge(Side::Left));
-    }
-    if near_right {
-        return Some(RefZone::Edge(Side::Right));
-    }
-
-    Some(RefZone::Body)
-}
-
-pub(crate) fn autofill_handle_rect(geometry: &GridGeometry, range: GridRange) -> Option<PixelRect> {
-    let corner = geometry.autofill_handle(range)?;
-    Some(PixelRect {
-        top_left: Point {
-            x: corner.x - AUTOFILL_HANDLE_PX,
-            y: corner.y - AUTOFILL_HANDLE_PX,
-        },
-        width: AUTOFILL_HANDLE_PX,
-        height: AUTOFILL_HANDLE_PX,
-    })
-}
-pub(crate) fn merge_range(m: MergedCell) -> GridRange {
-    GridRange {
-        first: CellCoord {
-            row: m.row,
-            col: m.column,
-        },
-        last: CellCoord {
-            row: m.last_row(),
-            col: m.last_column(),
-        },
-    }
-}
-/// Minimal origin that shows `target` in full within `extent`, never above
-/// `frozen + 1`. `None` when an extent read fails. Port of the legacy
-/// orchestrator helper, retaining its overflow-safe walk.
-fn origin_showing(
-    target: i32,
-    current: i32,
-    frozen: i32,
-    extent: i32,
-    mut measure: impl FnMut(i32) -> Option<i32>,
-) -> Option<i32> {
-    if extent <= 0 || target <= frozen {
-        return Some(current);
-    }
-    if target < current {
-        return Some(target);
-    }
-    let mut smallest = target;
-    let mut run = measure(target)?;
-    while smallest > frozen + 1 {
-        let previous = measure(smallest - 1)?;
-        if i64::from(run) + i64::from(previous) > i64::from(extent) {
-            break;
+    /// Return an aligned origin and whether the target needs a scroll on this axis.
+    fn aligned_origin_showing(
+        &self,
+        axis: Axis,
+        target: i32,
+        mut measure: impl FnMut(i32) -> Option<i32>,
+    ) -> Option<(i32, bool)> {
+        let geometry = &self.worksheet.geometry;
+        let frozen = self.worksheet.frozen;
+        let requested = self.viewport.scroll.first_cell;
+        let (bands, frozen, requested) = match axis {
+            Axis::Row => (&geometry.row_bands, frozen.rows, requested.row),
+            Axis::Column => (&geometry.column_bands, frozen.cols, requested.col),
+        };
+        let Some(band) = bands.iter().find(|band| !band.frozen) else {
+            return Some((requested, false));
+        };
+        let current = band.first_index;
+        if target <= frozen {
+            return Some((current, false));
         }
-        smallest -= 1;
-        run += previous;
+        if target < current {
+            return Some((target, true));
+        }
+        let slot = band.cells.iter().find(|cell| cell.index == target);
+        let clips_start = slot.is_some_and(|cell| cell.start < band.start);
+        let fully_visible = slot.is_some_and(|cell| {
+            cell.start >= band.start && cell.start + cell.extent <= band.start + band.extent
+        });
+
+        // Find an aligned origin even when this axis already shows the target.
+        // Moving on the other axis clears both offsets and can hide a trailing cell.
+        let mut smallest = target;
+        let mut run = measure(target)?;
+        while smallest > frozen + 1 {
+            let previous = measure(smallest - 1)?;
+            if i64::from(run) + i64::from(previous) > i64::from(band.extent) {
+                break;
+            }
+            smallest -= 1;
+            run += previous;
+        }
+        let aligned = current.max(smallest);
+        Some((
+            aligned,
+            clips_start || (!fully_visible && aligned != current),
+        ))
     }
-    Some(current.max(smallest))
+
+    fn fragment_at(&self, range: GridRange, point: Point) -> Option<RangeFragment> {
+        self.worksheet
+            .geometry
+            .fragments(range)
+            .into_iter()
+            .find(|fragment| fragment.rect.contains(point))
+    }
 }
 
-pub(crate) fn logical_range(worksheet: &PreparedWorksheet, cell: CellCoord) -> GridRange {
-    worksheet
-        .merges
-        .iter()
-        .find(|m| m.contains(cell.row, cell.col))
-        .copied()
-        .map_or(
-            GridRange {
-                first: cell,
-                last: cell,
-            },
-            merge_range,
+impl<B: RenderBackend> CanvasSession<B> {
+    /// See [`CommittedFrame::hit_test`].
+    pub fn hit_test(&self, point: Point) -> Option<GridHit> {
+        self.committed_frame()?.hit_test(point)
+    }
+
+    /// See [`CommittedFrame::formula_ref_hit_test`].
+    pub fn formula_ref_hit_test(
+        &self,
+        point: Point,
+        draggable_ref_indices: &[usize],
+    ) -> Option<FormulaRefHit> {
+        self.committed_frame()?
+            .formula_ref_hit_test(point, draggable_ref_indices)
+    }
+
+    /// See [`CommittedFrame::display_cell_at`].
+    pub fn display_cell_at(&self, point: Point) -> Option<DisplayCell<'_>> {
+        self.committed_frame()?.display_cell_at(point)
+    }
+
+    /// See [`CommittedFrame::visible_fragments`].
+    pub fn visible_fragments(&self, range: GridRange) -> Vec<RangeFragment> {
+        self.committed_frame()
+            .map_or_else(Vec::new, |frame| frame.visible_fragments(range))
+    }
+
+    /// See [`CommittedFrame::link_at`].
+    pub fn link_at(&self, point: Point) -> Option<&CellLinkView> {
+        self.committed_frame()?.link_at(point)
+    }
+
+    /// See [`CommittedFrame::cell_rect`].
+    pub fn cell_rect(&self, row: i32, col: i32) -> Option<PixelRect> {
+        self.committed_frame()?.cell_rect(row, col)
+    }
+
+    /// See [`CommittedFrame::scroll_pane_rect`].
+    pub fn scroll_pane_rect(&self) -> Option<PixelRect> {
+        Some(self.committed_frame()?.scroll_pane_rect())
+    }
+
+    /// See [`CommittedFrame::autofill_handle`].
+    pub fn autofill_handle(&self, range: GridRange) -> Option<Point> {
+        self.committed_frame()?.autofill_handle(range)
+    }
+
+    /// See [`CommittedFrame::autofill_handle_rect`].
+    pub fn autofill_handle_rect(&self, range: GridRange) -> Option<PixelRect> {
+        self.committed_frame()?.autofill_handle_rect(range)
+    }
+
+    /// See [`CommittedFrame::resize_target`].
+    pub fn resize_target(&self, point: Point, tolerance: i32) -> Option<GridResize> {
+        self.committed_frame()?.resize_target(point, tolerance)
+    }
+
+    /// The viewport of the last committed request, after a successful commit.
+    pub fn committed_viewport(&self) -> Option<WorksheetViewport> {
+        self.committed_frame().map(|committed| committed.viewport)
+    }
+
+    /// See [`CommittedFrame::scroll_origin`].
+    pub fn scroll_origin(&self) -> Option<CellCoord> {
+        Some(self.committed_frame()?.scroll_origin())
+    }
+
+    /// See [`CommittedFrame::pointer_intent`].
+    pub fn pointer_intent(&self, point: Point, action: PointerAction) -> Option<HostIntent> {
+        self.committed_frame()?.pointer_intent(point, action)
+    }
+
+    /// See [`CommittedFrame::resize_intent`].
+    pub fn resize_intent(&self, point: Point, pixels: i32) -> Option<HostIntent> {
+        self.committed_frame()?.resize_intent(point, pixels)
+    }
+
+    /// Return a cell-aligned origin that reveals the target in the committed pane.
+    /// Apply the result with both pixel offsets set to zero. The result can
+    /// name the current first cell if its leading edge is clipped.
+    /// Return `None` when no scroll is needed or no origin can be calculated.
+    pub fn scroll_to_show(
+        &self,
+        workbook: &UserModel<'_>,
+        row: i32,
+        column: i32,
+    ) -> Option<(i32, i32)> {
+        let frame = self.committed_frame()?;
+        let sheet = self.live_committed_sheet(workbook)?;
+        let height = |id| {
+            workbook
+                .get_row_height(sheet.get(), id)
+                .ok()
+                .map(|h| h.round() as i32)
+        };
+        let width = |id| {
+            workbook
+                .get_column_width(sheet.get(), id)
+                .ok()
+                .map(|w| w.round() as i32)
+        };
+        let (top, scroll_y) = frame.aligned_origin_showing(Axis::Row, row, height)?;
+        let (left, scroll_x) = frame.aligned_origin_showing(Axis::Column, column, width)?;
+        (scroll_y || scroll_x).then_some((top, left))
+    }
+    /// Widest formatted value across `col` over `[first_row, last_row]`, plus
+    /// padding, measured with the committed backend's text metrics.
+    /// Pass the workbook that produced the committed frame.
+    pub fn fit_column_width(
+        &self,
+        workbook: &UserModel<'_>,
+        col: i32,
+        first_row: i32,
+        last_row: i32,
+    ) -> Result<Option<f64>, AutoFitError> {
+        let sheet = self
+            .live_committed_sheet(workbook)
+            .ok_or(AutoFitError::Sheet)?;
+        autofit::fit_width(
+            workbook,
+            self.backend().metrics(),
+            sheet,
+            col,
+            first_row,
+            last_row,
         )
+    }
+    /// Tallest wrapped text block across `row` over `[first_col, last_col]`,
+    /// plus padding, measured with the committed backend's text metrics.
+    /// Pass the workbook that produced the committed frame.
+    pub fn fit_row_height(
+        &self,
+        workbook: &UserModel<'_>,
+        row: i32,
+        first_col: i32,
+        last_col: i32,
+    ) -> Result<Option<f64>, AutoFitError> {
+        let sheet = self
+            .live_committed_sheet(workbook)
+            .ok_or(AutoFitError::Sheet)?;
+        autofit::fit_height(
+            workbook,
+            self.backend().metrics(),
+            sheet,
+            row,
+            first_col,
+            last_col,
+        )
+    }
+    fn live_committed_sheet(&self, workbook: &UserModel<'_>) -> Option<SheetIndex> {
+        let frame = self.committed_frame()?;
+        let workbook = &workbook.get_model().workbook;
+        // The saved index is sufficient while it still holds the same sheet.
+        if workbook
+            .worksheets
+            .get(frame.sheet.get() as usize)
+            .is_some_and(|worksheet| worksheet.sheet_id == frame.sheet_id.get())
+        {
+            return Some(frame.sheet);
+        }
+        frame.sheet_id.index_in(workbook)
+    }
 }

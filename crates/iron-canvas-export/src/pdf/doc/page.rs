@@ -5,7 +5,7 @@ use crate::pdf::doc::object::indirect_ref;
 /// `/Page` body. `MediaBox` is in PDF user-space units (1/72 inch),
 /// which we map 1:1 from CSS pixels — see the DPI note in
 /// `OUTPUT_REFACTOR_PLAN.md`.
-pub fn page_object(
+pub(super) fn page_object(
     parent_num: u32,
     contents_num: u32,
     resources_num: u32,

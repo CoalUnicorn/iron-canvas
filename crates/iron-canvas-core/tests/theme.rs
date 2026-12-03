@@ -188,13 +188,13 @@ fn primary_main_with_short_hex_expands_correctly() {
 
 #[test]
 fn malformed_primary_main_skips_alpha_derivation() {
-    let map = HashMap::from([("--palette-primary-main", "rgb(30,111,217)")]);
-    let v = ThemeVariables::from_css_reader(map_reader(map));
-    // Selection / pointing still get the verbatim string — derive_rgba only
-    // governs the *_fill / *_tint slots.
-    assert_eq!(v.selection_color.as_deref(), Some("rgb(30,111,217)"));
-    assert!(v.selection_fill.is_none());
-    assert!(v.pointing_tint.is_none());
+    for color in ["rgb(30,111,217)", "#+1aa00", "#é1234"] {
+        let map = HashMap::from([("--palette-primary-main", color)]);
+        let variables = ThemeVariables::from_css_reader(map_reader(map));
+        assert_eq!(variables.selection_color.as_deref(), Some(color));
+        assert!(variables.selection_fill.is_none());
+        assert!(variables.pointing_tint.is_none());
+    }
 }
 
 // `with_primary` must be the builder analogue of `--palette-primary-main` in
@@ -313,4 +313,19 @@ fn full_override_replaces_every_field() {
     assert!(matches!(theme.pointing, Cow::Owned(_)));
     assert!(matches!(theme.selection_fill, Cow::Owned(_)));
     assert!(matches!(theme.pointing_tint, Cow::Owned(_)));
+}
+
+#[test]
+fn overlay_colours_do_not_change_the_grid_key() {
+    let mut theme = CanvasTheme::light();
+    let grid = theme.grid_key();
+    let overlay = theme.overlay_key();
+    theme.selection_color = "#FF8800".into();
+    theme.selection_fill = "rgba(255,136,0,0.2)".into();
+    assert_eq!(theme.grid_key(), grid);
+    assert_ne!(theme.overlay_key(), overlay);
+    let overlay = theme.overlay_key();
+    theme.cell_bg = "#F0F0F0".into();
+    assert_ne!(theme.grid_key(), grid);
+    assert_eq!(theme.overlay_key(), overlay);
 }

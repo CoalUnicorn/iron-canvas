@@ -10,13 +10,16 @@
 //! Font CSS is built with the same rule as [`crate::compiler`]'s text pass,
 //! so measured widths match painted widths.
 
-use crate::compiler::{CfDecorationPaint, font_css};
+use crate::{
+    axis_sizes::round_extent,
+    compiler::{cf_text_inset, font_css},
+};
 use iron_canvas_core::{
     PixelRect, Point,
-    painter::{TextAlign, TextMetrics},
+    painter::TextMetrics,
     text_layout::{
-        CELL_PADDING, LINE_HEIGHT_FACTOR, TEXT_V_INSET_PX, TextLayoutOptions, TextLine,
-        TextLineMetrics, TextVerticalAlign, layout_text_into, layout_text_lines_into,
+        CELL_PADDING, LINE_HEIGHT_FACTOR, TEXT_V_INSET_PX, TextFont, TextLine,
+        layout_text_lines_into,
     },
 };
 use ironcalc_base::UserModel;
@@ -27,10 +30,6 @@ pub const FIT_PADDING: f64 = 2.0 * CELL_PADDING;
 /// Floor so an auto-fit never collapses a row or column to a sliver.
 const MIN_EXTENT: f64 = 5.0;
 
-/// Vertical extent used when only the line count matters. The wrap width
-/// decides that, so this value cannot change the result.
-const UNMEASURED_HEIGHT: i32 = 1_000_000;
-
 /// Upper bound on cells scanned per auto-fit.
 pub const FIT_SCAN_CAP: i32 = 20_000;
 
@@ -38,7 +37,7 @@ pub const FIT_SCAN_CAP: i32 = 20_000;
 /// span; these are failed reads, which a host must not treat as "no content".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoFitError {
-    /// No committed frame, so the sheet is unknown.
+    /// There is no committed frame, or its sheet is missing from the workbook.
     Sheet,
     /// A column width could not be read as a valid slot extent.
     ColumnExtent,
@@ -55,7 +54,7 @@ pub enum AutoFitError {
 impl std::fmt::Display for AutoFitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::Sheet => "no sheet is committed to measure",
+            Self::Sheet => "the committed sheet is unavailable for measurement",
             Self::ColumnExtent => "a column width could not be read as a valid extent",
             Self::RowExtent => "a row height could not be read as a valid extent",
             Self::MergedCells => "merged-cell metadata could not be read",
@@ -83,7 +82,7 @@ fn capped_range(first: i32, last: i32) -> (i32, i32) {
 pub fn fit_width(
     workbook: &UserModel<'_>,
     metrics: &dyn TextMetrics,
-    sheet: u32,
+    sheet: crate::SheetIndex,
     col: i32,
     first_row: i32,
     last_row: i32,
@@ -91,31 +90,28 @@ pub fn fit_width(
     let (first, last) = capped_range(first_row, last_row);
     let mut max = 0.0_f64;
     let mut lines = Vec::new();
-    let mut scratch = String::new();
     for row in first..=last {
         let text = workbook
-            .get_formatted_cell_value(sheet, row, col)
+            .get_formatted_cell_value(sheet.get(), row, col)
             .map_err(|_| AutoFitError::CellValue)?;
         if text.is_empty() {
             continue;
         }
         let extended = workbook
-            .get_extended_cell_style(sheet, row, col)
+            .get_extended_cell_style(sheet.get(), row, col)
             .map_err(|_| AutoFitError::CellStyle)?;
         let reserved_left = if extended.icon.is_some() || extended.rating.is_some() {
             let height = workbook
-                .get_row_height(sheet, row)
+                .get_row_height(sheet.get(), row)
                 .map_err(|_| AutoFitError::RowExtent)?;
-            if !height.is_finite() || height < 0.0 || height.round() > f64::from(i32::MAX) {
-                return Err(AutoFitError::RowExtent);
-            }
+            let height = round_extent(height).ok_or(AutoFitError::RowExtent)?;
             let rect = PixelRect {
                 top_left: Point::default(),
                 // Do not let the current column width clip the needed reservation.
                 width: i32::MAX,
-                height: height.round() as i32,
+                height,
             };
-            CfDecorationPaint::resolve(&extended, workbook).reserved_left(rect)
+            cf_text_inset(&extended, rect).unwrap_or(0)
         } else {
             0
         };
@@ -128,7 +124,6 @@ pub fn fit_width(
             0.0,
             f64::from(extended.style.font.sz),
             &mut lines,
-            &mut scratch,
         );
         let width =
             lines.iter().map(|line| line.width).fold(0.0_f64, f64::max) + f64::from(reserved_left);
@@ -144,27 +139,26 @@ pub fn fit_width(
 pub fn fit_height(
     workbook: &UserModel<'_>,
     metrics: &dyn TextMetrics,
-    sheet: u32,
+    sheet: crate::SheetIndex,
     row: i32,
     first_col: i32,
     last_col: i32,
 ) -> Result<Option<f64>, AutoFitError> {
     let (first, last) = capped_range(first_col, last_col);
     let merged_cells = workbook
-        .get_merged_cells(sheet)
+        .get_merged_cells(sheet.get())
         .map_err(|_| AutoFitError::MergedCells)?;
     let mut lines: Vec<TextLine> = Vec::new();
-    let mut scratch = String::new();
     let mut max_height = 0.0_f64;
     for col in first..=last {
         let text = workbook
-            .get_formatted_cell_value(sheet, row, col)
+            .get_formatted_cell_value(sheet.get(), row, col)
             .map_err(|_| AutoFitError::CellValue)?;
         if text.is_empty() {
             continue;
         }
         let extended = workbook
-            .get_extended_cell_style(sheet, row, col)
+            .get_extended_cell_style(sheet.get(), row, col)
             .map_err(|_| AutoFitError::CellStyle)?;
         let style = &extended.style;
         let merged = merged_cells
@@ -181,61 +175,39 @@ pub fn fit_height(
         let mut width = 0_i32;
         for width_col in col..=last_width_col {
             let raw = workbook
-                .get_column_width(sheet, width_col)
+                .get_column_width(sheet.get(), width_col)
                 .map_err(|_| AutoFitError::ColumnExtent)?;
-            if !raw.is_finite() || raw < 0.0 || raw.round() > f64::from(i32::MAX) {
-                return Err(AutoFitError::ColumnExtent);
-            }
+            let extent = round_extent(raw).ok_or(AutoFitError::ColumnExtent)?;
             width = width
-                .checked_add(raw.round() as i32)
+                .checked_add(extent)
                 .ok_or(AutoFitError::ColumnExtent)?;
         }
         // Match the current paint reservation. The host applies the returned
         // height; a later fit uses that new height if the graphic size changes.
         if extended.icon.is_some() || extended.rating.is_some() {
             let height = workbook
-                .get_row_height(sheet, row)
+                .get_row_height(sheet.get(), row)
                 .map_err(|_| AutoFitError::RowExtent)?;
-            if !height.is_finite() || height < 0.0 || height.round() > f64::from(i32::MAX) {
-                return Err(AutoFitError::RowExtent);
-            }
+            let height = round_extent(height).ok_or(AutoFitError::RowExtent)?;
             let rect = PixelRect {
                 top_left: Point::default(),
                 width,
-                height: height.round() as i32,
+                height,
             };
-            width -= CfDecorationPaint::resolve(&extended, workbook).reserved_left(rect);
+            width -= cf_text_inset(&extended, rect).unwrap_or(0);
         }
         let width = width.max(1);
         let size = f64::from(style.font.sz);
-        let bounds = PixelRect {
-            top_left: iron_canvas_core::Point { x: 0, y: 0 },
-            width,
-            height: UNMEASURED_HEIGHT,
-        };
         let css = font_css(style);
-        lines.clear();
-        layout_text_into(
-            metrics,
-            &css,
+        let font = TextFont::new(metrics, &css, size);
+        let line_metrics = font.line_metrics(LINE_HEIGHT_FACTOR);
+        font.wrap_into(
             &text,
-            TextLayoutOptions {
-                bounds,
-                clip: bounds,
-                font_size_px: size,
-                horizontal: TextAlign::Start,
-                vertical: TextVerticalAlign::Top,
-                wrap: style.alignment.as_ref().is_some_and(|a| a.wrap_text),
-                horizontal_padding: CELL_PADDING,
-                vertical_inset: TEXT_V_INSET_PX,
-                line_height_factor: LINE_HEIGHT_FACTOR,
-                approx_char_width: size,
-            },
+            style.alignment.as_ref().is_some_and(|a| a.wrap_text),
+            f64::from(width) - 2.0 * CELL_PADDING,
             &mut lines,
-            &mut scratch,
         );
-        let height = TextLineMetrics::resolve(metrics, &css, size, LINE_HEIGHT_FACTOR)
-            .block_height(lines.len(), TEXT_V_INSET_PX);
+        let height = line_metrics.block_height(lines.len(), TEXT_V_INSET_PX);
         if height > max_height {
             max_height = height;
         }
@@ -246,6 +218,8 @@ pub fn fit_height(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SheetIndex;
+    use iron_canvas_core::text_layout::TextLineMetrics;
     use ironcalc_base::cf_types::{CfRuleInput, Cfvo, Icon, IconThreshold};
     use ironcalc_base::expressions::types::Area;
     use ironcalc_base::types::Color;
@@ -271,10 +245,13 @@ mod tests {
         let mut workbook = UserModel::new_empty("fit", "en", "UTC", "en").unwrap();
         workbook.set_user_input(0, 1, 1, "abc").unwrap();
         workbook.set_user_input(0, 3, 1, "abcdef").unwrap();
-        let width = fit_width(&workbook, &FixedWidth, 0, 1, 1, 3).unwrap();
+        let width = fit_width(&workbook, &FixedWidth, SheetIndex::new(0), 1, 1, 3).unwrap();
         assert_eq!(width, Some(60.0 + FIT_PADDING));
         // An empty span has nothing to fit to.
-        assert_eq!(fit_width(&workbook, &FixedWidth, 0, 5, 1, 3).unwrap(), None);
+        assert_eq!(
+            fit_width(&workbook, &FixedWidth, SheetIndex::new(0), 5, 1, 3).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -283,7 +260,7 @@ mod tests {
         workbook.set_user_input(0, 1, 1, "abcd\nabcdefgh").unwrap();
 
         assert_eq!(
-            fit_width(&workbook, &FixedWidth, 0, 1, 1, 1).unwrap(),
+            fit_width(&workbook, &FixedWidth, SheetIndex::new(0), 1, 1, 1).unwrap(),
             Some(80.0 + FIT_PADDING)
         );
     }
@@ -331,7 +308,7 @@ mod tests {
             width: i32::MAX,
             height,
         };
-        let icon_space = CfDecorationPaint::resolve(&extended, &workbook).reserved_left(rect);
+        let icon_space = cf_text_inset(&extended, rect).unwrap();
         assert!(icon_space > 0, "the test icon must reserve text space");
         let value = workbook.get_formatted_cell_value(0, 1, 1).unwrap();
         let expected = FixedWidth.measure_text_width(&value, &font_css(&extended.style))
@@ -339,7 +316,7 @@ mod tests {
             + FIT_PADDING;
 
         assert_eq!(
-            fit_width(&workbook, &FixedWidth, 0, 1, 1, 1).unwrap(),
+            fit_width(&workbook, &FixedWidth, SheetIndex::new(0), 1, 1, 1).unwrap(),
             Some(expected)
         );
         // Two characters fit after the same icon reservation used by paint.
@@ -361,7 +338,7 @@ mod tests {
             .unwrap();
         let size = f64::from(extended.style.font.sz);
         assert_eq!(
-            fit_height(&workbook, &FixedWidth, 0, 1, 1, 1).unwrap(),
+            fit_height(&workbook, &FixedWidth, SheetIndex::new(0), 1, 1, 1).unwrap(),
             Some(size + size * LINE_HEIGHT_FACTOR + 2.0 * TEXT_V_INSET_PX)
         );
     }
@@ -370,7 +347,7 @@ mod tests {
     fn fit_height_reads_one_wrapped_block() {
         let mut workbook = UserModel::new_empty("fit", "en", "UTC", "en").unwrap();
         workbook.set_user_input(0, 1, 1, "one line").unwrap();
-        let height = fit_height(&workbook, &FixedWidth, 0, 1, 1, 1).unwrap();
+        let height = fit_height(&workbook, &FixedWidth, SheetIndex::new(0), 1, 1, 1).unwrap();
         // A single line is font height + padding, floored at MIN_EXTENT.
         assert!(height.is_some_and(|h| h >= MIN_EXTENT));
     }
@@ -393,7 +370,7 @@ mod tests {
                 "true",
             )
             .unwrap();
-        let unmerged_height = fit_height(&workbook, &FixedWidth, 0, 1, 1, 3)
+        let unmerged_height = fit_height(&workbook, &FixedWidth, SheetIndex::new(0), 1, 1, 3)
             .unwrap()
             .unwrap();
         workbook
@@ -406,7 +383,7 @@ mod tests {
             })
             .unwrap();
 
-        let height = fit_height(&workbook, &FixedWidth, 0, 1, 1, 3).unwrap();
+        let height = fit_height(&workbook, &FixedWidth, SheetIndex::new(0), 1, 1, 3).unwrap();
         let style = workbook.get_extended_cell_style(0, 1, 1).unwrap().style;
         let one_line_height = TextLineMetrics::resolve(
             &FixedWidth,

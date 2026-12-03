@@ -4,35 +4,26 @@ use iron_canvas_core::{
     geometry::path::{Path, PathCmd, PointF},
     painter::*,
 };
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-};
+use std::cell::Cell;
 
 pub struct NativePainter {
     context: Context,
     error: Cell<Option<cairo::Error>>,
-    widths: RefCell<HashMap<String, HashMap<String, f64>>>,
-    width_count: Cell<usize>,
-    font_metrics: RefCell<HashMap<String, FontMetrics>>,
 }
 impl NativePainter {
     pub fn new(surface: &ImageSurface) -> Result<Self, cairo::Error> {
         Ok(Self {
             context: Context::new(surface)?,
             error: Cell::new(None),
-            widths: RefCell::default(),
-            width_count: Cell::new(0),
-            font_metrics: RefCell::default(),
         })
     }
-    pub(crate) fn context(&self) -> &Context {
-        &self.context
-    }
-    pub(crate) fn clear_measure_cache(&self) {
-        self.widths.borrow_mut().clear();
-        self.width_count.set(0);
-        self.font_metrics.borrow_mut().clear();
+    pub(crate) fn new_scaled(surface: &ImageSurface, scale: f64) -> Result<Self, cairo::Error> {
+        // Pango uses the Cairo transform when it rounds glyph advances.
+        // Give measurement and drawing contexts the same transform.
+        let painter = Self::new(surface)?;
+        painter.apply_dpr_transform(scale);
+        painter.status()?;
+        Ok(painter)
     }
     pub fn status(&self) -> Result<(), cairo::Error> {
         self.error.get().map_or_else(|| self.context.status(), Err)
@@ -44,8 +35,8 @@ impl NativePainter {
             self.error.set(Some(e));
         }
     }
-    fn source(&self, color: PaintColor<'_>) {
-        let (r, g, b, a) = rgba(color.as_str());
+    fn source(&self, color: &str) {
+        let (r, g, b, a) = rgba(color);
         self.context.set_source_rgba(r, g, b, a);
     }
     fn rectangle(&self, rect: PixelRect) {
@@ -55,13 +46,13 @@ impl NativePainter {
     fn layout(&self, text: &str, css: &str) -> pango::Layout {
         let layout = pangocairo::functions::create_layout(&self.context);
         let mut font = pango::FontDescription::new();
-        let size = parse_font_size_px(css);
-        let family = css
-            .find("px")
-            .map(|i| css[i + 2..].trim().trim_matches('"'))
-            .filter(|s| !s.is_empty())
-            .unwrap_or("sans-serif");
-        font.set_family(family);
+        let (size, family) = parse_font_size_and_family(css);
+        let family = family.trim_matches('"');
+        font.set_family(if family.is_empty() {
+            "sans-serif"
+        } else {
+            family
+        });
         font.set_absolute_size(size * f64::from(pango::SCALE));
         if css.split_whitespace().any(|v| v == "bold") {
             font.set_weight(pango::Weight::Bold);
@@ -115,7 +106,7 @@ impl NativePainter {
             }
         }
     }
-    fn line(&self, x1: f64, y1: f64, x2: f64, y2: f64, color: PaintColor<'_>, width: f64) {
+    fn line(&self, x1: f64, y1: f64, x2: f64, y2: f64, color: &str, width: f64) {
         self.context.new_path();
         self.source(color);
         self.context.set_line_width(width);
@@ -128,9 +119,6 @@ impl NativePainter {
 }
 impl TextMetrics for NativePainter {
     fn font_metrics(&self, font_css: &str) -> Option<FontMetrics> {
-        if let Some(metrics) = self.font_metrics.borrow().get(font_css) {
-            return Some(*metrics);
-        }
         // Use the same description and context as Pango paint. The absolute
         // font size keeps the result in logical pixels at every device scale.
         let layout = self.layout("", font_css);
@@ -148,51 +136,28 @@ impl TextMetrics for NativePainter {
         if !metrics.is_valid() {
             return None;
         }
-        let mut cache = self.font_metrics.borrow_mut();
-        if cache.len() >= 256 {
-            cache.clear();
-        }
-        cache.insert(font_css.to_owned(), metrics);
         Some(metrics)
     }
 
     fn measure_text_width(&self, text: &str, font_css: &str) -> f64 {
-        if let Some(width) = self
-            .widths
-            .borrow()
-            .get(font_css)
-            .and_then(|font| font.get(text))
-        {
-            return *width;
-        }
-        let width = f64::from(self.layout(text, font_css).size().0) / f64::from(pango::SCALE);
-        if self.width_count.get() >= 4096 {
-            self.clear_measure_cache();
-        }
-        self.widths
-            .borrow_mut()
-            .entry(font_css.to_owned())
-            .or_default()
-            .insert(text.to_owned(), width);
-        self.width_count.set(self.width_count.get() + 1);
-        width
+        f64::from(self.layout(text, font_css).size().0) / f64::from(pango::SCALE)
     }
 }
 impl Painter for NativePainter {
-    fn rect_fill(&self, rect: PixelRect, color: PaintColor) {
+    fn rect_fill(&self, rect: PixelRect, color: &str) {
         self.context.new_path();
         self.rectangle(rect);
         self.source(color);
         self.record(self.context.fill());
     }
-    fn rect_fill_hgradient(&self, rect: PixelRect, from: PaintColor, to: PaintColor) {
+    fn rect_fill_hgradient(&self, rect: PixelRect, from: &str, to: &str) {
         if rect.width <= 0 || rect.height <= 0 {
             return;
         }
         let gradient =
             cairo::LinearGradient::new(f64::from(rect.left()), 0.0, f64::from(rect.right()), 0.0);
         for (offset, color) in [(0.0, from), (1.0, to)] {
-            let (r, g, b, a) = rgba(color.as_str());
+            let (r, g, b, a) = rgba(color);
             gradient.add_color_stop_rgba(offset, r, g, b, a);
         }
         self.record(self.context.set_source(&gradient));
@@ -200,7 +165,7 @@ impl Painter for NativePainter {
         self.rectangle(rect);
         self.record(self.context.fill());
     }
-    fn fill_path(&self, path: &Path<'_>, color: PaintColor) {
+    fn fill_path(&self, path: &Path<'_>, color: &str) {
         if path.validate().is_err() {
             return;
         }
@@ -208,7 +173,7 @@ impl Painter for NativePainter {
         self.source(color);
         self.record(self.context.fill());
     }
-    fn stroke_path(&self, path: &Path<'_>, color: PaintColor, style: &StrokeStyle<'_>) {
+    fn stroke_path(&self, path: &Path<'_>, color: &str, style: &StrokeStyle<'_>) {
         if path.validate().is_err() || !style.is_valid() {
             return;
         }
@@ -231,7 +196,7 @@ impl Painter for NativePainter {
         self.record(self.context.stroke());
         self.record(self.context.restore());
     }
-    fn fill_circle(&self, cx: f64, cy: f64, radius: f64, color: PaintColor) {
+    fn fill_circle(&self, cx: f64, cy: f64, radius: f64, color: &str) {
         if radius <= 0.0 {
             return;
         }
@@ -248,7 +213,7 @@ impl Painter for NativePainter {
         self.record(self.context.fill());
         self.record(self.context.restore());
     }
-    fn rect_stroke(&self, rect: PixelRect, color: PaintColor, width: f64) {
+    fn rect_stroke(&self, rect: PixelRect, color: &str, width: f64) {
         self.context.new_path();
         self.rectangle(rect);
         self.source(color);
@@ -256,7 +221,7 @@ impl Painter for NativePainter {
         self.context.set_dash(&[], 0.0);
         self.record(self.context.stroke());
     }
-    fn rect_dashed(&self, rect: PixelRect, color: PaintColor, width: f64) {
+    fn rect_dashed(&self, rect: PixelRect, color: &str, width: f64) {
         self.record(self.context.save());
         self.context.new_path();
         self.rectangle(rect);
@@ -266,19 +231,19 @@ impl Painter for NativePainter {
         self.record(self.context.stroke());
         self.record(self.context.restore());
     }
-    fn stroke_line(&self, line: Line, color: PaintColor, width: f64) {
+    fn stroke_line(&self, line: Line, color: &str, width: f64) {
         match line {
             Line::H { span, y } => self.stroke_hline(span, f64::from(y), color, width),
             Line::V { x, span } => self.stroke_vline(f64::from(x), span, color, width),
         }
     }
-    fn stroke_hline(&self, span: Span, y: f64, color: PaintColor, width: f64) {
+    fn stroke_hline(&self, span: Span, y: f64, color: &str, width: f64) {
         self.line(f64::from(span.from), y, f64::from(span.to), y, color, width);
     }
-    fn stroke_vline(&self, x: f64, span: Span, color: PaintColor, width: f64) {
+    fn stroke_vline(&self, x: f64, span: Span, color: &str, width: f64) {
         self.line(x, f64::from(span.from), x, f64::from(span.to), color, width);
     }
-    fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: PaintColor, width: f64) {
+    fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: &str, width: f64) {
         self.line(x1, y, x2, y, color, width);
     }
     fn push_clip(&self, rect: PixelRect) {
@@ -294,12 +259,12 @@ impl Painter for NativePainter {
         &self,
         text: &str,
         position: PointF,
-        font_css: PaintColor,
-        color: PaintColor,
+        font_css: &str,
+        color: &str,
         align: TextAlign,
         baseline: TextBaseline,
     ) {
-        let layout = self.layout(text, font_css.as_str());
+        let layout = self.layout(text, font_css);
         let (w, h) = layout.size();
         let w = f64::from(w) / f64::from(pango::SCALE);
         let h = f64::from(h) / f64::from(pango::SCALE);
@@ -320,7 +285,6 @@ impl Painter for NativePainter {
         self.context.move_to(x, y);
         pangocairo::functions::show_layout(&self.context, &layout);
     }
-    fn invalidate_cache(&self) {}
     fn apply_dpr_transform(&self, dpr: f64) {
         self.context.identity_matrix();
         self.context.scale(dpr, dpr);
@@ -380,11 +344,16 @@ fn rgba(css: &str) -> (f64, f64, f64, f64) {
                 values.get(3).copied().unwrap_or(1.0),
             ));
         }
-        match css.to_ascii_lowercase().as_str() {
-            "white" => Some((1.0, 1.0, 1.0, 1.0)),
-            "transparent" => Some((0.0, 0.0, 0.0, 0.0)),
-            _ => None,
+        if !css.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return None;
         }
+        let named = css.parse::<css_color::Srgb>().ok()?;
+        Some((
+            named.red.into(),
+            named.green.into(),
+            named.blue.into(),
+            named.alpha.into(),
+        ))
     };
     parse().unwrap_or((0.0, 0.0, 0.0, 1.0))
 }
@@ -392,8 +361,65 @@ fn rgba(css: &str) -> (f64, f64, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn metric_cache_keeps_font_identity_and_clears_after_invalidation() {
+    fn named_primary_colors_paint_the_expected_pixels() {
+        use iron_canvas_core::ThemeVariables;
+
+        for (name, argb) in [
+            ("red", 0xffff0000_u32),
+            ("GREEN", 0xff008000),
+            (" RebeccaPurple ", 0xff663399),
+            ("grey", 0xff808080),
+            ("transparent", 0x00000000),
+            ("unknown", 0xff000000),
+        ] {
+            let theme = ThemeVariables::new().with_primary(name).build();
+            let surface = ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+            let painter = NativePainter::new(&surface).unwrap();
+            painter.rect_fill(
+                PixelRect {
+                    width: 1,
+                    height: 1,
+                    ..Default::default()
+                },
+                &theme.selection_color,
+            );
+            painter.status().unwrap();
+            surface
+                .with_data(|data| assert_eq!(data, argb.to_ne_bytes(), "{name}"))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn pixel_unit_case_and_line_height_preserve_the_font_family() {
+        let surface = ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        let painter = NativePainter::new(&surface).unwrap();
+        let run = "iiiiiiiiii";
+        let expected = painter.measure_text_width(run, "14px monospace");
+        for css in [
+            "14PX monospace",
+            "14Px/1.4 monospace",
+            "14pX /1.4 monospace",
+            "14PX/ 1.4 monospace",
+            "14px / 20px monospace",
+        ] {
+            let font = painter.layout(run, css).font_description().unwrap();
+            assert_eq!(font.family().as_deref(), Some("monospace"), "{css}");
+            assert_eq!(painter.measure_text_width(run, css), expected, "{css}");
+        }
+
+        let css = "bold italic 14.5PX / 1.4 \"DejaVu Sans Mono\"";
+        let font = painter.layout(run, css).font_description().unwrap();
+        assert_eq!(font.family().as_deref(), Some("DejaVu Sans Mono"));
+        assert_eq!(font.weight(), pango::Weight::Bold);
+        assert_eq!(font.style(), pango::Style::Italic);
+        assert_eq!(f64::from(font.size()), 14.5 * f64::from(pango::SCALE));
+    }
+
+    #[test]
+    fn measurements_match_pango_for_each_font() {
         let surface = ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
         let painter = NativePainter::new(&surface).unwrap();
         for font in [
@@ -404,11 +430,19 @@ mod tests {
             let expected =
                 f64::from(painter.layout("Wide text", font).size().0) / f64::from(pango::SCALE);
             assert_eq!(painter.measure_text_width("Wide text", font), expected);
-            assert_eq!(painter.measure_text_width("Wide text", font), expected);
+            let layout = painter.layout("", font);
+            let expected = layout
+                .context()
+                .metrics(layout.font_description().as_ref(), None);
+            let scale = f64::from(pango::SCALE);
+            let measured = painter.font_metrics(font).unwrap();
+            assert_eq!(measured.ascent, f64::from(expected.ascent()) / scale);
+            assert_eq!(measured.descent, f64::from(expected.descent()) / scale);
+            assert_eq!(
+                measured.line_gap,
+                (f64::from(expected.height()) / scale - measured.ascent - measured.descent)
+                    .max(0.0),
+            );
         }
-        painter.clear_measure_cache();
-        assert!(painter.widths.borrow().is_empty());
-        assert_eq!(painter.width_count.get(), 0);
-        assert!(painter.measure_text_width("Wide text", "12px sans-serif") > 0.0);
     }
 }
