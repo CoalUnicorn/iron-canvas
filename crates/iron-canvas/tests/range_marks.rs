@@ -1,6 +1,6 @@
 use iron_canvas::{
-    CanvasSession, FormulaOverlay, OverlayState, RangeMark, RangeMarkStyle, RenderBackend,
-    RenderError, RenderRequest, RevisionToken, TextMetricsKey, WorksheetCache,
+    CanvasSession, FormulaOverlay, FormulaRefColor, FrameChange, OverlayState, RangeMark,
+    RangeMarkStyle, RenderBackend, RenderError, RenderRequest, RevisionToken, SheetIndex,
 };
 use iron_canvas_core::{
     CanvasTheme, CellCoord,
@@ -28,16 +28,12 @@ fn mark(range: GridRange) -> RangeMark {
 }
 fn request() -> RenderRequest {
     RenderRequest {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         revision: RevisionToken {
             workbook_id: 1,
             revision: 1,
         },
-        viewport: WorksheetViewport {
-            first_cell: CellCoord { row: 4, col: 4 },
-            width: 460,
-            height: 260,
-        },
+        viewport: WorksheetViewport::aligned(CellCoord { row: 4, col: 4 }, 460, 260),
         theme: CanvasTheme::light(),
         overlays: OverlayState::default(),
     }
@@ -52,12 +48,8 @@ fn workbook() -> UserModel<'static> {
     model.set_columns_hidden(0, 2, 2, true).unwrap();
     model
 }
-fn fills(session: &CanvasSession<SvgSceneBackend>, tint: &str) -> Vec<iron_canvas_core::PixelRect> {
-    session
-        .committed_frame()
-        .unwrap()
-        .worksheet
-        .scene
+fn fills(scene: &GridScene, tint: &str) -> Vec<iron_canvas_core::PixelRect> {
+    scene
         .passes
         .iter()
         .flat_map(|pass| pass.iter())
@@ -90,10 +82,14 @@ fn marks_use_exact_fragments_across_freeze_hidden_axes_and_merges() {
         },
     ];
     let mut session = CanvasSession::new(SvgSceneBackend::new());
-    session.render(&model, &request).unwrap();
+    let candidate = session.prepare_frame(&model, &request).unwrap();
+    let (layers, _) = candidate.layers().unwrap();
+    let overlay = layers.overlay.clone();
+    assert!(fills(layers.grid, &request.theme.inspection_tints[0]).is_empty());
+    session.render_prepared(candidate).unwrap();
     assert_eq!(session.visible_fragments(range(1, 1, 8, 8)).len(), 4);
     assert_eq!(
-        fills(&session, &request.theme.inspection_tints[0]),
+        fills(&overlay, &request.theme.inspection_tints[0]),
         session
             .visible_fragments(range(1, 1, 8, 8))
             .iter()
@@ -101,7 +97,7 @@ fn marks_use_exact_fragments_across_freeze_hidden_axes_and_merges() {
             .collect::<Vec<_>>()
     );
     assert_eq!(
-        fills(&session, &request.theme.inspection_tints[1]),
+        fills(&overlay, &request.theme.inspection_tints[1]),
         session
             .visible_fragments(range(4, 4, 4, 4))
             .iter()
@@ -113,11 +109,7 @@ fn marks_use_exact_fragments_across_freeze_hidden_axes_and_merges() {
         .iter()
         .map(|fragment| fragment.edges.iter().filter(|edge| **edge).count() * 2)
         .collect::<Vec<_>>();
-    let actual_edges = session
-        .committed_frame()
-        .unwrap()
-        .worksheet
-        .scene
+    let actual_edges = overlay
         .passes
         .iter()
         .flat_map(|pass| pass.iter())
@@ -139,21 +131,25 @@ fn mark_only_frames_reuse_content_and_never_create_input_targets() {
     let model = workbook();
     let mut request = request();
     request.overlays.formula_references.push(FormulaOverlay {
-        sheet: 0,
+        sheet: SheetIndex::new(0),
         range: range(5, 5, 6, 6),
-        color_index: 2,
+        color: FormulaRefColor::new(2).unwrap(),
     });
     let mut session = CanvasSession::new(SvgSceneBackend::new());
     session.render(&model, &request).unwrap();
-    let baseline = session.committed_frame().unwrap().worksheet.scene.clone();
+    let baseline = session.backend().document().unwrap().to_owned();
     let point = session.cell_rect(4, 4).unwrap().center();
     let before_hit = session.hit_test(point);
     let before_intent = session.pointer_intent(point, iron_canvas::PointerAction::Select);
     let formula_hit = session.formula_ref_hit_test(point, &[0]);
     request.overlays.range_marks = vec![mark(range(4, 4, 4, 4))];
+    let candidate = session.prepare_frame(&model, &request).unwrap();
+    let (layers, change) = candidate.layers().unwrap();
+    assert_eq!(change, FrameChange::OverlayOnly);
+    assert!(!fills(layers.overlay, &request.theme.inspection_tints[0]).is_empty());
     assert_eq!(
         session
-            .render(&model, &request)
+            .render_prepared(candidate)
             .unwrap()
             .extended_style_reads,
         0
@@ -164,7 +160,6 @@ fn mark_only_frames_reuse_content_and_never_create_input_targets() {
         before_intent
     );
     assert_eq!(session.formula_ref_hit_test(point, &[0]), formula_hit);
-    assert!(session.committed_frame().unwrap().worksheet.scene.passes.iter().flat_map(|pass| pass.iter()).any(|primitive| matches!(primitive, Primitive::RectFill { color, .. } if color.as_ref() == request.theme.inspection_tints[0].as_ref())));
     request.overlays.range_marks.clear();
     assert_eq!(
         session
@@ -173,27 +168,46 @@ fn mark_only_frames_reuse_content_and_never_create_input_targets() {
             .extended_style_reads,
         0
     );
-    assert_eq!(session.committed_frame().unwrap().worksheet.scene, baseline);
+    assert_eq!(session.backend().document(), Some(baseline.as_str()));
 }
 
 #[test]
-fn shared_content_never_carries_another_sessions_marks() {
+fn inspection_palette_changes_repaint_only_the_overlay() {
     let model = workbook();
     let mut request = request();
-    let mut cache = WorksheetCache::new(8);
-    let mut a = CanvasSession::new(SvgSceneBackend::new());
-    let mut b = CanvasSession::new(SvgSceneBackend::new());
-    request.overlays.range_marks = vec![mark(range(4, 4, 7, 7))];
-    a.render_cached(&mut cache, &model, &request, TextMetricsKey::new(1, 0))
-        .unwrap();
-    request.overlays.range_marks.clear();
-    let result = b
-        .render_cached(&mut cache, &model, &request, TextMetricsKey::new(1, 0))
-        .unwrap();
-    assert!(result.content_cached);
-    assert_eq!(result.extended_style_reads, 0);
-    assert!(fills(&b, &request.theme.inspection_tints[0]).is_empty());
-    assert!(!fills(&a, &request.theme.inspection_tints[0]).is_empty());
+    request.overlays.range_marks.push(mark(range(4, 4, 7, 7)));
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    session.render(&model, &request).unwrap();
+
+    request.theme.inspection_colors[0] = "#123456".into();
+    let recolored = session.prepare_frame(&model, &request).unwrap();
+    let (layers, change) = recolored.layers().unwrap();
+    assert_eq!(change, FrameChange::OverlayOnly);
+    assert!(
+        layers
+            .overlay
+            .passes
+            .iter()
+            .flat_map(|pass| pass.iter())
+            .any(
+                |p| matches!(p, Primitive::StrokePath { color, .. } if color.as_ref() == "#123456")
+            )
+    );
+    session.render_prepared(recolored).unwrap();
+
+    request.theme.inspection_tints[0] = "rgba(18,52,86,0.25)".into();
+    let retinted = session.prepare_frame(&model, &request).unwrap();
+    let (layers, change) = retinted.layers().unwrap();
+    assert_eq!(change, FrameChange::OverlayOnly);
+    assert!(!fills(layers.overlay, &request.theme.inspection_tints[0]).is_empty());
+    session.render_prepared(retinted).unwrap();
+    assert!(
+        session
+            .prepare_frame(&model, &request)
+            .unwrap()
+            .layers()
+            .is_none()
+    );
 }
 
 #[test]

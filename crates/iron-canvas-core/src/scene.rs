@@ -2,16 +2,21 @@
 //!
 //! Each paint pass shares its command buffer. Each command owns its path and
 //! dash buffers. A scene clone shares complete passes and their contents.
-pub mod retained;
 
 use crate::geometry::path::{Path, PathCmd, PointF};
-use crate::painter::{
-    LineCap, LineJoin, PaintColor, Painter, StrokeStyle, TextAlign, TextBaseline,
-};
+use crate::painter::{LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline};
 use crate::{Line, PixelRect};
-use std::{collections::HashSet, rc::Rc};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::rc::Rc;
 
-#[derive(Debug, Clone, PartialEq)]
+mod frame;
+pub mod worker;
+
+pub use frame::{FrameChange, FrameScene, RenderBackend};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneStroke {
     pub width: f64,
     pub cap: LineCap,
@@ -21,19 +26,34 @@ pub struct SceneStroke {
     pub dash: Box<[f64]>,
 }
 
+impl SceneStroke {
+    fn from_style(style: &StrokeStyle<'_>) -> Self {
+        Self {
+            width: style.width,
+            cap: style.cap,
+            join: style.join,
+            miter_limit: style.miter_limit,
+            dash: Box::from(style.dash),
+        }
+    }
+
+    fn as_style(&self) -> StrokeStyle<'_> {
+        StrokeStyle {
+            width: self.width,
+            cap: self.cap,
+            join: self.join,
+            miter_limit: self.miter_limit,
+            dash: &self.dash,
+        }
+    }
+}
+
 /// One drawing command. A clone copies path and dash buffers.
 /// Clone a complete scene to share its passes without these copies.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Primitive {
     RectFill {
         rect: PixelRect,
-        color: Rc<str>,
-    },
-    /// Adjacent solid rectangles in one row. Keep internal boundaries because
-    /// fractional device scales can rasterize them differently from their union.
-    RectFillRun {
-        rect: PixelRect,
-        edges: Rc<[i32]>,
         color: Rc<str>,
     },
     Gradient {
@@ -83,13 +103,72 @@ pub enum Primitive {
     },
 }
 /// Ordered drawing passes. The producer decides the meaning of each pass.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GridScene {
     pub clip: PixelRect,
     pub passes: Vec<Rc<[Primitive]>>,
 }
+
+/// A scene cannot replay its clip commands safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneClipError {
+    InvalidRectangle,
+    UnmatchedEnd,
+    UnclosedClip,
+}
+
+impl std::fmt::Display for SceneClipError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidRectangle => "A scene clip has an invalid rectangle.",
+            Self::UnmatchedEnd => "A scene clip ends before it starts.",
+            Self::UnclosedClip => "A scene clip has no end.",
+        })
+    }
+}
+
+impl std::error::Error for SceneClipError {}
+
 impl GridScene {
+    /// Check the viewport and clip commands. Return the maximum command depth.
+    /// A clip can start in one pass and end in a later pass.
+    pub fn validate_clips(&self) -> Result<usize, SceneClipError> {
+        if !self.clip.is_valid() {
+            return Err(SceneClipError::InvalidRectangle);
+        }
+        let mut depth = 0_usize;
+        let mut maximum = 0;
+        for primitive in self.passes.iter().flat_map(|pass| pass.iter()) {
+            match primitive {
+                Primitive::Clip { rect } => {
+                    if !rect.is_valid() {
+                        return Err(SceneClipError::InvalidRectangle);
+                    }
+                    depth += 1;
+                    maximum = maximum.max(depth);
+                }
+                Primitive::EndClip => {
+                    depth = depth.checked_sub(1).ok_or(SceneClipError::UnmatchedEnd)?;
+                }
+                Primitive::RectFill { .. }
+                | Primitive::Gradient { .. }
+                | Primitive::FillPath { .. }
+                | Primitive::StrokePath { .. }
+                | Primitive::Circle { .. }
+                | Primitive::Line { .. }
+                | Primitive::TextLine { .. }
+                | Primitive::Text { .. } => {}
+            }
+        }
+        if depth == 0 {
+            Ok(maximum)
+        } else {
+            Err(SceneClipError::UnclosedClip)
+        }
+    }
+
     /// Execute prepared primitives without model reads or text measurement.
+    /// Call [`Self::validate_clips`] before replaying commands from an external source.
     pub fn paint(&self, painter: &impl Painter) {
         painter.push_clip(self.clip);
         for pass in &self.passes {
@@ -99,102 +178,76 @@ impl GridScene {
         }
         painter.pop_clip();
     }
-    /// Cull commands outside a backend's device-aligned repair clip.
-    /// The backend owns the actual clip; this does not introduce a second edge.
-    pub fn paint_regions(&self, painter: &impl Painter, regions: &[PixelRect]) {
-        painter.push_clip(self.clip);
-        let mut clips = vec![(self.clip, true)];
-        for pass in &self.passes {
-            for op in pass.iter() {
-                let clip = clips.last().expect("root clip").0;
-                match op {
-                    Primitive::Clip { rect } => {
-                        let inner = clip.intersection(*rect).unwrap_or_default();
-                        let active = regions.iter().any(|r| inner.intersection(*r).is_some());
-                        if active {
-                            painter.push_clip(*rect);
-                        }
-                        clips.push((inner, active));
-                    }
-                    Primitive::EndClip => {
-                        if clips.len() > 1 && clips.pop().is_some_and(|c| c.1) {
-                            painter.pop_clip();
-                        }
-                    }
-                    _ => {
-                        if clip.width > 0
-                            && clip.height > 0
-                            && retained::coverage(op, clip, crate::Point::default()).is_some_and(
-                                |coverage| {
-                                    regions.iter().any(|r| coverage.intersection(*r).is_some())
-                                },
-                            )
-                        {
-                            op.paint(painter);
-                        }
-                    }
-                }
-            }
+
+    /// Append `above` passes after this scene's passes.
+    /// Keep this scene's viewport and clip the added passes to their own bounds.
+    pub fn stack(&self, above: &GridScene) -> GridScene {
+        let above = above.with_viewport(self.clip);
+        let mut passes = Vec::with_capacity(self.passes.len() + above.passes.len());
+        passes.extend(self.passes.iter().cloned());
+        passes.extend(above.passes.iter().cloned());
+        GridScene {
+            clip: self.clip,
+            passes,
         }
-        painter.pop_clip();
+    }
+
+    /// Use `viewport` as the outer clip. Keep the original clip for these passes.
+    pub fn with_viewport(&self, viewport: PixelRect) -> Cow<'_, Self> {
+        if self.clip == viewport {
+            return Cow::Borrowed(self);
+        }
+
+        let mut passes = Vec::new();
+        if self.clip.is_valid()
+            && viewport.is_valid()
+            && self.passes.iter().any(|pass| !pass.is_empty())
+            && let Some(clip) = self.clip.intersection(viewport)
+        {
+            // Use separate passes so the existing command buffers stay shared.
+            passes.reserve(self.passes.len() + 2);
+            passes.push(Rc::from([Primitive::Clip { rect: clip }]));
+            passes.extend(self.passes.iter().cloned());
+            passes.push(Rc::from([Primitive::EndClip]));
+        }
+        Cow::Owned(Self {
+            clip: viewport,
+            passes,
+        })
+    }
+
+    /// An empty scene with the same clip as this one.
+    pub fn empty_like(&self) -> GridScene {
+        GridScene {
+            clip: self.clip,
+            passes: Vec::new(),
+        }
     }
 }
+
 impl Primitive {
     fn paint(&self, painter: &impl Painter) {
         match self {
-            Primitive::RectFill { rect, color } => {
-                painter.rect_fill(*rect, PaintColor::Borrowed(color))
+            Primitive::RectFill { rect, color } => painter.rect_fill(*rect, color),
+            Primitive::Gradient { rect, from, to } => painter.rect_fill_hgradient(*rect, from, to),
+            Primitive::FillPath { path, color } => painter.fill_path(&Path::new(path), color),
+            Primitive::StrokePath { path, color, style } => {
+                painter.stroke_path(&Path::new(path), color, &style.as_style());
             }
-            Primitive::RectFillRun { rect, edges, color } => {
-                for pair in edges.windows(2) {
-                    painter.rect_fill(
-                        PixelRect {
-                            top_left: crate::Point {
-                                x: pair[0],
-                                y: rect.top(),
-                            },
-                            width: pair[1] - pair[0],
-                            height: rect.height,
-                        },
-                        PaintColor::Borrowed(color),
-                    );
-                }
-            }
-            Primitive::Gradient { rect, from, to } => painter.rect_fill_hgradient(
-                *rect,
-                PaintColor::Borrowed(from),
-                PaintColor::Borrowed(to),
-            ),
-            Primitive::FillPath { path, color } => {
-                painter.fill_path(&Path::new(path), PaintColor::Borrowed(color))
-            }
-            Primitive::StrokePath { path, color, style } => painter.stroke_path(
-                &Path::new(path),
-                PaintColor::Borrowed(color),
-                &StrokeStyle {
-                    width: style.width,
-                    cap: style.cap,
-                    join: style.join,
-                    miter_limit: style.miter_limit,
-                    dash: &style.dash,
-                },
-            ),
             Primitive::Circle {
                 cx,
                 cy,
                 radius,
                 color,
-            } => painter.fill_circle(*cx, *cy, *radius, PaintColor::Borrowed(color)),
-            Primitive::Line { line, color, width } => {
-                painter.stroke_line(*line, PaintColor::Borrowed(color), *width)
-            }
+            } => painter.fill_circle(*cx, *cy, *radius, color),
+            Primitive::Line { line, color, width } => painter.stroke_line(*line, color, *width),
             Primitive::TextLine {
                 x1,
                 x2,
                 y,
                 color,
                 width,
-            } => painter.stroke_text_hline(*x1, *x2, *y, PaintColor::Borrowed(color), *width),
+            } => painter.stroke_text_hline(*x1, *x2, *y, color, *width),
             Primitive::Clip { rect } => painter.push_clip(*rect),
             Primitive::EndClip => painter.pop_clip(),
             Primitive::Text {
@@ -208,8 +261,8 @@ impl Primitive {
             } => painter.fill_text(
                 text,
                 PointF::new(*x, *y),
-                PaintColor::Borrowed(font_css),
-                PaintColor::Borrowed(color),
+                font_css,
+                color,
                 *align,
                 *baseline,
             ),
@@ -217,84 +270,93 @@ impl Primitive {
     }
 }
 
+/// FNV-1a for the short color and font strings in one pass.
+/// The default SipHash costs more than the string copy it replaces.
+struct StringHasher(u64);
+
+impl Default for StringHasher {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::hash::Hasher for StringHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// Shares one `Rc<str>` for each distinct string in a scene pass.
+#[derive(Default)]
+struct Interner {
+    values: HashSet<Rc<str>, std::hash::BuildHasherDefault<StringHasher>>,
+}
+
+impl Interner {
+    fn intern(&mut self, value: &str) -> Rc<str> {
+        if let Some(shared) = self.values.get(value) {
+            return Rc::clone(shared);
+        }
+        let shared: Rc<str> = Rc::from(value);
+        self.values.insert(Rc::clone(&shared));
+        shared
+    }
+}
+
 /// Builds one pass from already resolved primitive arguments.
+///
+/// Colors and fonts repeat across cells. Each distinct string is stored once
+/// per pass, so a uniform sheet does not allocate one `Rc<str>` per primitive.
 #[derive(Default)]
 pub struct SceneBuilder {
     ops: Vec<Primitive>,
-    strings: HashSet<Rc<str>>,
+    colors: Interner,
+    fonts: Interner,
 }
 impl SceneBuilder {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             ops: Vec::with_capacity(capacity),
-            strings: HashSet::new(),
+            ..Self::default()
         }
-    }
-
-    fn intern(&mut self, value: &str) -> Rc<str> {
-        if let Some(value) = self.strings.get(value) {
-            return Rc::clone(value);
-        }
-        let value: Rc<str> = Rc::from(value);
-        self.strings.insert(Rc::clone(&value));
-        value
     }
 
     pub fn finish(self) -> Rc<[Primitive]> {
         self.ops.into()
     }
-    pub fn rect_fill(&mut self, rect: PixelRect, color: PaintColor) {
-        let color = self.intern(color.as_str());
+    pub fn rect_fill(&mut self, rect: PixelRect, color: &str) {
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::RectFill { rect, color });
     }
-    /// Store a row fill compactly while retaining each rectangle's raster edges.
-    /// Supply ordered boundaries from rect.left() through rect.right().
-    pub fn rect_fill_run(&mut self, rect: PixelRect, edges: &[i32], color: PaintColor) {
-        debug_assert!(
-            edges.len() >= 2
-                && edges.first() == Some(&rect.left())
-                && edges.last() == Some(&rect.right())
-                && edges.windows(2).all(|p| p[0] < p[1])
-        );
-        if edges.len() == 2 {
-            self.rect_fill(rect, color);
-            return;
-        }
-        let color = self.intern(color.as_str());
-        self.ops.push(Primitive::RectFillRun {
-            rect,
-            edges: Rc::from(edges),
-            color,
-        });
-    }
-    pub fn rect_fill_hgradient(&mut self, rect: PixelRect, from: PaintColor, to: PaintColor) {
-        let from = self.intern(from.as_str());
-        let to = self.intern(to.as_str());
+    pub fn rect_fill_hgradient(&mut self, rect: PixelRect, from: &str, to: &str) {
+        let from = self.colors.intern(from);
+        let to = self.colors.intern(to);
         self.ops.push(Primitive::Gradient { rect, from, to });
     }
-    pub fn fill_path(&mut self, path: &Path<'_>, color: PaintColor) {
-        let color = self.intern(color.as_str());
+    pub fn fill_path(&mut self, path: &Path<'_>, color: &str) {
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::FillPath {
             path: Box::from(path.cmds()),
             color,
         });
     }
-    pub fn stroke_path(&mut self, path: &Path<'_>, color: PaintColor, style: &StrokeStyle<'_>) {
-        let color = self.intern(color.as_str());
+    pub fn stroke_path(&mut self, path: &Path<'_>, color: &str, style: &StrokeStyle<'_>) {
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::StrokePath {
             path: Box::from(path.cmds()),
             color,
-            style: SceneStroke {
-                width: style.width,
-                cap: style.cap,
-                join: style.join,
-                miter_limit: style.miter_limit,
-                dash: Box::from(style.dash),
-            },
+            style: SceneStroke::from_style(style),
         });
     }
-    pub fn fill_circle(&mut self, cx: f64, cy: f64, radius: f64, color: PaintColor) {
-        let color = self.intern(color.as_str());
+    pub fn fill_circle(&mut self, cx: f64, cy: f64, radius: f64, color: &str) {
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::Circle {
             cx,
             cy,
@@ -302,12 +364,12 @@ impl SceneBuilder {
             color,
         });
     }
-    pub fn stroke_line(&mut self, line: Line, color: PaintColor, width: f64) {
-        let color = self.intern(color.as_str());
+    pub fn stroke_line(&mut self, line: Line, color: &str, width: f64) {
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::Line { line, color, width });
     }
-    pub fn stroke_text_hline(&mut self, x1: f64, x2: f64, y: f64, color: PaintColor, width: f64) {
-        let color = self.intern(color.as_str());
+    pub fn stroke_text_hline(&mut self, x1: f64, x2: f64, y: f64, color: &str, width: f64) {
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::TextLine {
             x1,
             x2,
@@ -322,18 +384,17 @@ impl SceneBuilder {
     pub fn pop_clip(&mut self) {
         self.ops.push(Primitive::EndClip);
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn fill_text(
         &mut self,
         text: &str,
         position: PointF,
-        font_css: PaintColor,
-        color: PaintColor,
+        font_css: &str,
+        color: &str,
         align: TextAlign,
         baseline: TextBaseline,
     ) {
-        let font_css = self.intern(font_css.as_str());
-        let color = self.intern(color.as_str());
+        let font_css = self.fonts.intern(font_css);
+        let color = self.colors.intern(color);
         self.ops.push(Primitive::Text {
             text: text.to_owned(),
             x: position.x,
@@ -344,33 +405,4 @@ impl SceneBuilder {
             baseline,
         });
     }
-}
-
-/// A backend stages a complete scene without changing visible output.
-/// A failed stage or commit must preserve the previous visible frame.
-/// A successful commit publishes the staged output in one operation.
-pub trait RenderBackend {
-    type StagedFrame;
-    type Error;
-    fn metrics(&self) -> &dyn crate::painter::TextMetrics;
-    fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error>;
-    /// Drop backend measurement memoization after fonts or metrics change.
-    fn invalidate_metrics(&mut self) {}
-    /// Return a fixed raster scale when this backend implements retained updates.
-    fn retained_scale(&self) -> Option<f64> {
-        None
-    }
-    /// Enable partial raster repair only after backend pixel-equivalence checks.
-    fn supports_partial_updates(&self) -> bool {
-        false
-    }
-    /// Default export behavior always produces a complete document.
-    fn stage_update(
-        &mut self,
-        scene: &GridScene,
-        _update: &retained::SceneUpdate,
-    ) -> Result<Self::StagedFrame, Self::Error> {
-        self.stage_frame(scene)
-    }
-    fn commit_frame(&mut self, staged: Self::StagedFrame) -> Result<(), Self::Error>;
 }

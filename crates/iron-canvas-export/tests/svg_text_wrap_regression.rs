@@ -26,7 +26,6 @@ fn wrapped_lines(
     font_css: &str,
 ) -> Vec<TextLine> {
     let mut lines = Vec::new();
-    let mut wrap_buf = String::new();
     layout_text_lines_into(
         metrics,
         font_css,
@@ -35,7 +34,6 @@ fn wrapped_lines(
         REAL_USABLE_WIDTH_PX,
         REAL_FONT_SIZE_PX * CHAR_WIDTH_FACTOR,
         &mut lines,
-        &mut wrap_buf,
     );
     lines
 }
@@ -53,6 +51,27 @@ fn assert_block_fits_row(lines: &[TextLine], backend: &str) {
          {REAL_ROW_HEIGHT_PX}px row — this is the bug that was reported, not just a \
          reduced line count"
     );
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_wrap_keeps_a_kerned_word_on_one_line() {
+    let painter = iron_canvas_export::SvgPainter::new(165, 60);
+    let mut lines = Vec::new();
+    layout_text_lines_into(
+        &painter,
+        "32px Inter",
+        "AVAVAVAV",
+        true,
+        165.0,
+        32.0,
+        &mut lines,
+    );
+
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].text, "AVAVAVAV");
+    // Chromium measures 158.375 px after it loads the embedded font.
+    assert!((lines[0].width - 158.375).abs() < 0.1);
 }
 
 #[cfg(feature = "svg")]

@@ -1,0 +1,53 @@
+name: Publish worksheet examples
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: examples/wordle-web/package-lock.json
+      - name: Install Rust and wasm-pack
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          cargo +stable install wasm-pack --version 0.15.0 --locked
+      - name: Build the worksheet
+        working-directory: examples/wordle-web
+        run: |
+          npm ci
+          npm run build
+      - name: Assemble the Pages site
+        run: |
+          mkdir -p _site
+          cp examples/pages/index.html _site/
+          cp -R examples/wordle-web/dist _site/wordle
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

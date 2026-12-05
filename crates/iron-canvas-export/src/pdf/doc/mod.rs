@@ -12,7 +12,6 @@ pub mod object;
 pub mod page;
 pub mod stream;
 
-pub use object::indirect_ref;
 pub use stream::ContentStream;
 
 /// PDF 1.7 magic + a 4-byte binary marker so naive `file`/transport
@@ -20,9 +19,7 @@ pub use stream::ContentStream;
 const PDF_HEADER: &[u8] = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n";
 
 pub struct PdfDocument {
-    /// `(obj_num, gen_num, raw_bytes)`. Generation is always 0 for our
-    /// single-version output. `raw_bytes` is the object body — what
-    /// would sit between `N 0 obj\n` and `\nendobj\n`.
+    /// Object number, generation, and body in allocation order.
     objects: Vec<(u32, u16, Vec<u8>)>,
 }
 
@@ -39,8 +36,41 @@ impl PdfDocument {
         }
     }
 
-    pub fn add_object(&mut self, num: u32, r#gen: u16, bytes: Vec<u8>) {
-        self.objects.push((num, r#gen, bytes));
+    /// Add the next object. Use its number and generation in references to it.
+    pub fn add_object(&mut self, num: u32, generation: u16, bytes: Vec<u8>) {
+        self.objects.push((num, generation, bytes));
+    }
+
+    /// Add the root `/Catalog` object.
+    pub fn add_catalog(&mut self, num: u32, pages_num: u32) {
+        self.add_object(num, 0, object::catalog_object(pages_num));
+    }
+
+    /// Add the root `/Pages` object with one kid.
+    pub fn add_pages(&mut self, num: u32, kid_num: u32) {
+        self.add_object(num, 0, object::pages_object(kid_num));
+    }
+
+    /// Add a `/Page` object.
+    pub fn add_page(
+        &mut self,
+        num: u32,
+        parent_num: u32,
+        contents_num: u32,
+        resources_num: u32,
+        width: u32,
+        height: u32,
+    ) {
+        self.add_object(
+            num,
+            0,
+            page::page_object(parent_num, contents_num, resources_num, width, height),
+        );
+    }
+
+    /// Add a `/Resources` object with Helvetica faces and shadings.
+    pub fn add_helvetica_resources(&mut self, num: u32, shadings: &[(String, String)]) {
+        self.add_object(num, 0, font::resources_object_with_helvetica(shadings));
     }
 
     pub fn finish(self) -> Vec<u8> {
@@ -48,11 +78,13 @@ impl PdfDocument {
         out.extend_from_slice(PDF_HEADER);
 
         let n = self.objects.len();
-        let mut offsets: Vec<u64> = Vec::with_capacity(n);
-        for (num, r#gen, bytes) in &self.objects {
-            offsets.push(out.len() as u64);
-            out.extend_from_slice(format!("{num} {gen} obj\n").as_bytes());
-            out.extend_from_slice(bytes);
+        // Object 1 is the catalog. Its trailer reference uses the same generation.
+        let root_generation = self.objects.first().map_or(0, |obj| obj.1);
+        let mut entries = Vec::with_capacity(n);
+        for (num, generation, bytes) in self.objects {
+            entries.push((out.len(), generation));
+            out.extend_from_slice(format!("{num} {generation} obj\n").as_bytes());
+            out.extend_from_slice(&bytes);
             if !bytes.ends_with(b"\n") {
                 out.push(b'\n');
             }
@@ -63,11 +95,17 @@ impl PdfDocument {
         out.extend_from_slice(format!("xref\n0 {}\n", n + 1).as_bytes());
         // Object 0 is the head of the free list, generation 65535 by spec.
         out.extend_from_slice(b"0000000000 65535 f \n");
-        for offset in &offsets {
-            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        for (offset, generation) in entries {
+            out.extend_from_slice(format!("{offset:010} {generation:05} n \n").as_bytes());
         }
 
-        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\n", n + 1).as_bytes());
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 {root_generation} R >>\n",
+                n + 1
+            )
+            .as_bytes(),
+        );
         out.extend_from_slice(format!("startxref\n{xref_offset}\n%%EOF").as_bytes());
         out
     }

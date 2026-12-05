@@ -9,48 +9,19 @@
 //! consumed outside the paint loop (e.g. for column-fit calculations)
 //! and must stay callable without a paint-time context.
 
-use std::borrow::Cow;
-
 use serde::{Deserialize, Serialize};
 
 use crate::Span;
+use crate::geometry::Line;
 use crate::geometry::path::{Path, PointF};
 use crate::geometry::pixel_rect::PixelRect;
-use crate::geometry::prim::Line;
 
-/// Color/font argument for the `Painter` surface. The `Static` variant carries
-/// a `&'static str` whose address is stable for the program lifetime, so the
-/// Canvas-2D backend can ptr-eq it against its cache without ever allocating
-/// a comparison `String`. `Borrowed` is the per-cell-owned path (cell fill
-/// override, custom border color, interned font CSS) and falls back to
-/// content-eq + `String` cache.
-#[derive(Copy, Clone)]
-pub enum PaintColor<'a> {
-    Static(&'static str),
-    Borrowed(&'a str),
-}
+mod text_metrics;
 
-impl<'a> PaintColor<'a> {
-    pub fn as_str(&self) -> &str {
-        match self {
-            PaintColor::Static(s) => s,
-            PaintColor::Borrowed(s) => s,
-        }
-    }
-
-    /// Lift a theme color (`Cow<'static, str>`) into a `PaintColor`. Built-in
-    /// themes carry `Cow::Borrowed(&'static str)` and route through `Static`,
-    /// preserving the painter's ptr-eq fast path. Host-page themes carry
-    /// `Cow::Owned(String)` and route through `Borrowed`, falling back to the
-    /// content-eq cache.
-    #[allow(clippy::ptr_arg)]
-    pub fn from_theme_str(s: &'a Cow<'static, str>) -> PaintColor<'a> {
-        match s {
-            Cow::Borrowed(s) => PaintColor::Static(s),
-            Cow::Owned(s) => PaintColor::Borrowed(s.as_str()),
-        }
-    }
-}
+pub use text_metrics::{
+    CHAR_WIDTH_FACTOR, DEFAULT_FONT_SIZE_PX, FontMetrics, TextMetrics, approx_text_width,
+    parse_font_size_and_family, parse_font_size_px,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextAlign {
@@ -59,10 +30,8 @@ pub enum TextAlign {
     End,
 }
 
-/// Typed group label for `Painter::begin_group`. Enumerates the layers and
-/// sub-sections the scene builder brackets — SVG emits `<g class="...">` with
-/// the kebab-case form and the Canvas-2D backend no-ops on it. Closed set: a
-/// typed enum keeps the SVG class names disciplined.
+/// Group label for [`Painter::begin_group`].
+/// SVG uses the label as a class name. Canvas 2D ignores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GroupClass {
@@ -114,62 +83,6 @@ pub enum TextBaseline {
     Alphabetic,
 }
 
-/// Per-char width as a fraction of font size — the deterministic glyph-width
-/// estimate shared by every backend without a host text metric (SVG, PDF)
-/// and by the text-layout measure fallback. One value keeps wrap
-/// math identical across all non-browser surfaces (measured == painted).
-pub const CHAR_WIDTH_FACTOR: f64 = 1.0;
-
-/// Deterministic text-width estimate: `chars × font_size_px × CHAR_WIDTH_FACTOR`.
-/// The single fallback every measureless `TextMetrics` backend serializes; each
-/// backend parses `font_size_px` via [`parse_font_size_px`] before calling.
-pub fn approx_text_width(font_size_px: f64, text: &str) -> f64 {
-    text.chars().count() as f64 * font_size_px * CHAR_WIDTH_FACTOR
-}
-
-/// Default size when a CSS `font` shorthand carries no `<n>px` token.
-pub const DEFAULT_FONT_SIZE_PX: f64 = 12.0;
-
-/// Extract the first `<n>px` token from a CSS `font` shorthand, falling back to
-/// [`DEFAULT_FONT_SIZE_PX`] when none is present. The single size parser every
-/// measureless backend (SVG, PDF) shares so they agree on wrap math.
-pub fn parse_font_size_px(font_css: &str) -> f64 {
-    font_css
-        .split_whitespace()
-        .find_map(|tok| tok.strip_suffix("px").and_then(|n| n.parse::<f64>().ok()))
-        .unwrap_or(DEFAULT_FONT_SIZE_PX)
-}
-
-/// Vertical font extents in logical pixels, relative to the alphabetic baseline.
-/// Ascent and descent are positive distances. The line gap is extra spacing.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FontMetrics {
-    pub ascent: f64,
-    pub descent: f64,
-    pub line_gap: f64,
-}
-
-impl FontMetrics {
-    pub fn is_valid(self) -> bool {
-        [self.ascent, self.descent, self.line_gap]
-            .into_iter()
-            .all(|value| value.is_finite() && value >= 0.0)
-            && self.ascent + self.descent > 0.0
-            && (self.ascent + self.descent + self.line_gap).is_finite()
-    }
-}
-
-pub trait TextMetrics {
-    /// Measure a complete run in logical pixels. Zero is a valid advance.
-    /// A negative or non-finite value selects the shared layout estimate.
-    fn measure_text_width(&self, text: &str, font_css: &str) -> f64;
-
-    /// Return selected-font extents. `None` uses the shared size fallback.
-    fn font_metrics(&self, _font_css: &str) -> Option<FontMetrics> {
-        None
-    }
-}
-
 /// How a stroke ends an open subpath or an independent segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -187,6 +100,15 @@ pub enum LineJoin {
     Round,
     Bevel,
 }
+
+/// Stroke width for the standard (thin) grid and border lines.
+pub const STANDARD_BORDER_WIDTH: i32 = 1;
+
+/// Default miter limit for scene strokes.
+pub const DEFAULT_MITER_LIMIT: f64 = 10.0;
+
+/// On/off lengths in CSS pixels for dashed rectangle outlines.
+pub const DASHED_RECT_PATTERN: [f64; 2] = [4.0, 3.0];
 
 /// Stroke appearance for [`Painter::stroke_path`].
 ///
@@ -223,14 +145,14 @@ impl StrokeStyle<'_> {
     note = "implement the full `Painter` drawing surface (rect/circle/path fills and strokes, clears, borders, text). Reference impls: `CanvasPainter` (iron-canvas-canvas2d), `SvgPainter` and `PdfPainter` (iron-canvas-export)"
 )]
 pub trait Painter: TextMetrics {
-    fn rect_fill(&self, rect: PixelRect, color: PaintColor);
+    fn rect_fill(&self, rect: PixelRect, color: &str);
     /// Fill `rect` with a horizontal linear gradient: `from` at the rect's
     /// left edge, `to` at its right edge. A zero-width or zero-height rect is
     /// a no-op. The renderer uses this for gradient data bars; every backend
     /// implements it with its native gradient (Canvas2D
     /// `createLinearGradient`, SVG `linearGradient`, PDF axial shading),
     /// never a browser-only shortcut or a banded approximation.
-    fn rect_fill_hgradient(&self, rect: PixelRect, from: PaintColor, to: PaintColor);
+    fn rect_fill_hgradient(&self, rect: PixelRect, from: &str, to: &str);
     /// Fill the float path with `color`, in logical pixel space.
     ///
     /// Uses the nonzero winding rule; fill implicitly closes each open
@@ -239,7 +161,7 @@ pub trait Painter: TextMetrics {
     /// bad arc) are no-ops. The path can carry lines, quadratic and cubic
     /// curves, and circular arcs, so a shape reaches every backend as a
     /// curve. The existing [`Self::fill_circle`] primitive stays available.
-    fn fill_path(&self, path: &Path<'_>, color: PaintColor);
+    fn fill_path(&self, path: &Path<'_>, color: &str);
     /// Stroke the float path with `color` and `style`.
     ///
     /// A path invalid under [`Path::validate`] or a style invalid under
@@ -250,38 +172,34 @@ pub trait Painter: TextMetrics {
     /// implementation sets color, width, cap, join, miter limit, and dash for
     /// this call only; a solid path installs an empty dash pattern explicitly.
     /// Every call starts a fresh path.
-    fn stroke_path(&self, path: &Path<'_>, color: PaintColor, style: &StrokeStyle<'_>);
+    fn stroke_path(&self, path: &Path<'_>, color: &str, style: &StrokeStyle<'_>);
     /// Fill the circle centred at `(cx, cy)` with the given `radius`, both in
     /// logical pixels. A non-positive radius is a no-op. Every backend draws
     /// it with its own curve primitive (Canvas2D `arc`, SVG `<circle>`, PDF
-    /// four cubic Béziers), so the edge stays smooth at any zoom or device
-    /// pixel ratio. The renderer uses this for the round conditional-
-    /// formatting glyphs; [`Self::fill_path`] rounds to integer points and
-    /// shows a 24-gon instead.
-    fn fill_circle(&self, cx: f64, cy: f64, radius: f64, color: PaintColor);
+    /// four cubic Béziers). The edge stays smooth when the scale changes.
+    /// [`Self::fill_path`] also accepts curves in floating-point coordinates.
+    fn fill_circle(&self, cx: f64, cy: f64, radius: f64, color: &str);
     /// Clear the pixels under `rect` to fully transparent. Canvas-2D maps
     /// to `ctx.clearRect`; backends that don't compose alpha (such as SVG)
     /// may no-op.
     fn clear_rect(&self, rect: PixelRect);
-    fn rect_stroke(&self, rect: PixelRect, color: PaintColor, width: f64);
-    fn rect_dashed(&self, rect: PixelRect, color: PaintColor, width: f64);
-    fn stroke_line(&self, line: Line, color: PaintColor, width: f64);
-    fn stroke_hline(&self, span: Span, y: f64, color: PaintColor, width: f64);
-    fn stroke_vline(&self, x: f64, span: Span, color: PaintColor, width: f64);
-    fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: PaintColor, width: f64);
+    fn rect_stroke(&self, rect: PixelRect, color: &str, width: f64);
+    fn rect_dashed(&self, rect: PixelRect, color: &str, width: f64);
+    fn stroke_line(&self, line: Line, color: &str, width: f64);
+    fn stroke_hline(&self, span: Span, y: f64, color: &str, width: f64);
+    fn stroke_vline(&self, x: f64, span: Span, color: &str, width: f64);
+    fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: &str, width: f64);
     fn push_clip(&self, rect: PixelRect);
     fn pop_clip(&self);
-    #[allow(clippy::too_many_arguments)]
     fn fill_text(
         &self,
         text: &str,
         position: PointF,
-        font_css: PaintColor,
-        color: PaintColor,
+        font_css: &str,
+        color: &str,
         align: TextAlign,
         baseline: TextBaseline,
     );
-    fn invalidate_cache(&self);
 
     /// Sync the backend's coordinate system to the device pixel ratio.
     /// Called after a backing-store resize. Canvas-2D resets the transform
@@ -290,24 +208,13 @@ pub trait Painter: TextMetrics {
     fn apply_dpr_transform(&self, dpr: f64);
 
     /// Restore sticky text-alignment defaults. Canvas-2D resets these on
-    /// `set_width/set_height`; this hook is called after `invalidate_cache`
-    /// so renderer code stays backend-agnostic. Other backends can no-op.
+    /// `set_width/set_height`. Other backends can no-op.
     fn reset_text_defaults(&self);
 
-    /// Open a named group around subsequent draws. SVG emits `<g class="..">`,
-    /// Canvas-2D no-ops. The scene builder brackets the grid and overlay
-    /// layers so SVG output is structured per layer.
+    /// Open a named group for subsequent draws.
+    /// SVG emits a group element. Canvas 2D ignores the group.
     fn begin_group(&self, class: GroupClass);
     fn end_group(&self);
-}
-
-/// Backends that can copy a rectangle of already-painted pixels in place.
-/// Split out of `Painter` so the scroll-blit dispatch becomes a compile-time
-/// trait bound rather than a runtime capability check; SVG simply omits the
-/// impl. `src` addresses the DPR-scaled backing store and the backend
-/// multiplies on its side — `dst` flows through the active DPR transform.
-pub trait BlitPainter: Painter {
-    fn blit(&self, src: PixelRect, dst: PixelRect);
 }
 
 #[cfg(test)]

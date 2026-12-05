@@ -1,16 +1,15 @@
-//! IronCalc-free Canvas2D surface for the iron-canvas grid renderer.
+//! Canvas 2D drawing for the iron-canvas grid renderer.
 //!
-//! Hosts the Canvas2D `Painter` impl (`CanvasPainter`), the atomic/retained
-//! scene backend (`Canvas2dSceneBackend`), and the CSS-var theme bridge
-//! (`theme_from_element`). Every component here touches `web-sys`,
-//! `wasm-bindgen`, or `js-sys`, but none depends on `ironcalc_base` — so this
-//! crate is reusable by a pure data-grid facade with no spreadsheet semantics.
+//! [`CanvasPainter`] draws with the browser's HTML and offscreen contexts.
+//! [`Canvas2dSceneBackend`] publishes frames to an HTML canvas.
+//! [`OffscreenSceneBackend`] draws frames on an offscreen canvas.
+//! [`theme_from_element`] reads theme values from the document.
 
-mod canvas_painter;
-mod measure_cache;
+mod backend;
+mod painter;
 pub mod theme_from_element;
+mod worker;
 
-pub use canvas_painter::CanvasPainter;
-
-mod scene;
-pub use scene::Canvas2dSceneBackend;
+pub use backend::{Canvas2dSceneBackend, OffscreenSceneBackend, OffscreenStagedFrame};
+pub use painter::CanvasPainter;
+pub use worker::WorkerRasterizer;

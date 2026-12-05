@@ -8,7 +8,8 @@ edition.workspace = true
 crate-type = ["rlib"]
 
 [dependencies]
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.13.3"
 

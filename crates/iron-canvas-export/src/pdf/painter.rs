@@ -13,13 +13,13 @@ use std::cell::{Cell, Ref, RefCell};
 use std::fmt;
 use std::io::Write as _;
 
-use iron_canvas_core::geometry::constants::DASHED_RECT_PATTERN;
-use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, arc_to_cubics, quad_to_cubic};
+use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, quad_to_cubic};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
-use iron_canvas_core::geometry::prim::{Line, Span};
+use iron_canvas_core::geometry::prim::{Line, Point, Span};
+use iron_canvas_core::painter::DASHED_RECT_PATTERN;
 use iron_canvas_core::painter::{
-    BlitPainter, FontMetrics, GroupClass, LineCap, LineJoin, PaintColor, Painter, StrokeStyle,
-    TextAlign, TextBaseline, TextMetrics, parse_font_size_px,
+    FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
+    TextMetrics, parse_font_size_px,
 };
 
 use crate::common::color::parse_css_color;
@@ -92,6 +92,11 @@ impl PdfPainter {
     /// Consume the painter and return a complete single-page PDF.
     /// Balance every clip and group before this call.
     pub fn finish(self) -> Vec<u8> {
+        self.finish_at(Point::default())
+    }
+
+    /// Use the scene coordinates at the top-left corner of the page.
+    pub(super) fn finish_at(self, origin: Point) -> Vec<u8> {
         self.assert_balanced();
         // Assemble the stream and registry with the painter's own dimensions.
         // No independent owner can change them during finalization.
@@ -100,6 +105,7 @@ impl PdfPainter {
             &self.shadings.into_inner(),
             self.width,
             self.height,
+            origin,
         )
     }
 
@@ -142,14 +148,14 @@ impl PdfPainter {
     }
 
     /// Emit `r g b rg` (nonstroking fill colour).
-    fn emit_fill_color(&self, color: PaintColor) {
-        let (r, g, b) = parse_css_color(color.as_str());
+    fn emit_fill_color(&self, color: &str) {
+        let (r, g, b) = parse_css_color(color);
         self.emit(format_args!("{r:.3} {g:.3} {b:.3} rg\n"));
     }
 
     /// Emit `r g b RG` (stroking colour).
-    fn emit_stroke_color(&self, color: PaintColor) {
-        let (r, g, b) = parse_css_color(color.as_str());
+    fn emit_stroke_color(&self, color: &str) {
+        let (r, g, b) = parse_css_color(color);
         self.emit(format_args!("{r:.3} {g:.3} {b:.3} RG\n"));
     }
 
@@ -216,7 +222,7 @@ impl PdfPainter {
                         }
                         Some(_) => {}
                     }
-                    arc_to_cubics(*spec, |c1, c2, end| {
+                    spec.for_each_cubic(|c1, c2, end| {
                         self.emit(format_args!(
                             "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c\n",
                             c1.x, c1.y, c2.x, c2.y, end.x, end.y
@@ -264,19 +270,19 @@ impl TextMetrics for PdfPainter {
 }
 
 impl Painter for PdfPainter {
-    fn rect_fill(&self, rect: PixelRect, color: PaintColor) {
+    fn rect_fill(&self, rect: PixelRect, color: &str) {
         let (x, y, w, h) = rect.as_f64_tuple();
         self.emit_fill_color(color);
         self.emit_rect(x, y, w, h);
         self.write_str("f\n");
     }
 
-    fn rect_fill_hgradient(&self, rect: PixelRect, from: PaintColor, to: PaintColor) {
+    fn rect_fill_hgradient(&self, rect: PixelRect, from: &str, to: &str) {
         let (x, y, w, h) = rect.as_f64_tuple();
         if w <= 0.0 || h <= 0.0 {
             return;
         }
-        let index = self.shading_index(from.as_str(), to.as_str());
+        let index = self.shading_index(from, to);
         // The shading is defined over a unit axis (`/Coords [0 0 1 0]`), so
         // clip to the bar rect in page space, then scale the unit axis onto
         // the rect before `sh`. `q`/`Q` scopes both the clip and the CTM.
@@ -288,7 +294,7 @@ impl Painter for PdfPainter {
         self.write_str("Q\n");
     }
 
-    fn fill_path(&self, path: &Path<'_>, color: PaintColor) {
+    fn fill_path(&self, path: &Path<'_>, color: &str) {
         if path.validate().is_err() || path.is_empty() {
             return;
         }
@@ -302,7 +308,7 @@ impl Painter for PdfPainter {
     /// so a styled path cannot leak a dash or a round cap into a later grid
     /// line, border, or underline. PDF strokes an open subpath as open; `S`
     /// closes nothing.
-    fn stroke_path(&self, path: &Path<'_>, color: PaintColor, style: &StrokeStyle<'_>) {
+    fn stroke_path(&self, path: &Path<'_>, color: &str, style: &StrokeStyle<'_>) {
         if path.validate().is_err() || !style.is_valid() || path.is_empty() {
             return;
         }
@@ -329,7 +335,7 @@ impl Painter for PdfPainter {
         self.write_str("Q\n");
     }
 
-    fn fill_circle(&self, cx: f64, cy: f64, radius: f64, color: PaintColor) {
+    fn fill_circle(&self, cx: f64, cy: f64, radius: f64, color: &str) {
         if !radius.is_finite() || radius <= 0.0 {
             return;
         }
@@ -381,10 +387,10 @@ impl Painter for PdfPainter {
         // matches what the canvas's default background paints over. Goes
         // through `rect_fill` so the `white` -> `(1, 1, 1)` mapping and the
         // `{:.3}` colour formatting keep exactly one definition in the crate.
-        self.rect_fill(rect, PaintColor::Static("white"));
+        self.rect_fill(rect, "white");
     }
 
-    fn rect_stroke(&self, rect: PixelRect, color: PaintColor, width: f64) {
+    fn rect_stroke(&self, rect: PixelRect, color: &str, width: f64) {
         let (x, y, w, h) = rect.as_f64_tuple();
         self.emit_stroke_color(color);
         self.emit_line_width(width);
@@ -392,7 +398,7 @@ impl Painter for PdfPainter {
         self.write_str("S\n");
     }
 
-    fn rect_dashed(&self, rect: PixelRect, color: PaintColor, width: f64) {
+    fn rect_dashed(&self, rect: PixelRect, color: &str, width: f64) {
         let (x, y, w, h) = rect.as_f64_tuple();
         self.emit_stroke_color(color);
         self.emit_line_width(width);
@@ -406,26 +412,26 @@ impl Painter for PdfPainter {
         self.write_str("[] 0 d\n");
     }
 
-    fn stroke_line(&self, line: Line, color: PaintColor, width: f64) {
+    fn stroke_line(&self, line: Line, color: &str, width: f64) {
         match line {
             Line::H { span, y } => self.stroke_hline(span, f64::from(y), color, width),
             Line::V { x, span } => self.stroke_vline(f64::from(x), span, color, width),
         }
     }
 
-    fn stroke_hline(&self, span: Span, y: f64, color: PaintColor, width: f64) {
+    fn stroke_hline(&self, span: Span, y: f64, color: &str, width: f64) {
         self.emit_stroke_color(color);
         self.emit_line_width(width);
         self.emit_line(f64::from(span.from), y, f64::from(span.to), y);
     }
 
-    fn stroke_vline(&self, x: f64, span: Span, color: PaintColor, width: f64) {
+    fn stroke_vline(&self, x: f64, span: Span, color: &str, width: f64) {
         self.emit_stroke_color(color);
         self.emit_line_width(width);
         self.emit_line(x, f64::from(span.from), x, f64::from(span.to));
     }
 
-    fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: PaintColor, width: f64) {
+    fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: &str, width: f64) {
         self.emit_stroke_color(color);
         self.emit_line_width(width);
         self.emit_line(x1, y, x2, y);
@@ -452,12 +458,12 @@ impl Painter for PdfPainter {
         &self,
         text: &str,
         position: PointF,
-        font_css: PaintColor,
-        color: PaintColor,
+        font_css: &str,
+        color: &str,
         align: TextAlign,
         baseline: TextBaseline,
     ) {
-        let font_str = font_css.as_str();
+        let font_str = font_css;
         let size = parse_font_size_px(font_str);
         let face = HelveticaFace::from_css(font_str);
         let font_resource = face.resource_name();
@@ -483,7 +489,7 @@ impl Painter for PdfPainter {
             TextBaseline::Alphabetic => position.y,
         };
 
-        let (r, g, b) = parse_css_color(color.as_str());
+        let (r, g, b) = parse_css_color(color);
 
         // One op: four formatted lines around the escaped string. Built in the
         // reusable scratch buffer, then flushed in a single write.
@@ -496,10 +502,6 @@ impl Painter for PdfPainter {
         pdf_string_escape(text, &mut buf);
         let _ = write!(buf, ") Tj\nET\n");
         self.write(buf.as_slice());
-    }
-
-    fn invalidate_cache(&self) {
-        // No setter cache to dump — PDF ops carry their own color/width.
     }
 
     fn apply_dpr_transform(&self, _dpr: f64) {
@@ -532,18 +534,9 @@ impl Painter for PdfPainter {
     }
 }
 
-impl BlitPainter for PdfPainter {
-    fn blit(&self, _src: PixelRect, _dst: PixelRect) {
-        // PDF has no source-copy primitive. The PDF scene backend stages a
-        // complete resolved scene through `Painter` ops and never issues a
-        // blit, so the no-op is sound.
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iron_canvas_core::geometry::prim::Point;
 
     fn content(painter: &PdfPainter) -> String {
         String::from_utf8(painter.stream().bytes().to_vec()).expect("content stream is UTF-8")
@@ -560,11 +553,7 @@ mod tests {
     #[test]
     fn gradient_registers_one_shading_and_clips_it() {
         let painter = PdfPainter::new(100, 50);
-        painter.rect_fill_hgradient(
-            rect(),
-            PaintColor::Static("#ffffff"),
-            PaintColor::Static("#3366cc"),
-        );
+        painter.rect_fill_hgradient(rect(), "#ffffff", "#3366cc");
         let content = content(&painter);
         assert!(
             content.contains("10.000 5.000 40.000 8.000 re"),
@@ -582,16 +571,8 @@ mod tests {
     #[test]
     fn repeated_colors_reuse_one_shading() {
         let painter = PdfPainter::new(100, 50);
-        painter.rect_fill_hgradient(
-            rect(),
-            PaintColor::Static("#ffffff"),
-            PaintColor::Static("#3366cc"),
-        );
-        painter.rect_fill_hgradient(
-            rect(),
-            PaintColor::Static("#ffffff"),
-            PaintColor::Static("#3366cc"),
-        );
+        painter.rect_fill_hgradient(rect(), "#ffffff", "#3366cc");
+        painter.rect_fill_hgradient(rect(), "#ffffff", "#3366cc");
         assert_eq!(painter.shadings().len(), 1);
         assert_eq!(content(&painter).matches("/Sh0 sh").count(), 2);
     }
@@ -605,8 +586,8 @@ mod tests {
                 width: 0,
                 height: 8,
             },
-            PaintColor::Static("#ffffff"),
-            PaintColor::Static("#000000"),
+            "#ffffff",
+            "#000000",
         );
         assert!(painter.shadings().is_empty());
         assert!(content(&painter).is_empty());
@@ -624,8 +605,8 @@ mod tests {
             painter.fill_text(
                 "styled",
                 PointF::new(0.0, 12.0),
-                PaintColor::Static(font_css),
-                PaintColor::Static("#000"),
+                font_css,
+                "#000",
                 TextAlign::Start,
                 TextBaseline::Alphabetic,
             );
@@ -648,7 +629,7 @@ mod tests {
     #[test]
     fn circle_emits_four_arcs_and_fills() {
         let painter = PdfPainter::new(100, 50);
-        painter.fill_circle(20.0, 10.0, 5.0, PaintColor::Static("#84cb1f"));
+        painter.fill_circle(20.0, 10.0, 5.0, "#84cb1f");
         let content = content(&painter);
         assert!(content.starts_with("0.518 0.796 0.122 rg\n"), "{content}");
         assert!(
@@ -672,7 +653,7 @@ mod tests {
     #[test]
     fn non_positive_circle_radius_emits_nothing() {
         let painter = PdfPainter::new(100, 50);
-        painter.fill_circle(20.0, 10.0, 0.0, PaintColor::Static("#000000"));
+        painter.fill_circle(20.0, 10.0, 0.0, "#000000");
         assert!(content(&painter).is_empty());
     }
 }

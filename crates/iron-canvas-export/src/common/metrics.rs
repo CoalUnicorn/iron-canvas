@@ -16,6 +16,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use iron_canvas_core::painter::{FontMetrics, approx_text_width};
+use ttf_parser::{
+    Face, GlyphId, Tag,
+    gdef::GlyphClass,
+    gpos::{PairAdjustment, PositioningSubtable},
+};
 
 //  Inter (SVG)
 
@@ -23,10 +28,9 @@ use iron_canvas_core::painter::{FontMetrics, approx_text_width};
 /// source, submodule commit, and license (`assets/OFL.txt`).
 const INTER_TTF: &[u8] = include_bytes!("../../assets/inter-regular.ttf");
 
-fn inter_face() -> &'static ttf_parser::Face<'static> {
-    static FACE: LazyLock<ttf_parser::Face<'static>> = LazyLock::new(|| {
-        ttf_parser::Face::parse(INTER_TTF, 0).expect("bundled Inter TTF must parse")
-    });
+fn inter_face() -> &'static Face<'static> {
+    static FACE: LazyLock<Face<'static>> =
+        LazyLock::new(|| Face::parse(INTER_TTF, 0).expect("bundled Inter TTF must parse"));
     &FACE
 }
 
@@ -41,32 +45,79 @@ pub fn inter_font_metrics(size_px: f64) -> FontMetrics {
     }
 }
 
-/// Sum per-character advances for `text`.
-///
-/// `advance` returns the real advance for a character, or `None` when that
-/// font's table has no entry for it — such a character alone falls back to the
-/// flat [`approx_text_width`] estimate, so every mapped script keeps working
-/// exactly as before. Each backend passes its own per-char lookup, so the
-/// fallback and the summing live here once.
-fn sum_advances(text: &str, size_px: f64, advance: impl Fn(char) -> Option<f64>) -> f64 {
-    text.chars()
-        .map(|c| {
-            advance(c).unwrap_or_else(|| approx_text_width(size_px, c.encode_utf8(&mut [0u8; 4])))
+/// Inter has one kerning lookup. Its subtables contain individual pairs and
+/// classes of pairs. For each pair, the first matching subtable sets the advance.
+fn inter_pair_adjustment(left: GlyphId, right: GlyphId) -> i16 {
+    static PAIRS: LazyLock<Vec<PairAdjustment<'static>>> = LazyLock::new(|| {
+        let layout = inter_face()
+            .tables()
+            .gpos
+            .expect("Inter has positioning data");
+        let feature = layout
+            .features
+            .find(Tag::from_bytes(b"kern"))
+            .expect("Inter has kerning data");
+        let lookup = feature
+            .lookup_indices
+            .get(0)
+            .and_then(|index| layout.lookups.get(index))
+            .expect("Inter has a kerning lookup");
+        lookup
+            .subtables
+            .into_iter::<PositioningSubtable>()
+            .filter_map(|table| match table {
+                PositioningSubtable::Pair(pairs) => Some(pairs),
+                _ => None,
+            })
+            .collect()
+    });
+    PAIRS
+        .iter()
+        .find_map(|table| {
+            let index = table.coverage().get(left)?;
+            let (first, _) = match table {
+                PairAdjustment::Format1 { sets, .. } => sets.get(index)?.get(right)?,
+                PairAdjustment::Format2 {
+                    classes, matrix, ..
+                } => matrix.get((classes.0.get(left), classes.1.get(right)))?,
+            };
+            Some(first.x_advance)
         })
-        .sum()
+        .unwrap_or(0)
 }
 
-/// Sum of real Inter glyph advances for `text` at `size_px`. Characters with
-/// no glyph in the embedded subset fall back to the flat estimate for that
-/// character alone.
+/// Measure the glyph advances and kerning of the Inter font embedded in the SVG.
 pub fn inter_advance_width(text: &str, size_px: f64) -> f64 {
     let face = inter_face();
-    let units_per_em = f64::from(face.units_per_em());
-    sum_advances(text, size_px, |c| {
-        face.glyph_index(c)
-            .and_then(|id| face.glyph_hor_advance(id))
-            .map(|adv| f64::from(adv) / units_per_em * size_px)
-    })
+    let scale = size_px / f64::from(face.units_per_em());
+    let mut width = 0.0;
+    let mut previous = None;
+    for ch in text.chars() {
+        let Some((glyph, advance)) = face
+            .glyph_index(ch)
+            .and_then(|glyph| Some((glyph, face.glyph_hor_advance(glyph)?)))
+        else {
+            width += approx_text_width(size_px, ch.encode_utf8(&mut [0; 4]));
+            // A fallback font ends the Inter run. Its neighbors cannot form a pair.
+            previous = None;
+            continue;
+        };
+
+        width += f64::from(advance) * scale;
+        // Inter's kerning lookup skips combining marks when it selects a pair.
+        if face
+            .tables()
+            .gdef
+            .and_then(|table| table.glyph_class(glyph))
+            != Some(GlyphClass::Mark)
+        {
+            if let Some(left) = previous {
+                width += f64::from(inter_pair_adjustment(left, glyph)) * scale;
+            }
+            previous = Some(glyph);
+        }
+    }
+    width
 }
 
 /// Base64 (standard alphabet, padded) of the embedded Inter TTF, for the SVG
@@ -106,6 +157,8 @@ mod tests {
         // Not in the Latin subset — must not silently measure 0.
         let w = inter_advance_width("📋", 13.0);
         assert_eq!(w, approx_text_width(13.0, "📋"));
+        let pair = inter_advance_width("AV", 13.0);
+        assert!((inter_advance_width("AV📋AV", 13.0) - (pair + w + pair)).abs() < 1e-9);
     }
 
     #[test]

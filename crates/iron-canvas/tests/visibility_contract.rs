@@ -4,10 +4,8 @@
 //! known defects. A passing test in that module does not satisfy a P4 gate.
 //! Replace each defect assertion with the required behavior after E3 lands.
 
+use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW};
 use ironcalc_base::{Model, UserModel, expressions::types::Area};
-
-const LAST_ROW: i32 = 1_048_576;
-const LAST_COLUMN: i32 = 16_384;
 
 #[derive(Clone, Copy, Debug)]
 enum Axis {

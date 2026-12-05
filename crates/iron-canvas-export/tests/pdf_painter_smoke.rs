@@ -1,4 +1,4 @@
-//! Smoke test: each `Painter`/`BlitPainter`/`TextMetrics` method on
+//! Smoke test: each `Painter`/`TextMetrics` method on
 //! `PdfPainter` emits the right PDF content-stream ops.
 //!
 //! The contract that needs covering for PDF is the
@@ -15,8 +15,7 @@ use iron_canvas_core::geometry::path::{Path, PathCmd, PointF};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
 use iron_canvas_core::geometry::prim::{Line, Point, Span};
 use iron_canvas_core::painter::{
-    BlitPainter, GroupClass, LineCap, LineJoin, PaintColor, Painter, StrokeStyle, TextAlign,
-    TextBaseline, TextMetrics,
+    GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline, TextMetrics,
 };
 use iron_canvas_export::common::metrics;
 use iron_canvas_export::pdf::PdfPainter;
@@ -47,11 +46,7 @@ fn stream_bytes(p: &PdfPainter) -> Vec<u8> {
 #[test]
 fn finish_preserves_content_dimensions_and_gradient_resources() {
     let painter = PdfPainter::new(W, H);
-    painter.rect_fill_hgradient(
-        rect(0, 0, 20, 10),
-        PaintColor::Static("#ffffff"),
-        PaintColor::Static("#ff0000"),
-    );
+    painter.rect_fill_hgradient(rect(0, 0, 20, 10), "#ffffff", "#ff0000");
     {
         let stream = painter.stream();
         let shadings = painter.shadings();
@@ -59,11 +54,7 @@ fn finish_preserves_content_dimensions_and_gradient_resources() {
         assert_eq!(&*shadings, &[("#ffffff".into(), "#ff0000".into())]);
     }
     // Inspection releases both borrows before more output is added.
-    painter.rect_fill_hgradient(
-        rect(20, 0, 20, 10),
-        PaintColor::Static("#000000"),
-        PaintColor::Static("#0000ff"),
-    );
+    painter.rect_fill_hgradient(rect(20, 0, 20, 10), "#000000", "#0000ff");
     let content = snapshot(&painter);
     let bytes = painter.finish();
     let document = String::from_utf8_lossy(&bytes);
@@ -87,7 +78,7 @@ fn finish_preserves_content_dimensions_and_gradient_resources() {
 #[test]
 fn rect_fill_emits_rgb_then_re_then_f() {
     let p = PdfPainter::new(W, H);
-    p.rect_fill(rect(10, 20, 30, 40), PaintColor::Static("#ff0000"));
+    p.rect_fill(rect(10, 20, 30, 40), "#ff0000");
     let s = snapshot(&p);
     assert!(s.contains("1.000 0.000 0.000 rg"), "missing red rg: {s:?}");
     assert!(
@@ -100,7 +91,7 @@ fn rect_fill_emits_rgb_then_re_then_f() {
 #[test]
 fn rect_stroke_emits_rgb_width_re_S() {
     let p = PdfPainter::new(W, H);
-    p.rect_stroke(rect(5, 5, 10, 10), PaintColor::Static("#00ff00"), 2.5);
+    p.rect_stroke(rect(5, 5, 10, 10), "#00ff00", 2.5);
     let s = snapshot(&p);
     assert!(
         s.contains("0.000 1.000 0.000 RG"),
@@ -117,7 +108,7 @@ fn rect_stroke_emits_rgb_width_re_S() {
 #[test]
 fn rect_dashed_emits_dash_pattern_and_resets() {
     let p = PdfPainter::new(W, H);
-    p.rect_dashed(rect(0, 0, 10, 10), PaintColor::Static("#0000ff"), 1.0);
+    p.rect_dashed(rect(0, 0, 10, 10), "#0000ff", 1.0);
     let s = snapshot(&p);
     assert!(s.contains("[4 3] 0 d"), "missing dash pattern: {s:?}");
     assert!(s.contains("[] 0 d"), "missing dash reset: {s:?}");
@@ -140,12 +131,7 @@ fn clear_rect_fills_white() {
 #[test]
 fn stroke_hline_emits_m_l_S() {
     let p = PdfPainter::new(W, H);
-    p.stroke_hline(
-        Span { from: 10, to: 90 },
-        25.0,
-        PaintColor::Static("#000000"),
-        1.0,
-    );
+    p.stroke_hline(Span { from: 10, to: 90 }, 25.0, "#000000", 1.0);
     let s = snapshot(&p);
     assert!(s.contains("10.000 25.000 m"), "missing moveto: {s:?}");
     assert!(s.contains("90.000 25.000 l"), "missing lineto: {s:?}");
@@ -155,12 +141,7 @@ fn stroke_hline_emits_m_l_S() {
 #[test]
 fn stroke_vline_emits_m_l_S() {
     let p = PdfPainter::new(W, H);
-    p.stroke_vline(
-        50.0,
-        Span { from: 5, to: 45 },
-        PaintColor::Static("#000000"),
-        1.0,
-    );
+    p.stroke_vline(50.0, Span { from: 5, to: 45 }, "#000000", 1.0);
     let s = snapshot(&p);
     assert!(s.contains("50.000 5.000 m"));
     assert!(s.contains("50.000 45.000 l"));
@@ -174,7 +155,7 @@ fn stroke_line_dispatches_h_and_v() {
             span: Span { from: 0, to: 10 },
             y: 5,
         },
-        PaintColor::Static("#000000"),
+        "#000000",
         1.0,
     );
     p.stroke_line(
@@ -182,7 +163,7 @@ fn stroke_line_dispatches_h_and_v() {
             x: 5,
             span: Span { from: 0, to: 10 },
         },
-        PaintColor::Static("#000000"),
+        "#000000",
         1.0,
     );
     let s = snapshot(&p);
@@ -221,8 +202,8 @@ fn fill_text_emits_BT_Tf_color_Tm_Tj_ET() {
     p.fill_text(
         "Hi",
         iron_canvas_core::geometry::path::PointF::new(20.0, 15.0),
-        PaintColor::Static("14px sans-serif"),
-        PaintColor::Static("#000000"),
+        "14px sans-serif",
+        "#000000",
         TextAlign::Start,
         TextBaseline::Alphabetic,
     );
@@ -244,8 +225,8 @@ fn fill_text_align_center_shifts_x_by_half_width() {
     p.fill_text(
         "abcd",
         iron_canvas_core::geometry::path::PointF::new(100.0, 20.0),
-        PaintColor::Static("10px sans-serif"),
-        PaintColor::Static("#000000"),
+        "10px sans-serif",
+        "#000000",
         TextAlign::Center,
         TextBaseline::Alphabetic,
     );
@@ -263,8 +244,8 @@ fn fill_text_align_end_shifts_x_by_full_width() {
     p.fill_text(
         "abcd",
         iron_canvas_core::geometry::path::PointF::new(100.0, 20.0),
-        PaintColor::Static("10px sans-serif"),
-        PaintColor::Static("#000000"),
+        "10px sans-serif",
+        "#000000",
         TextAlign::End,
         TextBaseline::Alphabetic,
     );
@@ -297,8 +278,8 @@ fn selected_helvetica_face_controls_width_and_alignment() {
             painter.fill_text(
                 "iiii",
                 iron_canvas_core::geometry::path::PointF::new(220.0, 60.0),
-                PaintColor::Static(font),
-                PaintColor::Static("#000000"),
+                font,
+                "#000000",
                 align,
                 TextBaseline::Alphabetic,
             );
@@ -318,16 +299,7 @@ fn bold_text_wraps_at_its_actual_advance_width() {
     let painter = PdfPainter::new(400, 100);
     for (font, expected_lines) in [("40px Helvetica", 1), ("bold 40px Helvetica", 2)] {
         let mut lines = Vec::new();
-        layout_text_lines_into(
-            &painter,
-            font,
-            "iiii iiii",
-            true,
-            90.0,
-            40.0,
-            &mut lines,
-            &mut String::new(),
-        );
+        layout_text_lines_into(&painter, font, "iiii iiii", true, 90.0, 40.0, &mut lines);
         assert_eq!(lines.len(), expected_lines, "{font}");
     }
 }
@@ -358,29 +330,13 @@ fn fill_text_escapes_parens_and_backslash() {
     p.fill_text(
         "a(b\\c)",
         iron_canvas_core::geometry::path::PointF::new(0.0, 0.0),
-        PaintColor::Static("12px sans-serif"),
-        PaintColor::Static("#000000"),
+        "12px sans-serif",
+        "#000000",
         TextAlign::Start,
         TextBaseline::Alphabetic,
     );
     let s = snapshot(&p);
     assert!(s.contains("(a\\(b\\\\c\\)) Tj"), "escape failed: {s:?}");
-}
-
-#[test]
-fn blit_is_no_op() {
-    let p = PdfPainter::new(W, H);
-    p.blit(rect(0, 0, 10, 10), rect(20, 20, 10, 10));
-    assert_eq!(stream_bytes(&p), b"", "blit must emit nothing for PDF");
-}
-
-#[test]
-fn invalidate_cache_and_reset_text_defaults_are_no_ops() {
-    let p = PdfPainter::new(W, H);
-    p.invalidate_cache();
-    p.reset_text_defaults();
-    p.apply_dpr_transform(2.0);
-    assert_eq!(stream_bytes(&p), b"", "no-op ops must emit nothing");
 }
 
 #[test]
@@ -418,7 +374,7 @@ fn stroke_path_emits_full_state_then_S() {
             PathCmd::Move(PointF::new(1.0, 2.0)),
             PathCmd::Line(PointF::new(9.0, 8.0)),
         ]),
-        PaintColor::Static("#ff0000"),
+        "#ff0000",
         &StrokeStyle {
             width: 2.5,
             cap: LineCap::Round,
@@ -449,7 +405,7 @@ fn stroke_path_state_is_isolated_from_a_later_stroke() {
             PathCmd::Move(PointF::new(1.0, 2.0)),
             PathCmd::Line(PointF::new(9.0, 8.0)),
         ]),
-        PaintColor::Static("#ff0000"),
+        "#ff0000",
         &StrokeStyle {
             width: 2.5,
             cap: LineCap::Round,
@@ -458,7 +414,7 @@ fn stroke_path_state_is_isolated_from_a_later_stroke() {
             dash: &[3.0, 1.0],
         },
     );
-    p.rect_stroke(rect(0, 0, 10, 10), PaintColor::Static("#00ff00"), 1.0);
+    p.rect_stroke(rect(0, 0, 10, 10), "#00ff00", 1.0);
     let s = snapshot(&p);
     // The styled path's `q`/`Q` scope must keep its dash from reaching the
     // later solid rect stroke.

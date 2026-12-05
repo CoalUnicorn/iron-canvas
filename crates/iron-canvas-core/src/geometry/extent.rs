@@ -6,7 +6,7 @@
 //! backend, and export path names them.
 
 /// Size of the drawable canvas in logical (CSS) pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CanvasSize {
     pub w: f64,
     pub h: f64,

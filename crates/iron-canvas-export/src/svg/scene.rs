@@ -2,9 +2,8 @@
 use super::SvgPainter;
 use iron_canvas_core::{
     painter::TextMetrics,
-    scene::{GridScene, RenderBackend},
+    scene::{FrameChange, FrameScene, GridScene, RenderBackend, SceneClipError},
 };
-use std::convert::Infallible;
 
 pub struct SvgSceneBackend {
     metrics: SvgPainter,
@@ -22,25 +21,35 @@ impl SvgSceneBackend {
             committed: None,
         }
     }
+    fn render_document(scene: &GridScene) -> String {
+        let painter = SvgPainter::new(scene.clip.width as u32, scene.clip.height as u32);
+        scene.paint(&painter);
+        painter.finish_at(scene.clip.top_left)
+    }
+
     pub fn document(&self) -> Option<&str> {
         self.committed.as_deref()
     }
 }
 impl RenderBackend for SvgSceneBackend {
     type StagedFrame = String;
-    type Error = Infallible;
+    type Error = SceneClipError;
     fn metrics(&self) -> &dyn TextMetrics {
         &self.metrics
     }
-    fn stage_frame(&mut self, scene: &GridScene) -> Result<String, Infallible> {
-        let painter = SvgPainter::new(
-            scene.clip.width.max(0) as u32,
-            scene.clip.height.max(0) as u32,
-        );
-        scene.paint(&painter);
-        Ok(painter.finish())
+    fn stage_frame(&mut self, scene: &GridScene) -> Result<String, Self::Error> {
+        scene.validate_clips()?;
+        Ok(Self::render_document(scene))
     }
-    fn commit_frame(&mut self, staged: String) -> Result<(), Infallible> {
+    fn stage_layers(
+        &mut self,
+        frame: &FrameScene<'_>,
+        _: FrameChange,
+    ) -> Result<String, Self::Error> {
+        let scene = crate::checked_combined_scene(frame)?;
+        Ok(Self::render_document(&scene))
+    }
+    fn commit_frame(&mut self, staged: String) -> Result<(), Self::Error> {
         self.committed = Some(staged);
         Ok(())
     }

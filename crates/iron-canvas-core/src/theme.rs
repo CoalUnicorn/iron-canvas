@@ -1,56 +1,44 @@
 use std::borrow::Cow;
 
-/// Color palette for formula reference overlays.
-///
-/// Assigned round-robin by token insertion order. Mirrors IronCalc's
-/// palette so cross-app formulas share a consistent visual language.
-pub const FORMULA_REF_COLORS: &[&str] = &[
-    "#59B9BC", // Cyan
-    "#EC5753", // Flamingo
-    "#3358B7", // Blue
-    "#F0C419", // Yellow
-    "#28A745", // Emerald
-    "#8B5CF6", // Violet
-    "#9B2335", // Burgundy
-    "#8DB600", // Wasabi
-    "#E53E3E", // Red
-    "#0B9A8A", // Teal
+/// Formula reference outline and fill colors in reference order.
+pub const FORMULA_REF_PALETTE: [(&str, &str); 10] = [
+    ("#59B9BC", "rgba(89,185,188,0.08)"),
+    ("#EC5753", "rgba(236,87,83,0.08)"),
+    ("#3358B7", "rgba(51,88,183,0.08)"),
+    ("#F0C419", "rgba(240,196,25,0.08)"),
+    ("#28A745", "rgba(40,167,69,0.08)"),
+    ("#8B5CF6", "rgba(139,92,246,0.08)"),
+    ("#9B2335", "rgba(155,35,53,0.08)"),
+    ("#8DB600", "rgba(141,182,0,0.08)"),
+    ("#E53E3E", "rgba(229,62,62,0.08)"),
+    ("#0B9A8A", "rgba(11,154,138,0.08)"),
 ];
 
-/// 8% alpha tints of `FORMULA_REF_COLORS`, indexed in lockstep. Used as the
-/// fill for tinted dashed overlays so paint never needs to allocate an
-/// `rgba(...)` string per frame.
-///
-/// Indexed by `color_idx % FORMULA_REF_COLORS.len()`, so the two arrays must
-/// keep the same length. The `const _` assertion below turns a one-sided edit
-/// into a compile error.
-pub const FORMULA_REF_TINTS: &[&str] = &[
-    "rgba(89,185,188,0.08)", // Cyan
-    "rgba(236,87,83,0.08)",  // Flamingo
-    "rgba(51,88,183,0.08)",  // Blue
-    "rgba(240,196,25,0.08)", // Yellow
-    "rgba(40,167,69,0.08)",  // Emerald
-    "rgba(139,92,246,0.08)", // Violet
-    "rgba(155,35,53,0.08)",  // Burgundy
-    "rgba(141,182,0,0.08)",  // Wasabi
-    "rgba(229,62,62,0.08)",  // Red
-    "rgba(11,154,138,0.08)", // Teal
-];
+/// Outline colors for formula references.
+pub const FORMULA_REF_COLORS: &[&str] = &formula_ref_colors(false);
 
-// `formula_refs` takes `color_idx % FORMULA_REF_COLORS.len()` and indexes both
-// arrays with it, so unequal lengths would panic inside a paint pass on the
-// first ref landing on an index only one array has.
-const _: () = assert!(FORMULA_REF_COLORS.len() == FORMULA_REF_TINTS.len());
+/// Fill colors for formula references.
+pub const FORMULA_REF_TINTS: &[&str] = &formula_ref_colors(true);
+
+const fn formula_ref_colors(fill: bool) -> [&'static str; FORMULA_REF_PALETTE.len()] {
+    let mut colors = [""; FORMULA_REF_PALETTE.len()];
+    let mut index = 0;
+    while index < colors.len() {
+        let (outline, tint) = FORMULA_REF_PALETTE[index];
+        colors[index] = if fill { tint } else { outline };
+        index += 1;
+    }
+    colors
+}
 
 /// Inspection has its own palette; indices have no formula-reference meaning.
 pub const INSPECTION_PALETTE_SIZE: usize = 6;
 
 /// Resolved color palette consumed by the renderer.
 ///
-/// Fields are `Cow<'static, str>` so a built-in theme (`LIGHT` / `DARK`) costs
-/// nothing — `Cow::Borrowed` carries a `&'static str` that the painter cache
-/// ptr-eqs in O(1) — while a host-page theme can ship owned `String`s through
-/// `Cow::Owned` without dropping back to a `&'static` lifetime.
+/// Fields are `Cow<'static, str>` so a built-in theme (`LIGHT` / `DARK`) uses
+/// borrowed strings without allocation, while a host-page theme can ship owned
+/// `String`s through `Cow::Owned`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasTheme {
     pub grid_color: Cow<'static, str>,
@@ -85,6 +73,54 @@ impl CanvasTheme {
     pub fn dark() -> Self {
         DARK
     }
+
+    /// Colours that affect worksheet grid commands.
+    ///
+    /// A change to any other field leaves prepared grid content valid.
+    pub fn grid_key(&self) -> GridThemeKey {
+        GridThemeKey {
+            grid_color: self.grid_color.clone(),
+            grid_separator_color: self.grid_separator_color.clone(),
+            header_bg: self.header_bg.clone(),
+            header_border_color: self.header_border_color.clone(),
+            header_text_color: self.header_text_color.clone(),
+            default_text_color: self.default_text_color.clone(),
+            error_text_color: self.error_text_color.clone(),
+            cell_bg: self.cell_bg.clone(),
+        }
+    }
+
+    /// Colours that affect overlay commands.
+    pub fn overlay_key(&self) -> OverlayThemeKey {
+        OverlayThemeKey {
+            selection_color: self.selection_color.clone(),
+            selection_fill: self.selection_fill.clone(),
+            inspection_colors: self.inspection_colors.clone(),
+            inspection_tints: self.inspection_tints.clone(),
+        }
+    }
+}
+
+/// Grid-relevant colours of a [`CanvasTheme`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GridThemeKey {
+    pub grid_color: Cow<'static, str>,
+    pub grid_separator_color: Cow<'static, str>,
+    pub header_bg: Cow<'static, str>,
+    pub header_border_color: Cow<'static, str>,
+    pub header_text_color: Cow<'static, str>,
+    pub default_text_color: Cow<'static, str>,
+    pub error_text_color: Cow<'static, str>,
+    pub cell_bg: Cow<'static, str>,
+}
+
+/// Overlay-relevant colours of a [`CanvasTheme`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayThemeKey {
+    pub inspection_colors: [Cow<'static, str>; INSPECTION_PALETTE_SIZE],
+    pub inspection_tints: [Cow<'static, str>; INSPECTION_PALETTE_SIZE],
+    pub selection_color: Cow<'static, str>,
+    pub selection_fill: Cow<'static, str>,
 }
 
 pub const LIGHT: CanvasTheme = CanvasTheme {
@@ -242,10 +278,7 @@ impl ThemeVariables {
         let read = |key: &str| reader(key).filter(|s| !s.trim().is_empty());
 
         let primary = read("--palette-primary-main");
-        let primary_with_alpha =
-            |alpha: f64| primary.as_deref().and_then(|p| derive_rgba(p, alpha));
-
-        Self {
+        let variables = Self {
             grid_color: read("--palette-sheet-grid-color"),
             grid_separator_color: read("--palette-sheet-grid-separator-color"),
             header_bg: read("--palette-sheet-header-background"),
@@ -255,17 +288,18 @@ impl ThemeVariables {
             header_selected_color: read("--palette-sheet-header-selected-color"),
             default_text_color: read("--palette-sheet-default-text-color"),
             error_text_color: read("--palette-error-main"),
-            selection_color: primary.clone(),
             cell_bg: read("--palette-common-white"),
-            pointing: primary.clone(),
-            selection_fill: primary_with_alpha(0.12),
-            pointing_tint: primary_with_alpha(0.08),
             inspection_colors: std::array::from_fn(|index| {
                 read(&format!("--palette-inspection-{}", index + 1))
             }),
             inspection_tints: std::array::from_fn(|index| {
                 read(&format!("--palette-inspection-tint-{}", index + 1))
             }),
+            ..Self::default()
+        };
+        match primary {
+            Some(color) => variables.with_primary(color),
+            None => variables,
         }
     }
 }
@@ -275,10 +309,11 @@ impl ThemeVariables {
 /// or a malformed string), so the caller falls back to the LIGHT default
 /// instead of synthesising a broken fill string.
 fn derive_rgba(hex: &str, alpha: f64) -> Option<String> {
-    // `is_ascii` guard: `hex.len()` is a byte count, but the arms below slice
-    // by byte index — a multibyte value of byte-length 3 or 6 would slice
-    // through a UTF-8 char boundary and panic. ASCII hex is the only valid form.
-    let hex = hex.trim().strip_prefix('#').filter(|h| h.is_ascii())?;
+    // Check the digits before slicing. The radix parser also accepts a plus sign.
+    let hex = hex.trim().strip_prefix('#')?;
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     let (r, g, b) = match hex.len() {
         3 => (
             u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?,
@@ -317,9 +352,8 @@ impl From<ThemeVariables> for CanvasTheme {
                 .unwrap_or_else(|| light.inspection_tints[index].clone())
         });
         // Each `Some(s)` becomes `Cow::Owned`; missing fields keep the
-        // `Cow::Borrowed` from `light` so the painter cache fast path stays
-        // alive for the unspecified portion of the palette. Comments below
-        // pin each canvas field to its upstream CSS-var key.
+        // `Cow::Borrowed` from `light` so built-in colors stay allocation-free.
+        // Comments below pin each canvas field to its upstream CSS-var key.
         CanvasTheme {
             inspection_colors,
             inspection_tints,

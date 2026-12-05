@@ -316,6 +316,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "css-color"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42aaeae719fd78ce501d77c6cdf01f7e96f26bcd5617a4903a1c2b97e388543a"
+
+[[package]]
 name = "csv"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -760,9 +766,11 @@ dependencies = [
  "iron-canvas-export",
  "iron-canvas-ironcalc",
  "iron-canvas-native",
+ "iron-canvas-navigation",
  "ironcalc",
  "ironcalc_base",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
 ]
@@ -782,6 +790,7 @@ name = "iron-canvas-core"
 version = "0.1.0-beta.2"
 dependencies = [
  "serde",
+ "serde_json",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
@@ -795,6 +804,7 @@ dependencies = [
  "iron-canvas-ironcalc",
  "ironcalc",
  "ironcalc_base",
+ "roxmltree",
  "ttf-parser",
 ]
 
@@ -814,20 +824,30 @@ name = "iron-canvas-native"
 version = "0.1.0-beta.2"
 dependencies = [
  "cairo-rs",
+ "css-color",
  "iron-canvas-core",
  "pango",
  "pangocairo",
 ]
 
 [[package]]
-name = "iron-canvas-react-example"
+name = "iron-canvas-navigation"
+version = "0.1.0-beta.2"
+dependencies = [
+ "iron-canvas-core",
+ "iron-canvas-ironcalc",
+ "ironcalc_base",
+]
+
+[[package]]
+name = "iron-canvas-wasm"
 version = "0.1.0-beta.2"
 dependencies = [
  "iron-canvas",
  "iron-canvas-canvas2d",
  "iron-canvas-core",
  "iron-canvas-ironcalc",
- "iron-canvas-wasm",
+ "iron-canvas-navigation",
  "ironcalc",
  "ironcalc_base",
  "wasm-bindgen",
@@ -836,22 +856,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "iron-canvas-wasm"
-version = "0.1.0-beta.2"
-dependencies = [
- "iron-canvas-canvas2d",
- "iron-canvas-core",
- "serde",
- "serde-wasm-bindgen",
- "serde_json",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "ironcalc"
 version = "0.9.1"
-source = "git+https://github.com/CoalUnicorn/IronCalc#0be0ff0c6d49e5f2b7df7b06b1b536d39b52fbc4"
+source = "git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80#b063c523df47413fbb26070545912485d9116e80"
 dependencies = [
  "bitcode",
  "chrono",
@@ -867,7 +874,7 @@ dependencies = [
 [[package]]
 name = "ironcalc_base"
 version = "0.9.1"
-source = "git+https://github.com/CoalUnicorn/IronCalc#0be0ff0c6d49e5f2b7df7b06b1b536d39b52fbc4"
+source = "git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80#b063c523df47413fbb26070545912485d9116e80"
 dependencies = [
  "bitcode",
  "chrono",
@@ -1183,6 +1190,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1226,17 +1242,6 @@ checksum = "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e"
 dependencies = [
  "serde_core",
  "serde_derive",
-]
-
-[[package]]
-name = "serde-wasm-bindgen"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8302e169f0eddcc139c70f139d19d6467353af16f9fce27e8c30158036a1e16b"
-dependencies = [
- "js-sys",
- "serde",
- "wasm-bindgen",
 ]
 
 [[package]]

@@ -146,6 +146,11 @@ button {
   height: 100%;
 }
 
+.grid-region canvas:focus-visible {
+  outline: 2px solid #2477ad;
+  outline-offset: -2px;
+}
+
 .sheet-bar {
   display: flex;
   min-height: 42px;

@@ -1,0 +1,144 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #222b26;
+  background: #f5f1e9;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 37rem;
+  margin: 0 auto;
+  padding: clamp(1rem, 4vw, 2rem) clamp(0.5rem, 3vw, 1.5rem) 2rem;
+}
+
+header {
+  margin-bottom: 1rem;
+  padding-inline: 0.25rem;
+  text-align: center;
+}
+
+header p {
+  font-size: 0.9rem;
+}
+
+header a {
+  color: #176144;
+}
+
+h1 {
+  margin: 0 0 0.25rem;
+  font: 700 clamp(1.65rem, 5vw, 2.4rem) / 1.1 Georgia, serif;
+  letter-spacing: -0.03em;
+}
+
+p {
+  margin: 0;
+}
+
+#worksheet {
+  position: relative;
+  overflow: hidden;
+  margin: 0;
+  border: 1px solid #cdc9bc;
+  border-radius: 6px;
+  background: white;
+  box-shadow: 0 3px 12px #2e281314;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+}
+
+#guess-cells,
+#guess-cells input {
+  position: absolute;
+}
+
+#guess-cells {
+  inset: 0;
+  pointer-events: none;
+}
+
+#guess-cells input {
+  box-sizing: border-box;
+  pointer-events: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  font-size: 1rem;
+  text-align: center;
+  -webkit-text-fill-color: transparent;
+}
+
+#guess-cells input:focus {
+  outline: 2px solid #176144;
+  outline-offset: -3px;
+}
+
+#guess-cells input::selection {
+  background: transparent;
+}
+
+#legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0.75rem 0 0;
+  padding: 0 0.25rem;
+  list-style: none;
+  color: #404b43;
+  font-size: 0.85rem;
+}
+
+#legend[hidden] {
+  display: none;
+}
+
+#legend li::before {
+  display: inline-block;
+  width: 0.75em;
+  height: 0.75em;
+  margin-right: 0.35em;
+  border-radius: 2px;
+  background: var(--cell-color);
+  content: "";
+}
+
+#legend li:nth-child(1) {
+  --cell-color: #538d4e;
+}
+
+#legend li:nth-child(2) {
+  --cell-color: #b59f3b;
+}
+
+#legend li:nth-child(3) {
+  --cell-color: #3a3a3c;
+}
+
+.screen-reader {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#guess-cells input:not([readonly]) {
+  color: #222b26;
+  -webkit-text-fill-color: currentColor;
+  font-weight: bold;
+}
+
+#guess-cells input[readonly] {
+  pointer-events: none;
+}

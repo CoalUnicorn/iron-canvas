@@ -6,23 +6,24 @@
 
 use std::{
     error::Error,
-    fmt, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
 };
 
-use iron_canvas_core::{CanvasTheme, CellCoord};
+use iron_canvas_core::{CanvasTheme, CellCoord, scene::SceneClipError};
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_core::{painter::TextMetrics, scene::RenderBackend};
+use iron_canvas_ironcalc::{
+    LAST_COLUMN, LAST_ROW, SheetIndex, WorksheetCompileError, WorksheetContext,
+};
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_ironcalc::{PreparedWorksheet, WorksheetCompiler, WorksheetViewport};
-use iron_canvas_ironcalc::{WorksheetCompileError, WorksheetContext};
-use ironcalc::import::load_from_xlsx;
-use ironcalc_base::UserModel;
-#[cfg(any(feature = "svg", feature = "pdf"))]
-use std::fs;
+use ironcalc::{
+    error::XlsxError,
+    import::{load_from_xlsx, load_from_xlsx_bytes},
+};
+use ironcalc_base::{Model, UserModel};
 
-const LAST_ROW: i32 = 1_048_576;
-const LAST_COLUMN: i32 = 16_384;
 #[cfg(any(feature = "svg", feature = "pdf"))]
 const HEADER_HEIGHT: i32 = 24;
 const MAX_VISIBLE_CELLS: i64 = 50_000;
@@ -87,6 +88,7 @@ pub enum WorkbookExportError {
     SheetSelection(String),
     Viewport(String),
     Compile(WorksheetCompileError),
+    Clip(SceneClipError),
     Backend(&'static str),
     Write { path: PathBuf, source: io::Error },
 }
@@ -109,6 +111,7 @@ impl fmt::Display for WorkbookExportError {
             }
             Self::SheetSelection(message) | Self::Viewport(message) => f.write_str(message),
             Self::Compile(error) => write!(f, "could not compile worksheet: {error}"),
+            Self::Clip(error) => write!(f, "could not export scene: {error}"),
             Self::Backend(message) => f.write_str(message),
             Self::Write { path, source } => {
                 write!(f, "could not write {}: {source}", path.display())
@@ -121,6 +124,7 @@ impl Error for WorkbookExportError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Compile(error) => Some(error),
+            Self::Clip(error) => Some(error),
             Self::Write { source, .. } => Some(source),
             _ => None,
         }
@@ -130,8 +134,12 @@ impl Error for WorkbookExportError {
 /// Load an `.xlsx` workbook and export the selected worksheet range.
 ///
 /// `sheet` accepts a case-insensitive worksheet name or a zero-based index.
+/// An in-range index takes precedence. Use `name:0` to select a worksheet
+/// named `0`. A number outside the index range can match a worksheet name.
 /// When omitted, the first worksheet is exported. The output extension chooses
 /// SVG or PDF; the workbook's frozen rows and columns remain visible.
+/// A hidden first row or column moves the origin to the first visible cell.
+/// A range with no visible rows or columns is an error.
 /// Formulas are evaluated after import. Export does not use cached XLSX results.
 ///
 /// Returns the zero-based index of the worksheet exported.
@@ -141,11 +149,11 @@ pub fn export_xlsx(
     sheet: Option<&str>,
     range: CellRange,
     theme: &CanvasTheme,
-) -> Result<u32, WorkbookExportError> {
+) -> Result<SheetIndex, WorkbookExportError> {
     let input_path = input_path.as_ref();
     let output_path = output_path.as_ref();
     let format = output_format(output_path)?;
-    let mut workbook = load_from_xlsx(&input_path.to_string_lossy(), "en", "UTC", "en")
+    let mut workbook = load_workbook(input_path)
         .map(UserModel::from_model)
         .map_err(|error| WorkbookExportError::OpenWorkbook {
             path: input_path.to_owned(),
@@ -177,6 +185,22 @@ pub fn export_xlsx(
     Ok(sheet)
 }
 
+fn load_workbook(path: &Path) -> Result<Model<'static>, XlsxError> {
+    if let Some(path) = path.to_str() {
+        return load_from_xlsx(path, "en", "UTC", "en");
+    }
+
+    // IronCalc accepts only UTF-8 paths. Open the native path before converting
+    // the file stem to text for the workbook title.
+    let bytes = fs::read(path)?;
+    let title = path
+        .file_stem()
+        .ok_or_else(|| XlsxError::IO("Could not extract workbook name".to_owned()))?
+        .to_string_lossy();
+    let workbook = load_from_xlsx_bytes(&bytes, &title, "en", "UTC")?;
+    Model::from_workbook(workbook, "en").map_err(XlsxError::Workbook)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OutputFormat {
     Svg,
@@ -204,13 +228,12 @@ fn write_svg(
 ) -> Result<(), WorkbookExportError> {
     let mut backend = crate::SvgSceneBackend::new();
     let prepared = prepare(context, range, backend.metrics())?;
-    let staged = match backend.stage_frame(&prepared.scene) {
-        Ok(staged) => staged,
-        Err(never) => match never {},
-    };
-    if let Err(never) = backend.commit_frame(staged) {
-        match never {}
-    }
+    let staged = backend
+        .stage_frame(&prepared.scene)
+        .map_err(WorkbookExportError::Clip)?;
+    backend
+        .commit_frame(staged)
+        .map_err(WorkbookExportError::Clip)?;
     let document = backend.document().ok_or(WorkbookExportError::Backend(
         "SVG backend did not produce a document",
     ))?;
@@ -234,13 +257,12 @@ fn write_pdf(
 ) -> Result<(), WorkbookExportError> {
     let mut backend = crate::PdfSceneBackend::new();
     let prepared = prepare(context, range, backend.metrics())?;
-    let staged = match backend.stage_frame(&prepared.scene) {
-        Ok(staged) => staged,
-        Err(never) => match never {},
-    };
-    if let Err(never) = backend.commit_frame(staged) {
-        match never {}
-    }
+    let staged = backend
+        .stage_frame(&prepared.scene)
+        .map_err(WorkbookExportError::Clip)?;
+    backend
+        .commit_frame(staged)
+        .map_err(WorkbookExportError::Clip)?;
     let document = backend.document().ok_or(WorkbookExportError::Backend(
         "PDF backend did not produce a document",
     ))?;
@@ -270,25 +292,32 @@ fn prepare(
     range: CellRange,
     metrics: &dyn TextMetrics,
 ) -> Result<PreparedWorksheet, WorkbookExportError> {
-    let viewport = viewport_for_range(context.workbook, context.sheet, range, metrics)
-        .map_err(WorkbookExportError::Viewport)?;
+    // Measure the fixed label once for the page size and the compiler.
+    let measured_header_width = WorksheetCompiler::row_header_width(metrics);
+    let viewport = viewport_for_range(
+        context.workbook,
+        context.sheet,
+        range,
+        measured_header_width,
+    )
+    .map_err(WorkbookExportError::Viewport)?;
     WorksheetCompiler::new()
-        .prepare(context, viewport, metrics)
+        .prepare_with_header_width(context, viewport, metrics, measured_header_width)
         .map_err(WorkbookExportError::Compile)
 }
 
 #[cfg(any(feature = "svg", feature = "pdf"))]
 fn viewport_for_range(
     workbook: &UserModel<'_>,
-    sheet: u32,
+    sheet: SheetIndex,
     range: CellRange,
-    metrics: &dyn TextMetrics,
+    measured_header_width: Option<i32>,
 ) -> Result<WorksheetViewport, String> {
     let frozen_rows = workbook
-        .get_frozen_rows_count(sheet)
+        .get_frozen_rows_count(sheet.get())
         .map_err(|error| format!("could not read frozen rows: {error}"))?;
     let frozen_columns = workbook
-        .get_frozen_columns_count(sheet)
+        .get_frozen_columns_count(sheet.get())
         .map_err(|error| format!("could not read frozen columns: {error}"))?;
     if !(0..=LAST_ROW).contains(&frozen_rows) || !(0..=LAST_COLUMN).contains(&frozen_columns) {
         return Err("workbook has invalid frozen pane bounds".to_owned());
@@ -318,16 +347,28 @@ fn viewport_for_range(
         range.last.col,
         frozen_columns,
     )?;
-    let largest_row_label = range.last.row.max(frozen_rows).to_string();
-    let measured_header = metrics.measure_text_width(&largest_row_label, "12px sans-serif");
-    if !measured_header.is_finite() || measured_header < 0.0 {
-        return Err("text metrics returned an invalid row-header width".to_owned());
-    }
-    let measured_header = measured_header.ceil();
-    if measured_header > f64::from(i32::MAX - 16) {
-        return Err("row-header width is too large".to_owned());
-    }
-    let header_width = (measured_header as i32 + 16).max(48);
+    // The compiler rejects an origin with zero extent. Move a hidden first
+    // cell to the first visible cell in the requested range.
+    let first_row = visible_export_origin(
+        workbook,
+        sheet,
+        true,
+        range.first.row,
+        range.last.row,
+        frozen_rows,
+    )?;
+    let first_column = visible_export_origin(
+        workbook,
+        sheet,
+        false,
+        range.first.col,
+        range.last.col,
+        frozen_columns,
+    )?;
+    // The compiler reserves the same header width. A shared width keeps the
+    // complete last column inside the page bounds.
+    let header_width = measured_header_width
+        .ok_or_else(|| "text metrics returned an invalid row-header width".to_owned())?;
     let width = header_width
         .checked_add(columns)
         .ok_or_else(|| "page width overflows".to_owned())?;
@@ -345,11 +386,46 @@ fn viewport_for_range(
         ));
     }
 
-    Ok(WorksheetViewport {
-        first_cell: range.first,
+    Ok(WorksheetViewport::aligned(
+        CellCoord {
+            row: first_row,
+            col: first_column,
+        },
         width,
         height,
-    })
+    ))
+}
+
+#[cfg(any(feature = "svg", feature = "pdf"))]
+fn visible_export_origin(
+    workbook: &UserModel<'_>,
+    sheet: SheetIndex,
+    rows: bool,
+    first: i32,
+    last: i32,
+    frozen: i32,
+) -> Result<i32, String> {
+    for index in first..=last {
+        let extent = if rows {
+            workbook.get_row_height(sheet.get(), index)
+        } else {
+            workbook.get_column_width(sheet.get(), index)
+        }
+        .map_err(|error| {
+            let axis = if rows { "row height" } else { "column width" };
+            format!("could not read {axis} for index {index}: {error}")
+        })?;
+        if !extent.is_finite() || extent < 0.0 || extent.round() > f64::from(i32::MAX) {
+            return Err(format!("invalid worksheet extent at index {index}"));
+        }
+        if extent.round() > 0.0 {
+            // An aligned origin inside the frozen band stays accepted. Outside
+            // the band, move the origin to this first visible cell.
+            return Ok(if first <= frozen { first } else { index });
+        }
+    }
+    let axis = if rows { "rows" } else { "columns" };
+    Err(format!("requested range has no visible {axis}"))
 }
 
 #[cfg(any(feature = "svg", feature = "pdf"))]
@@ -367,7 +443,7 @@ fn visible_axis_count(first: i32, last: i32, frozen: i32) -> i64 {
 #[cfg(any(feature = "svg", feature = "pdf"))]
 fn summed_axis_extent(
     workbook: &UserModel<'_>,
-    sheet: u32,
+    sheet: SheetIndex,
     rows: bool,
     first: i32,
     last: i32,
@@ -389,7 +465,7 @@ fn summed_axis_extent(
 #[cfg(any(feature = "svg", feature = "pdf"))]
 fn sum_extent(
     workbook: &UserModel<'_>,
-    sheet: u32,
+    sheet: SheetIndex,
     rows: bool,
     first: i32,
     last: i32,
@@ -397,9 +473,9 @@ fn sum_extent(
     let mut total = 0_i32;
     for index in first..=last {
         let extent = if rows {
-            workbook.get_row_height(sheet, index)
+            workbook.get_row_height(sheet.get(), index)
         } else {
-            workbook.get_column_width(sheet, index)
+            workbook.get_column_width(sheet.get(), index)
         }
         .map_err(|error| {
             let axis = if rows { "row height" } else { "column width" };
@@ -415,37 +491,50 @@ fn sum_extent(
     Ok(total)
 }
 
-fn resolve_sheet(workbook: &UserModel<'_>, selector: Option<&str>) -> Result<u32, String> {
+fn resolve_sheet(workbook: &UserModel<'_>, selector: Option<&str>) -> Result<SheetIndex, String> {
     let sheets = workbook.get_worksheets_properties();
     if sheets.is_empty() {
         return Err("workbook has no worksheets".to_owned());
     }
     let Some(selector) = selector else {
-        return Ok(0);
+        return Ok(SheetIndex::new(0));
     };
 
-    if let Ok(index) = selector.parse::<usize>() {
-        return if index < sheets.len() {
-            Ok(index as u32)
-        } else {
-            Err(format!(
-                "worksheet index {index} is out of range; workbook has {} sheets",
-                sheets.len()
-            ))
-        };
-    }
-    sheets
-        .iter()
-        .position(|properties| properties.name.eq_ignore_ascii_case(selector))
-        .map(|index| index as u32)
-        .ok_or_else(|| {
+    // A worksheet name cannot contain a colon. The prefix can therefore
+    // select a numeric name without changing what an existing index selects.
+    let (name, index) = match selector.strip_prefix("name:") {
+        Some(name) => (name, None),
+        None => (selector, selector.parse::<usize>().ok()),
+    };
+    let selected = index
+        .filter(|&index| index < sheets.len())
+        .or_else(|| sheets.iter().position(|sheet| sheet.name == name))
+        .or_else(|| {
+            // IronCalc compares worksheet names using Unicode uppercase.
+            let uppercase = name.to_uppercase();
+            sheets
+                .iter()
+                .position(|sheet| sheet.name.to_uppercase() == uppercase)
+        });
+    match (selected, index) {
+        (Some(selected), _) => u32::try_from(selected)
+            .map(SheetIndex::new)
+            .map_err(|_| "worksheet index is too large".to_owned()),
+        (None, Some(index)) => Err(format!(
+            "worksheet index {index} is out of range; workbook has {} sheets",
+            sheets.len()
+        )),
+        (None, None) => {
             let available = sheets
                 .iter()
                 .map(|properties| properties.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("worksheet {selector:?} was not found; available sheets: {available}")
-        })
+            Err(format!(
+                "worksheet {name:?} was not found; available sheets: {available}"
+            ))
+        }
+    }
 }
 
 fn parse_range(input: &str) -> Result<CellRange, String> {
@@ -499,6 +588,207 @@ mod tests {
     use super::*;
     #[cfg(feature = "svg")]
     use ironcalc::export::save_to_xlsx;
+
+    #[cfg(any(feature = "svg", feature = "pdf"))]
+    struct FixedMetrics;
+    #[cfg(any(feature = "svg", feature = "pdf"))]
+    impl TextMetrics for FixedMetrics {
+        fn measure_text_width(&self, _: &str, _: &str) -> f64 {
+            50.0
+        }
+    }
+
+    fn empty_model() -> UserModel<'static> {
+        UserModel::new_empty("export-origin", "en", "UTC", "en").expect("create workbook")
+    }
+
+    #[test]
+    fn sheet_selector_matches_unicode_names() {
+        let mut workbook = empty_model();
+        workbook.rename_sheet(0, "Été").unwrap();
+        workbook.new_sheet().unwrap();
+        workbook.rename_sheet(1, "Straße").unwrap();
+
+        assert_eq!(
+            resolve_sheet(&workbook, Some("été")).unwrap(),
+            SheetIndex::new(0)
+        );
+        assert_eq!(
+            resolve_sheet(&workbook, Some("STRASSE")).unwrap(),
+            SheetIndex::new(1)
+        );
+    }
+
+    #[test]
+    fn sheet_selector_resolves_numeric_names_and_keeps_valid_indices() {
+        let mut workbook = empty_model();
+        workbook.rename_sheet(0, "2026").unwrap();
+        workbook.new_sheet().unwrap();
+        workbook.rename_sheet(1, "0").unwrap();
+
+        for (selector, expected) in [
+            (Some("2026"), 0),
+            (Some("0"), 0),
+            (Some("name:0"), 1),
+            (None, 0),
+        ] {
+            assert_eq!(
+                resolve_sheet(&workbook, selector).unwrap(),
+                SheetIndex::new(expected)
+            );
+        }
+        assert!(
+            resolve_sheet(&workbook, Some("2"))
+                .unwrap_err()
+                .contains("index 2 is out of range")
+        );
+        assert!(
+            resolve_sheet(&workbook, Some("name:1"))
+                .unwrap_err()
+                .contains("was not found")
+        );
+    }
+
+    #[cfg(any(feature = "svg", feature = "pdf"))]
+    fn range(first_row: i32, first_col: i32, last_row: i32, last_col: i32) -> CellRange {
+        CellRange::new(
+            CellCoord {
+                row: first_row,
+                col: first_col,
+            },
+            CellCoord {
+                row: last_row,
+                col: last_col,
+            },
+        )
+        .expect("valid range")
+    }
+
+    #[cfg(any(feature = "svg", feature = "pdf"))]
+    fn assert_last_column_fits(metrics: &dyn TextMetrics) {
+        let model = empty_model();
+        let range = range(1, 1, 1, 1);
+        let prepared = prepare(
+            WorksheetContext {
+                workbook: &model,
+                sheet: SheetIndex::new(0),
+                theme: &CanvasTheme::light(),
+            },
+            range,
+            metrics,
+        )
+        .expect("prepare export");
+        let geometry = &prepared.data.geometry;
+        let cell = prepared
+            .data
+            .cells()
+            .find(|placement| placement.coordinate == CellCoord { row: 1, col: 1 })
+            .expect("A1 placement");
+        assert_eq!(cell.bounds.right(), geometry.bounds.width);
+        assert_eq!(cell.bounds.bottom(), geometry.bounds.height);
+        assert!(cell.bounds.width > 0);
+        assert!(cell.bounds.height > 0);
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn svg_page_covers_the_complete_last_column() {
+        let backend = crate::SvgSceneBackend::new();
+        assert_last_column_fits(backend.metrics());
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn pdf_page_covers_the_complete_last_column() {
+        let backend = crate::PdfSceneBackend::new();
+        assert_last_column_fits(backend.metrics());
+    }
+
+    #[cfg(any(feature = "svg", feature = "pdf"))]
+    #[test]
+    fn hidden_first_row_moves_the_export_origin() {
+        let mut model = empty_model();
+        model.set_rows_hidden(0, 1, 1, true).expect("hide row");
+        let requested = range(1, 1, 3, 3);
+        let viewport = viewport_for_range(
+            &model,
+            SheetIndex::new(0),
+            requested,
+            WorksheetCompiler::row_header_width(&FixedMetrics),
+        )
+        .expect("normalize hidden row");
+        assert_eq!(viewport.scroll.first_cell, CellCoord { row: 2, col: 1 });
+        assert_eq!(viewport.scroll.offset_y, 0);
+        prepare(
+            WorksheetContext {
+                workbook: &model,
+                sheet: SheetIndex::new(0),
+                theme: &CanvasTheme::light(),
+            },
+            requested,
+            &FixedMetrics,
+        )
+        .expect("compile hidden row export");
+    }
+
+    #[cfg(any(feature = "svg", feature = "pdf"))]
+    #[test]
+    fn hidden_first_column_moves_the_export_origin() {
+        let mut model = empty_model();
+        model
+            .set_columns_hidden(0, 1, 1, true)
+            .expect("hide column");
+        let requested = range(1, 1, 3, 3);
+        let viewport = viewport_for_range(
+            &model,
+            SheetIndex::new(0),
+            requested,
+            WorksheetCompiler::row_header_width(&FixedMetrics),
+        )
+        .expect("normalize hidden column");
+        assert_eq!(viewport.scroll.first_cell, CellCoord { row: 1, col: 2 });
+        assert_eq!(viewport.scroll.offset_x, 0);
+        prepare(
+            WorksheetContext {
+                workbook: &model,
+                sheet: SheetIndex::new(0),
+                theme: &CanvasTheme::light(),
+            },
+            requested,
+            &FixedMetrics,
+        )
+        .expect("compile hidden column export");
+    }
+
+    #[cfg(any(feature = "svg", feature = "pdf"))]
+    #[test]
+    fn fully_hidden_export_ranges_are_rejected() {
+        let mut rows_hidden = empty_model();
+        rows_hidden
+            .set_rows_hidden(0, 1, 3, true)
+            .expect("hide rows");
+        let error = viewport_for_range(
+            &rows_hidden,
+            SheetIndex::new(0),
+            range(1, 1, 3, 3),
+            WorksheetCompiler::row_header_width(&FixedMetrics),
+        )
+        .expect_err("reject fully hidden rows");
+        assert!(error.contains("no visible rows"), "{error}");
+
+        let mut columns_hidden = empty_model();
+        columns_hidden
+            .set_columns_hidden(0, 1, 3, true)
+            .expect("hide columns");
+        let error = viewport_for_range(
+            &columns_hidden,
+            SheetIndex::new(0),
+            range(1, 1, 3, 3),
+            WorksheetCompiler::row_header_width(&FixedMetrics),
+        )
+        .expect_err("reject fully hidden columns");
+        assert!(error.contains("no visible columns"), "{error}");
+    }
 
     #[test]
     fn parses_single_cells_and_ranges_case_insensitively() {

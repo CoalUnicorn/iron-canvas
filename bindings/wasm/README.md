@@ -1,84 +1,78 @@
 # WebAssembly binding
 
-This `wasm-bindgen` crate renders Iron Canvas scenes to an HTML canvas. It has
-no workbook, formula, sheet-management, or XLSX API and does not depend on
-IronCalc.
+This `wasm-bindgen` crate packs the IronCalc engine and the Iron Canvas
+renderer into one module. It has no separate JavaScript bridge for workbook
+data.
 
-## JavaScript API
+## Build
 
-Build it from the repository root with:
+Build the package from the repository root:
 
 ```sh
 wasm-pack build bindings/wasm --target web
 ```
 
-The generated module exports `CanvasRenderer`:
+The React example uses `bindings/wasm/pkg` as a local npm package. Build the
+package before you run `npm install` in the example.
 
-```ts
-const renderer = new CanvasRenderer(canvas);
-renderer.resize(width, height, devicePixelRatio);
-renderer.renderScene(scene);
+## JavaScript API
+
+Initialize the module before you create a workbook or a renderer. This example
+uses a canvas with the ID `grid`.
+
+```js
+import init, { Model, WorksheetRenderer } from "./pkg/iron_canvas_wasm.js";
+
+await init();
+const canvas = document.querySelector("#grid");
+const model = new Model("Workbook", "en", "UTC", "en");
+model.setUserInput(0, 1, 1, "Hello");
+
+const renderer = new WorksheetRenderer(canvas);
+renderer.resize(640, 400, window.devicePixelRatio);
+renderer.render(model, 1n, 0n);
 ```
 
-`resize` clears the canvas when its dimensions change; render a scene after
-resizing. The scene is an object with a `clip` rectangle and ordered `passes`.
-Rectangles use `{ left, top, width, height }`. Each primitive is tagged by its
-`type`; supported types are `rectFill`, `gradient`, `fillPath`, `strokePath`,
-`circle`, `line`, `textLine`, `clip`, `endClip`, and `text`. Path commands use
-`move`, `line`, `quad`, `cubic`, `arc`, and `close`. Invalid geometry and
-unbalanced clips are rejected before painting.
+`Model` holds the workbook. `WorksheetRenderer` borrows the model for each
+draw. Change `workbookId` when you replace the model. Increase `revision` after
+a change to the workbook contents. Draw again after `resize`, because a size
+change clears the canvas. Call `fontsChanged` and draw again after a font
+loads. Use the same draw method for each redraw.
 
-The tagged object shapes are:
+Call `renderer.setShowHeaders(false)` to hide the row numbers and column
+letters. Draw again to use the full canvas for cells. The setting stays in
+effect after `resize`. New renderers show headers by default.
 
-```ts
-type Point = { x: number; y: number };
-type Rect = { left: number; top: number; width: number; height: number };
-type PathCommand =
-  | { type: "move" | "line"; to: Point }
-  | { type: "quad"; control: Point; to: Point }
-  | { type: "cubic"; control1: Point; control2: Point; to: Point }
-  | { type: "arc"; center: Point; radius: number; startAngle: number; sweepAngle: number }
-  | { type: "close" };
-type Primitive =
-  | { type: "rectFill"; rect: Rect; color: string }
-  | { type: "gradient"; rect: Rect; from: string; to: string }
-  | { type: "fillPath"; path: PathCommand[]; color: string }
-  | {
-      type: "strokePath";
-      path: PathCommand[];
-      color: string;
-      style: {
-        width: number;
-        cap: "butt" | "round" | "square";
-        join: "miter" | "round" | "bevel";
-        miterLimit: number;
-        dash: number[];
-      };
-    }
-  | { type: "circle"; cx: number; cy: number; radius: number; color: string }
-  | {
-      type: "line";
-      line:
-        | { type: "horizontal"; from: number; to: number; y: number }
-        | { type: "vertical"; from: number; to: number; x: number };
-      color: string;
-      width: number;
-    }
-  | { type: "textLine"; x1: number; x2: number; y: number; color: string; width: number }
-  | { type: "clip"; rect: Rect }
-  | { type: "endClip" }
-  | {
-      type: "text";
-      text: string;
-      x: number;
-      y: number;
-      fontCss: string;
-      color: string;
-      align: "start" | "center" | "end";
-      baseline: "top" | "middle" | "bottom" | "alphabetic";
-    };
-type Scene = { clip: Rect; passes: Primitive[][] };
+Use `render(model, workbookId, revision)` for a cell-aligned view. It reads
+the first visible cell and the active cell from the model. It draws with zero
+pixel offsets and shows only the active cell as the selection.
+
+Use `renderView(model, workbookId, revision)` for an interactive canvas. It
+uses the navigation controller's pixel offsets and selection. It restores
+the saved scroll position when the selected sheet changes. To move
+the current view to a cell, call `model.setTopLeftVisibleCell(row, column)`
+and then `renderView`. An axis with the same first cell keeps its pixel offset.
+Call `scrollBy(model, workbookId, revision, dx, dy)` with deltas in CSS pixels.
+After the host handles its shortcuts, pass remaining keyboard events to
+`keyDown(model, workbookId, revision, event)`. It returns `true` when the
+grid uses the key. Use `goToCell` to select and reveal a cell from a host
+shortcut. These input methods draw when the view or selection changes.
+
+Listen for `contextrestored` on the canvas. In the listener, use
+`requestAnimationFrame` to draw the current workbook after all restoration
+listeners run. Use `renderView` for an interactive canvas or `render` for a
+cell-aligned view. Use the current workbook ID and revision. Remove the
+listener and cancel any pending draw before you free the renderer.
+
+`Model.fromXlsx(bytes, name, locale, timezone, language)` loads an `.xlsx`
+workbook. `model.free()` and `renderer.free()` release the WebAssembly memory.
+
+## Tests
+
+Run the browser tests from the repository root. The runner version must match
+the `wasm-bindgen` version in `Cargo.lock`.
+
+```sh
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+  cargo test -p iron-canvas-wasm --target wasm32-unknown-unknown --lib --locked
 ```
-
-The React example has separate workbook glue in `examples/react/wasm`; that
-crate is not the shared Canvas binding.

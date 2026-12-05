@@ -1,26 +1,35 @@
-<!-- last-verified-against: M4 completion (2026-10-06) -->
-<!-- working-tree-verified: P2 cache sections, 2026-10-17 -->
-<!-- working-tree-verified: P6 stage 0 text cache, 2026-10-17 -->
-<!-- working-tree-verified: P6 stage 1 text spill, 2026-10-17 -->
-<!-- working-tree-verified: P6 stage 2 Unicode wrap and font metrics, 2026-10-17 -->
+> Implementation update, 2026-11-11: each request prepares and draws a complete
+> frame from the current workbook. Caches, retained pixel planning, compiler
+> reuse, stored axes, and resumable axis construction are removed. The
+> committed frame owns query data without drawing commands. Overlay selection
+> uses checked snapshots. See the
+> [reset plan](docs/plans/2026-11-09-minimal-renderer-reset.md).
+
+<!-- last-verified-against: minimal renderer reset (2026-11-11) -->
 <!-- covers: iron-canvas/crates/ iron-canvas/Cargo.toml -->
 
 # iron-canvas architecture
 
 `iron-canvas` renders spreadsheets read only from `ironcalc_base::UserModel`.
-The worksheet is lowered once into an owned, backend-independent **resolved
-grid scene**; every backend draws that scene, and the session publishes pixels
-and query metadata together. There is no legacy model-trait adapter and no
-second renderer: M4 deleted them.
+The worksheet is lowered into an owned, backend-independent **resolved grid
+scene** for each request. Every backend draws that complete scene, and the
+session publishes pixels and query metadata together. There is no legacy
+model-trait adapter, second renderer, or reuse path.
 
 The crate keeps a strict split:
 
 - **core** owns generic geometry, text layout, paint primitives, the scene
-  contract, and grid/pane geometry. It has no IronCalc or browser types.
+  contract, grid/pane geometry, and engine-independent scroll arithmetic. It has
+  no IronCalc or browser types.
 - **iron-canvas-ironcalc** owns worksheet compilation and spreadsheet semantics
-  (styles, conditional formatting, borders, links, merges, auto-fit).
-- **iron-canvas** owns the render session: request, reuse, frame publication,
-  host queries, overlays, and the shared worksheet cache.
+  (styles, conditional formatting, borders, links, merges, auto-fit), plus bulk
+  axis sizes over stored worksheet records.
+- **iron-canvas-navigation** owns per-view scroll state, fractional input,
+  reveal, and engine mirroring. It reads current dimensions for each operation.
+  It does not depend on the render session.
+- **iron-canvas** owns the render session: request, one complete-frame
+  preparation and publication path, host queries, overlays, and selection
+  algebra.
 - **iron-canvas-export** owns SVG/PDF backends plus workbook loading, range
   selection, and export orchestration; it delegates worksheet compilation to
   `iron-canvas-ironcalc`.
@@ -32,9 +41,13 @@ The crate keeps a strict split:
 ```mermaid
 flowchart TD
     Host["Host: RustyCalc playground / native app"] --> API["iron-canvas: CanvasSession"]
+    Host --> Nav["iron-canvas-navigation: view state"]
     API --> IC["iron-canvas-ironcalc: worksheet compiler"]
     API --> Core["iron-canvas-core: geometry + scene"]
-    IC --> Engine["ironcalc_base"]
+    Nav --> IC
+    Nav --> Core
+    Nav --> Engine["ironcalc_base"]
+    IC --> Engine
     IC --> Core
     Export["iron-canvas-export: workbook / SVG / PDF"] --> IC
     Export --> Import["ironcalc: XLSX import"]
@@ -49,16 +62,17 @@ flowchart TD
 
 | Crate | Owns | Must not own |
 | --- | --- | --- |
-| `iron-canvas-core` | Coordinates, bounds, canvas metrics, axis sampling, pane geometry and fragments, hit/resize geometry, text layout, resolved paint primitives and scene execution, retained-pixel fingerprints and damage bands, grid theme defaults | `UserModel`, CF enums, workbook themes, formula references, browser or Cairo calls |
-| `iron-canvas-ironcalc` | Direct immutable IronCalc reads, worksheet preparation, style/CF/border/text lowering, merge and link semantics, the CF glyph catalogue, auto-fit measurement | Workbook writes, backends, host event loop |
-| `iron-canvas` | Shared `WorksheetCache`, `CanvasSession` state and invalidation, request/frame planning, prepare/stage/commit coordination, committed-frame queries and host intents, spreadsheet overlay composition | Formula evaluation, duplicate engine getters, backend drawing |
-| `iron-canvas-canvas2d` | Browser `<canvas>` surfaces, the Canvas2D painter, text metrics and memo, the CSS-var theme bridge, the scene backend | IronCalc, workbook scheduling |
+| `iron-canvas-core` | Coordinates, bounds, canvas metrics, axis sampling, pane geometry and fragments, hit/resize geometry, text layout, resolved paint primitives and scene execution, grid theme defaults | `UserModel`, CF enums, workbook themes, formula references, browser or Cairo calls |
+| `iron-canvas-ironcalc` | Direct immutable IronCalc reads, worksheet preparation, style/CF/border/text lowering, merge and link semantics, the CF glyph catalogue, auto-fit measurement, bulk row and column sizes | Workbook writes, backends, host event loop |
+| `iron-canvas-navigation` | Accepted scroll position per view, fractional pixel input, pane end clamps, inline reveal, merge expansion, engine origin mirroring, current dimension reads | Rendering, DOM or window input, backend drawing |
+| `iron-canvas` | `CanvasSession` request and complete-frame publication, committed-frame queries and host intents, spreadsheet overlay composition, selection algebra | Formula evaluation, duplicate engine getters, backend drawing |
+| `iron-canvas-canvas2d` | Browser `<canvas>` surfaces, the Canvas2D painter, current text measurement, the CSS-var theme bridge, the scene backend | IronCalc, workbook scheduling |
 | `iron-canvas-native` | Cairo/Pango metrics and raster primitives, staged image surfaces | Window ownership, workbook access |
 | `iron-canvas-export` | SVG and PDF painters and their scene backends, font resources, document assembly, XLSX loading, sheet/range selection, export orchestration | A separate worksheet renderer or CF resolver |
 
-Arrows mean compile-time dependencies. `iron-canvas` is generic over the
-backend contract and does not depend on any concrete backend crate. No crate
-depends on `iron-canvas` except the host.
+Arrows mean compile-time dependencies. Dev-only edges from tests and examples are
+not drawn. `iron-canvas` is generic over the backend contract and does not depend
+on any concrete backend crate. No crate depends on `iron-canvas` except the host.
 
 ## Core: generic grid and drawing
 
@@ -80,7 +94,10 @@ depends on `iron-canvas` except the host.
 - `CellCoord`, `GridRange` — 1-based cell coordinates and ranges.
 - `sample_axis` / `sample_bands` / `AxisBand` — bounded axis sampling. Frozen
   bands are sampled first, then the scrolling band, both clamped to the
-  viewport; `AxisBand::frozen` marks which is which.
+  viewport; `AxisBand::frozen` marks which is which. The `offset` argument
+  shifts only the scrolling band. Frozen bands ignore it. A slot can start
+  before zero when the offset is positive. A resize boundary must lie in the
+  same visible band clip as the pointer.
 - `GridGeometry` — the committed grid: `bounds`, `origin` (header offset),
   row/column bands, and the frozen×scroll `panes`. It answers:
   - `hit_test(point) -> GridHit` (`Cell`/`RowHeader`/`ColumnHeader`/`Corner`),
@@ -89,18 +106,53 @@ depends on `iron-canvas` except the host.
   - `cell_rect(row, col)`, `scroll_pane_rect()`, `autofill_handle(range)`,
     `resize_target(point, tolerance) -> GridResize`.
 
+### Scroll arithmetic and navigation input
+
+`scroll` is model-independent. The compiler and the navigation crate share it:
+
+- `ScrollPosition { first_cell, offset_x, offset_y }` — a cell origin and the
+  pixels removed from the start of that cell. A positive offset removes pixels.
+  Positive input moves content left and up.
+- `ScrollAxisWindow::after_frozen(frozen, last)` — the legal scrolling indices.
+  An empty window means a frozen band covers the axis.
+- `AxisExtents` — `extent`, `extent_before`, `total_extent`, and `locate`.
+  Prefix sums use `i64`.
+- `RunAxis::from_runs(default_extent, last_index, runs)` — contiguous rounded
+  extents. It validates order, bounds, signs, and overflow, fills gaps with the
+  default extent, and joins adjacent equal runs. Hidden cells have zero extent.
+- `normalize_axis`, `move_axis`, `clamp_axis_end`, `normalize_position`,
+  `move_position`, `scrolling_extent` — clamping, movement, and pane end limits.
+  A zero pane keeps the position. A pane end clamp limits the escape distance to
+  `max(0, content - pane)`.
+- `navigation` — `NavigationIntent`, `NavigationKey`, `NavigationModifiers`,
+  `BindingProfile`, and `classify_navigation`. `Extended` returns no intent
+  until its engine gate passes.
+
+The navigation state owner is `NavigationController` in
+`iron-canvas-navigation`. It stores one accepted position, a signed fractional
+remainder, and a view generation per view identity. It resolves the stable
+sheet ID to the current index, reads row and column records for the current
+sheet, converts them to rounded runs, and drops them before the operation
+returns. It applies `Scroll`, `Navigate`, and `Reveal` commands in input order,
+reveals inline, and mirrors the primary view origin through a short mutable
+model borrow. It never draws.
+`Reveal` rejects a target outside the sheet, a reversed range, or a focus
+outside the range. A command for another selected sheet is rejected before an
+engine write. A background view keeps its own origin.
+A view generation starts at 0. A first `attach` that normalizes the origin
+reports generation 1. An aligned attach stays at 0.
+
 ### Paint contract
 
-- `painter::{Painter, TextMetrics}`, plus `PaintColor`, `StrokeStyle`,
-  `TextAlign`, `TextBaseline`, `LineCap`, `LineJoin`. Backends implement both
-  traits; nothing above them draws.
-- `scene::{GridScene, SceneBuilder, Primitive, RenderBackend}`. A `GridScene`
-  is a clip plus ordered passes of `Primitive` values (fills, gradients, paths,
-  circles, lines, text, explicit clips). `SceneBuilder` interns color/font
-  strings and owns the buffer; `GridScene::paint` executes the scene.
-- `scene::retained` — `RenderStrategy` (`Fresh`/`Reuse`/`Damage`/`Blit`),
-  `SceneUpdate`, `SceneFingerprint` (32-logical-pixel damage bands), and
-  `translated_overlap_matches` for verified scroll blits.
+- `painter::{Painter, TextMetrics}`, plus `StrokeStyle`, `TextAlign`,
+  `TextBaseline`, `LineCap`, `LineJoin`. Backends implement both traits; nothing
+  above them draws.
+- `scene::{GridScene, SceneBuilder, Primitive, RenderBackend, FrameScene,
+  FrameChange}`. A `GridScene` is a clip plus ordered passes of `Primitive`
+  values (fills, gradients, paths, circles, lines, text, explicit clips).
+  `FrameScene` holds the grid layer and the overlay layer of one frame.
+  `SceneBuilder` owns the command buffer and stores shared immutable color and
+  font strings; `GridScene::paint` executes the scene.
 - `shape::place` — generic placement and polygon emission used by the CF
   compiler (arrows, stars, glyph geometry).
 - `text_layout` — generic wrapping and placement: `layout_text_into`,
@@ -113,12 +165,6 @@ depends on `iron-canvas` except the host.
   Placement and auto-fit use the same font box, line gap, and vertical padding.
   Cell paint uses an alphabetic baseline with valid font metrics.
   Text centers use fractional coordinates for odd rectangle dimensions.
-- `text_shaper::{TextShaper, TextLayoutCache, TextMetricsKey}` caches line text
-  and widths before placement. The default limits are 500 entries and 1 MiB
-  of entry data. The cache removes the least recently used entry first.
-  Metric identity, font, source text, usable width, wrap, and fallback width
-  determine validity. Placement and clipping apply after lookup.
-  Font metrics apply after lookup. The shaper does not predict widths.
 - `theme::{CanvasTheme, ThemeVariables, FORMULA_REF_COLORS, FORMULA_REF_TINTS}`
   — grid paint defaults. The host derives `CanvasTheme` from CSS variables.
 
@@ -131,78 +177,74 @@ type StagedFrame;
 type Error;
 fn metrics(&self) -> &dyn TextMetrics;
 fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error>;
+fn stage_layers(&mut self, frame: &FrameScene<'_>, change: FrameChange)
+    -> Result<Self::StagedFrame, Self::Error>;
 fn commit_frame(&mut self, staged: Self::StagedFrame) -> Result<(), Self::Error>;
-
-// Optional retained hooks:
-fn invalidate_metrics(&mut self) {}
-fn retained_scale(&self) -> Option<f64> { None }
-fn supports_partial_updates(&self) -> bool { false }
-fn stage_update(&mut self, scene: &GridScene, update: &SceneUpdate)
-    -> Result<Self::StagedFrame, Self::Error> { self.stage_frame(scene) }
 ```
 
-`commit_frame` publishes; a failed stage or commit must leave the previous
-frame intact.
+`stage_frame` draws a complete scene into separate output. The session stages
+each frame as a grid layer plus an overlay layer through `stage_layers`.
+`FrameChange::OverlayOnly` tells a backend to keep its retained grid pixels and
+draw only the overlay layer. The default implementation redraws the combined
+scene. `commit_frame` publishes that output; a failed stage or commit must
+leave the previous frame intact.
 
 ## IronCalc compiler
 
-`WorksheetCompiler::prepare(context, viewport, metrics)` returns an owned `PreparedWorksheet`.
-`WorksheetContext { workbook, sheet, theme }` borrows the workbook and theme.
-Each compiler entry point takes this context by value.
-Copying the context copies its references and sheet index.
-`Attempt` holds the context only during compilation.
-The prepared result retains no workbook or theme borrow:
+`WorksheetCompiler::prepare(context, viewport, metrics)` returns an owned
+`PreparedWorksheet`. `WorksheetContext { workbook, sheet, theme }` borrows the
+workbook and theme. `Attempt` holds these borrows only during compilation.
+It also owns the viewport, the row-header width, and the axis-extent cache.
+The result retains no workbook or theme borrow:
 
 ```rust,ignore
 pub struct PreparedWorksheet {
     pub scene: GridScene,
-    pub cells: Rc<[CellPlacement]>,
-    pub geometry: Option<Rc<GridGeometry>>,
-    pub merges: Rc<[MergedCell]>,
-    pub links: Rc<[CellLinkView]>,
+    pub data: WorksheetQueryData,
     pub extended_style_reads: usize,
+}
+pub struct WorksheetQueryData {
+    pub geometry: GridGeometry,
+    pub frozen: FrozenAxes,
+    pub merges: Vec<MergedCell>,
+    pub links: Vec<CellLinkView>,
 }
 ```
 
-- `WorksheetViewport { first_cell, width, height }` selects the visible window.
-- `prepare_reusing_geometry` resamples dimensions but reuses a previous
-  `GridGeometry` when `bounds`, `origin`, and bands are equal, so a revision
-  change need not rebuild equal geometry.
-- `prepare_with_shaper` accepts a shaper with caller-owned text storage.
-  `WorksheetReuse` supplies optional geometry and metadata independently.
-  `prepare` and `prepare_reusing_geometry` use a temporary text cache.
+`WorksheetQueryData::cells()` derives placements from the committed geometry
+without allocating a placement list. `cell_count()` counts visible placements.
+
+Merges and links cover this viewport. The compiler reads both after geometry.
+It validates every merge, then keeps the merges that intersect the visible
+panes. It keeps links on visible cells, on spill sources inside the 64-column
+search span, and on retained merge anchors. Offscreen metadata is not kept.
+
+- `WorksheetViewport { scroll: ScrollPosition, width, height }` selects the
+  visible window. `WorksheetViewport::aligned(first_cell, width, height)` sets
+  zero offsets. The compiler validates the origin and offset against live
+  dimensions and rejects a stale position.
+- `prepare` is the only preparation method. It reads current dimensions and
+  cells for every call. A cell block answers the visible cells directly. One
+  owned record table holds only cells outside the blocks. One text line buffer
+  serves the operation. No record or dimension survives preparation.
+- One `get_cells_block` request covers each consecutive run of visible rows and
+  columns in a pane. The block supplies the resolved style and the non-empty
+  display text. A block plan over the budget keeps direct reads. A fetch or
+  validation failure fails the preparation.
+- Reads cover the visible panes. Additional reads cover merges and text
+  overflow. A stored cell determines occupancy even when its displayed text is
+  empty. An empty-result formula can still block neighboring text.
+  The text-overflow search has a 64-column limit per direction.
+  Offscreen sources do not add hit-test cells.
 - Complete viewport preparation plans text spill before painting each row.
   Eligible unwrapped text keeps its source anchor and uses a wider clip.
   Occupied cells, merges, hidden columns, pane boundaries, and conditional-formatting
   graphics stop spill. Fills and explicit borders permit spill from and through
   their cells. They paint before text, including borders shared with adjacent rows.
-  Each direction has a 64-column limit. Offscreen source
-  searches use the same limit. Offscreen sources do not add hit-test cells.
   Crossed vertical grid lines are omitted. Horizontal and explicit borders stay.
-  `prepare_cells` keeps cell clips because arbitrary placements do not establish
-  adjacent worksheet geometry. See the text design, sections 13-14, for limits.
-- Preparation caches cell records per attempt. After geometry, the compiler
-  fetches bounded `CellsBlock` rectangles from consecutive pane samples.
-  Hidden coordinate gaps and pane boundaries separate requests.
-  Tiles contain at most 64 by 64 cells. An attempt accepts at most 65,536
-  block cells and 256 blocks. Remaining cells use individual reads.
-  `CellRecords` owns validated blocks, compact covered-cell records, and
-  individual records for offscreen cells and cells outside the block budget.
-  Sorted row intervals find blocks. Dense text-slot indices find sparse text.
-  Paint and spill code use a
-  short-lived `CellView` that borrows style, cell type, and display text.
-  The view keeps cell storage separate from mutable layout and paint caches.
-  Stored cells determine occupancy even when display text is empty.
-  Blocks do not survive preparation or enter the shared worksheet cache.
-  `extended_style_reads` counts block style entries plus individual style reads.
-  At the pinned engine revision, each block style entry requires one internal
-  `get_extended_cell_style` call. Ordinary covered cells use validated fill runs.
-  Each `RectFillRun` stores one color and the sampled cell boundaries.
-  Painting expands those boundaries into the original cell rectangles.
-  This preserves fractional-scale pixels while reducing stored scene commands.
-  Retained fingerprints expand the same rectangles, so grouping does not change
-  damage or blit decisions. Uncovered cells and merged cells keep individual fills.
-
+- The fill policy emits one `RectFill` for each painted cell background.
+  It keeps exact cell boundaries at fractional display scales and preserves
+  grid-line suppression under fills. Merged cells paint after their contents.
 - Pass order is fixed: background, CF graphics, grid borders, explicit borders,
   text, then merge composition. `CellReadOperation` and `WorksheetCompileError`
   report structured preparation failures (sheet, cell, operation, engine
@@ -224,109 +266,62 @@ pub struct PreparedWorksheet {
 
 1. **Request** carries sheet, `RevisionToken { workbook_id, revision }`,
    viewport, `CanvasTheme`, and `OverlayState`. `workbook_id` changes on
-   workbook replacement even if the revision restarts at zero.
-2. **Reuse** — content is reused without engine reads when the sheet,
-   `workbook_id`, theme, revision, and viewport match. Overlay-only changes
-   reuse prepared content and recompose overlays; a revision change recompiles
-   all visible content (CF can depend on offscreen cells).
-3. **Prepare** — `WorksheetCompiler` produces the candidate worksheet.
-4. **Compose overlays** onto the candidate (`OverlayState`).
-5. **Plan the update** — with a partial-update backend, an unchanged frame is
-   `Reuse`, changed 32-pixel bands are `Damage`, and a verified vertical scroll
-   with integral device-pixel movement and identical translated paint is
-   `Blit`; otherwise `Fresh`. Merges force `Fresh`.
-6. **Stage** on the backend (`stage_update`), then **commit**. Only then are
-   pixels, query geometry, base content, and fingerprints published together.
-   Any preparation/stage/commit error keeps the previous frame and cache truth.
-7. `RenderOutcome { sequence, sheet, revision, cell_count,
-   extended_style_reads, content_cached, reused_geometry, strategy }` reports the frame.
+   workbook replacement even if the revision restarts at zero. The token is
+   part of the grid key. A change to either field prepares the worksheet again.
+   Keep the token unchanged for a change that affects only overlay paint.
+2. **Grid key** — sheet, token, viewport, and `CanvasTheme::grid_key()`. A
+   matching key reuses the retained grid layer. Otherwise
+   `WorksheetCompiler::prepare` reads the current model and returns the
+   candidate worksheet. The session measures the fixed row-header label once
+   per text backend. It keeps that width until `invalidate_grid`, and stores
+   it only after a successful commit.
+3. **Overlay key** — `OverlayState` and `CanvasTheme::overlay_key()`. A matching
+   overlay key with a matching grid key stages nothing.
+4. **Compose overlay** — `OverlayState::compose` builds a transparent scene
+   over the grid clip. It never repeats grid commands.
+5. **Capture identity** — read the stable sheet ID from the live workbook
+   before staging. A later sheet reorder cannot redirect queries for this frame.
+6. **Stage** — `stage_layers` draws the changed layers. An overlay-only change
+   keeps the backend's retained grid pixels.
+7. **Commit** — `commit_frame` publishes the staged output. Only then does the
+   session publish the candidate query data and advance the frame sequence.
+8. `RenderOutcome { sequence, sheet, revision, cell_count,
+   extended_style_reads, grid_reused }` reports the frame.
 
-`render_fresh` bypasses content, text layout, and pixel reuse for reference comparisons.
-`CanvasSession::invalidate` (and `backend_mut`) clears backend metric caches
-and the session's text cache. It forces the next successful render to prepare.
-This also bypasses shared
-cache hits. A failed attempt keeps the invalidation pending. Call it after
-fonts change. Target size and scale are fixed per backend instance.
+The session keeps the backend, the last successfully published
+`CommittedFrame`, the next sequence, and the retained grid scene with its query
+data. `committed_frame`, `backend`, and `backend_mut` expose the published
+state and backend. `invalidate_grid` drops the retained grid layer after a font
+or display-scale change. The committed frame and its queries stay available.
 
-Each session retains measured lines across preparations with equal metrics.
-An explicit metric key change clears those lines. A switch between local
-metrics (`render`) and keyed metrics (`render_cached`) also clears them.
-The session tracks this scope for each attempt, including failed attempts.
-Measured lines contain no workbook state. A failed attempt can retain them
-without publishing worksheet content or pixels.
-Headers and auto-fit do not share this cache yet.
+`RenderError` is `#[non_exhaustive]`. It reports preparation, backend, sequence,
+and `InvalidOverlay` failures. A failed preparation, stage, or commit leaves the
+published pixels, query data, and sequence unchanged.
 
-### Shared worksheet cache
+### Axis sizes
 
-`WorksheetCache::new(capacity)` holds one prepared viewport per workbook and
-sheet. `render_cached(&mut cache, workbook, request, metrics_key)` uses this
-content. Several sessions can borrow one cache in sequence. Each session keeps
-its own surface and committed frame.
+`axis_sizes` reads stored worksheet records into run-compressed sizes:
 
-The key contains `workbook_id` and the engine sheet index. Revision, viewport,
-canvas theme, and `TextMetricsKey` determine content validity. A revision or
-viewport change can supply geometry to the compiler. The compiler resamples
-and compares the axes before it accepts that geometry. A theme or metric key
-change starts preparation without a geometry donor.
+- `get_row_sizes` and `get_column_sizes` return `AxisSizes { default_size,
+  runs: Vec<SizeRun> }` in unrounded logical pixels. A hidden dimension returns
+  zero. The first matching record wins.
+- The engine rules are kept here and checked against the pinned revision:
+  default row 25, default column 90, row factor 1.5625, column factor 9.0.
+  A visible stored column uses its width only with `custom_width`.
+- Construction reads all stored records in one operation. An ordered boundary
+  sweep resolves first-record precedence, default-size masks, hidden
+  dimensions, custom widths, unit conversion, and rounding. Record and output
+  counts are bounded by `CONSTRUCTION_LIMIT`. Sizes are validated, and prefix
+  sums are checked.
+- `WorksheetAxes { rows: RunAxis, cols: RunAxis }` holds rounded axes for one
+  operation. It has no scope, revision, or cache validity rule.
+  `from_model` reads both axes from the current model. `from_sizes` converts
+  and validates existing size records.
+- One core `Axis` enum serves both crates. `AxisRun` is a core re-export.
 
-`TextMetricsKey::new(profile, generation)` identifies a metric environment.
-Core owns this type. `iron-canvas` keeps its existing public export.
-Equal keys promise equal measurements and font resolution. Use different
-profiles for different backends unless equal metrics are proved. Advance the
-generation after fonts change. Use checked counters. Clear shared entries and
-invalidate every affected session after a shared font change.
-
-The cache holds content before overlay composition. Fingerprints stay with
-the session's composed frame. A return to another sheet can skip all engine
-reads, but its pixel plan stays `Fresh`. The previous committed frame remains
-the only source for retained pixel planning. Switching between `render` and
-`render_cached` also disables previous-frame reuse until metric keys match.
-
-Cache lookup leaves entries and use order unchanged. A successful frame commit
-inserts or replaces the sheet entry and makes it the most recently used entry.
-The cache removes the least recently used entries when it exceeds capacity.
-`set_capacity` applies the limit immediately. Capacity zero disables shared
-content reuse. `clear` releases all entries. Workbook replacement uses a new
-identity and clears old entries.
-
-`RenderOutcome::content_cached` is true only when the shared cache supplies
-content without compilation. Zero style reads alone do not prove a cache hit.
-An empty viewport can also report zero reads.
-
-Metadata means the complete sheet lists of links and merged ranges.
-The session can reuse these lists when it prepares a different viewport.
-Metadata reuse requires the same workbook identity, sheet, and content revision.
-It does not depend on viewport size, theme, or text metrics.
-The previous committed base or a shared cache entry supplies the lists.
-There is no separate metadata cache.
-Capacity zero, `clear`, pending invalidation, and `render_fresh` retain their cache bypass rules.
-The host advances the content revision after evaluation changes links or after merges change.
-Sheet insertion, deletion, and reordering also require a new content revision.
-Complete lists keep offscreen merge anchors and linked text spill available.
-The compiler still validates and scans merges during preparation.
-
-`PreparedWorksheet::metadata()` returns a borrowed `WorksheetMetadata` view.
-Explicit cell preparation returns `None` because it does not collect merges.
-`WorksheetCompiler::prepare_with_shaper` accepts `WorksheetReuse { geometry, metadata }`.
-Each field defaults to `None`. Geometry and metadata have separate validity rules.
-Direct callers check workbook identity, sheet, and revision before reuse.
-`prepare` and `prepare_reusing_geometry` collect fresh lists.
-
-GTK uses one cache with a fixed Pango metric profile. It prints cache hits and
-style reads for each draw. React sizes its cache from visible sheets. Sheet
-selection and scrolling keep the content revision. Sheet insertion advances
-the revision with a checked counter. Workbook replacement advances the workbook
-identity. Browser font events clear the cache, advance the metric generation,
-and invalidate the session.
-
-### Retained rendering
-
-Core hashes every resolved primitive and its effective clip into 32-pixel
-bands in one traversal. A backend that opts into partial updates
-(`supports_partial_updates`) receives `SceneUpdate` and rounds repair clips
-outward to device pixels, clearing their union before repainting intersecting
-commands. A `Blit` copies a verified interior overlap and repaints exposed
-strips. Backends without partial updates receive `Fresh` only.
+Navigation reads current row and column records inside each operation and
+drops the runs before returning. The record-count limit does not bound elapsed
+time. A large record list can delay an input operation.
 
 ### Queries and host intents
 
@@ -354,39 +349,48 @@ scene and therefore shares the frame's commit:
 
 ```rust,ignore
 pub struct OverlayState {
-    pub selection: Vec<GridRange>,
-    pub active_cell: Option<CellCoord>,
+    pub selection_snapshot: Option<SelectionSnapshot>,
     pub clipboard: Option<GridRange>,
     pub formula_references: Vec<FormulaOverlay>, // { sheet, range, color_index }
 }
 ```
 
-Selection fill and outline are edge-aware per fragment. Active-cell
-restoration replays prepared content under fragment clips (no engine reads), so
-CF and merged content reappear under the selection. Header highlights stay in
-their strips. An empty `OverlayState` gives a content-only export.
+A selection snapshot supplies selection and active-cell paint input.
+The session rejects a snapshot for another workbook or sheet.
+`SelectionSnapshot` carries workbook, sheet, revision, areas, the active area,
+the active cell, and the mode. `propose_selection` applies replace, add, extend,
+subtract, activate, and mode operations. The algebra enforces area, piece, ID,
+and revision limits. The session re-exports it.
+
+Selection fill and outline are edge-aware per fragment. The fill omits the
+active cell's logical range, including a merged block, so the grid layer
+supplies that content. Header highlights follow the selection kind and stay in
+their strips. Overlay commands use the grid clip and never repeat grid
+commands. An empty `OverlayState` gives a content-only export.
 
 ## Backends
 
 ### Canvas2D (`iron-canvas-canvas2d`)
 
-`Canvas2dSceneBackend` owns a detached staging canvas, implements
-`RenderBackend` (retained scale, partial updates, `stage_update`), and recycles
-its staging surface only after successful presentation. `CanvasPainter` draws
-primitives; text metrics are memoized (`measure_cache`); `theme_from_element`
-reads the CSS-var palette into a `CanvasTheme`. Fixed size and scale per
-instance.
-`commit_frame` restores the target's `copy` composite mode before publication.
-Transparent staged pixels replace the old pixels.
+`Canvas2dSceneBackend` creates a separate staging canvas for each render
+attempt. `CanvasPainter` draws primitives and measures text with the current
+canvas context. `theme_from_element` reads the CSS-var palette into a
+`CanvasTheme`. Size and scale stay fixed per instance. The backend keeps the
+grid canvas of the last committed frame. An overlay-only update draws the
+overlay canvas and composites it over the grid canvas, so grid commands and
+grid rasterization do not repeat. `commit_frame` restores the target's `copy`
+composite mode and copies the one composite image. Transparent staged pixels
+replace the old pixels.
 
 ### Native (`iron-canvas-native`)
 
 `NativeSceneBackend` rasterizes with Cairo/Pango into staged image surfaces;
 the host owns the window and presentation. Native builds need Cairo and Pango
 headers plus `pkg-config` (for example `libcairo2-dev`, `libpango1.0-dev`).
-The crate is empty on `wasm32`. Native reuse renders unchanged frames but
-partial Cairo repaint stays disabled (a text-edge mismatch in pixel tests);
-its Pango width cache is bounded and clears on `invalidate_metrics`.
+The crate is empty on `wasm32`. Each render rasterizes the changed layers and
+composites the overlay surface over the retained grid surface into one image.
+An overlay-only update does not rasterize grid commands. Text measurement uses
+the current Pango context.
 
 ### SVG and PDF (`iron-canvas-export`)
 
@@ -412,12 +416,20 @@ This API exports evaluated formulas. It does not preserve cached XLSX results.
 
 ## Host integration
 
-The RustyCalc playground (`../RustyCalc-canvas-next`) is the reference host.
-It owns a session behind `SceneHandle` and builds each frame with
-`request_for(sheet, first_cell, size, theme, overlays, revision)` from the
-model's selected view, the canvas size, the CSS theme, and the derived overlay
-state. Input, hover, resize, auto-fit, and link activation all read the
-committed frame through the session's query surface.
+The RustyCalc playground (`../RustyCalc-canvas-next`) is an external reference
+host. It owns the model and one `NavigationController` per view. Grid input goes
+through `attach`, `command`, `sync`, and `resize`. The accepted
+`ScrollPosition` becomes the `WorksheetViewport` scroll value of the next
+`RenderRequest`. The controller reads current dimensions during each operation;
+the host supplies no axes. Pointer, hover, resize, auto-fit, and link activation
+read the committed frame through the session's query surface. The host applies
+`HostIntent` values.
+
+The GTK viewer and React example live in this workspace and use the same
+session and controller surface. The React adapter uses
+`CanvasSession<Canvas2dSceneBackend>` directly. The generic Wasm binding accepts
+a complete scene and uses the same staging and publication contract.
+External hosts that used removed reuse or axes methods need their own migration.
 
 ## History
 
@@ -434,6 +446,11 @@ validation and limits.
   facade, the IronCalc adapter/converters, the one-shot export path, and the
   `iron-canvas-recorder` crate; core builds with no features and exposes no
   legacy symbols.
+- Minimal renderer reset — [plan](docs/plans/2026-11-09-minimal-renderer-reset.md).
+  The reset replaced cached and retained paths with one complete-frame render
+  path. It removed session caches, retained pixel planning, compiler reuse,
+  stored text and painter caches, stored axes, and resumable axis construction.
+  The committed frame keeps query data only.
 
 ## Source map
 
@@ -441,31 +458,49 @@ validation and limits.
 | --- | --- |
 | `iron-canvas-core/src/geometry/` | `extent` (size/metrics), `pixel_rect`, `prim`, `path`, `constants` |
 | `iron-canvas-core/src/scene_geometry.rs`, `scene_geometry/` | axis sampling, `GridGeometry`, hits, fragments, pane math |
-| `iron-canvas-core/src/scene.rs`, `scene/` | `GridScene`, `SceneBuilder`, `Primitive`, `RenderBackend`, retained fingerprints |
+| `iron-canvas-core/src/scroll.rs` | `ScrollPosition`, `AxisExtents`, `RunAxis`, movement and clamping |
+| `iron-canvas-core/src/navigation.rs` | key classification and `NavigationIntent` |
+| `iron-canvas-core/src/scene.rs`, `scene/` | `GridScene`, `SceneBuilder`, `Primitive`, `RenderBackend` |
 | `iron-canvas-core/src/painter/`, `text_layout.rs`, `theme.rs`, `shape/` | paint contract, wrapping, palette, shape placement |
 | `iron-canvas-ironcalc/src/compiler.rs`, `compiler/` | worksheet preparation, style/CF/border/text/merge lowering, glyph catalogue |
+| `iron-canvas-ironcalc/src/axis_sizes.rs` | bulk row and column sizes, engine dimension rules, `WorksheetAxes` |
 | `iron-canvas-ironcalc/src/autofit.rs` | auto-fit measurement |
-| `iron-canvas/src/lib.rs` | `CanvasSession`, request/outcome/error, frame publication |
-| `iron-canvas/src/cache.rs` | `WorksheetCache`, `TextMetricsKey`, content validity and use order |
+| `iron-canvas-navigation/src/lib.rs` | view identity, commands, outcomes, errors, engine adapter |
+| `iron-canvas-navigation/src/scroll.rs` | per-view state, fractional input, reveal, current axes, engine mirroring |
+| `iron-canvas/src/lib.rs` | Public crate exports |
+| `iron-canvas/src/session.rs` | `CanvasSession`, retained grid, and frame publication |
+| `iron-canvas/src/session/frame.rs` | Render requests, candidates, committed frames, outcomes, and errors |
 | `iron-canvas/src/interaction.rs` | committed queries and `HostIntent` |
 | `iron-canvas/src/overlays.rs` | `OverlayState` composition |
-| `iron-canvas/src/retained.rs` | scroll-blit planning |
-| `iron-canvas/examples/` | host tools: `linux_xlsx_viewer_gtk4` (GTK4) and the `export_workbook` Clap CLI |
+| `iron-canvas/src/selection.rs` | selection snapshot algebra and limits |
+| `iron-canvas/examples/` | host tools: `linux_xlsx_viewer_gtk4` (GTK4), `scroll_perf` benchmark, and the `export_workbook` Clap CLI |
 | `bindings/wasm/` | `wasm-bindgen` adapter used by browser hosts |
-| `examples/react/` | minimal React + WebAssembly browser host |
-| `iron-canvas-canvas2d/src/` | `CanvasPainter`, `Canvas2dSceneBackend`, metric memo, theme bridge |
+| `examples/react/` | React + WebAssembly browser host |
+| `iron-canvas-canvas2d/src/` | `CanvasPainter`, `Canvas2dSceneBackend`, text measurement, theme bridge |
 | `iron-canvas-native/src/` | Cairo/Pango painter and `NativeSceneBackend` |
 | `iron-canvas-export/src/{svg,pdf,common}/` | painters, scene backends, document assembly |
 | `iron-canvas-export/src/workbook.rs` | workbook-to-file export API (`export_xlsx`) |
 
+## Tests
+
+Tests run as crate-private `#[cfg(test)]` modules.
+Shared fixtures live in `src/test_utils.rs`: deterministic text metrics,
+viewport construction, range and link builders, and preparation helpers.
+Suites live under `src/test/`. Tests that need private compiler state stay
+beside that module in `src/compiler/cells_tests.rs` and
+`src/compiler/cells_fill_tests.rs`.
+Workbook fixtures stay in `tests/fixtures/`.
+The crate has no separate integration-test targets.
+
 ## Verification
 
-- `cargo test --workspace --locked` — unit + integration tests.
-- `cargo check -p iron-canvas-core --locked` and
-  `cargo check --workspace --target wasm32-unknown-unknown --locked`.
-- `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+- `cargo test --workspace --all-targets --all-features --locked` — unit and
+  integration tests.
+- `cargo test --workspace --doc --all-features --locked` — documentation tests.
+- `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`.
 - `cargo fmt --all -- --check`.
-- Browser pixel proof: `cargo test -p iron-canvas --target
-  wasm32-unknown-unknown --test cf_fixture_canvas2d` (needs a
+- `cargo check --workspace --target wasm32-unknown-unknown --locked`.
+- `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked`.
+- Browser pixel proofs: `cf_fixture_canvas2d` and `painter_state_canvas2d` need a
   `wasm-bindgen-test-runner` whose schema matches the workspace's pinned
-  `wasm-bindgen` version, and ChromeDriver).
+  `wasm-bindgen` version, and ChromeDriver.
