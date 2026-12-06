@@ -1,32 +1,17 @@
-//! Shared unit-box definitions for the conditional-formatting glyphs.
-//!
-//! One place defines every glyph shape. The CF renderer keeps the exhaustive
-//! `Icon` dispatch and selects a definition here plus resolved color and
-//! placement; the backends never see `Icon` or a shape table. All
-//! coordinates are unit-box fractions (0..1, Y-down), placed by
-//! `iron_canvas_core::shape::place`.
-//!
-//! # Arrows (D4)
-//!
-//! One arrow points along +x; every arrow variant is that definition rotated
-//! clockwise in Y-down space: `ArrowRight` 0°, `ArrowDown` 90°, `ArrowUp`
-//! -90°, `ArrowAngleDown` 45°, `ArrowAngleUp` -45°.
-//!
-//! The gate passed on a user-supplied comparison set: the same `IconSets`
-//! sheet rendered by IronCalc and by LibreOffice draws all five arrow glyphs
-//! as one arrow shape rotated, and the rotated definition matches the
-//! LibreOffice construction. That is the reference D4 asked for, so the
-//! pre-unification cardinal and diagonal tables are replaced by this one
-//! definition and its five rotations.
+//! Built-in vector glyphs. Coordinates run from 0 to 1 in both directions.
+//! Positive rotation turns a glyph clockwise on the canvas.
 
-use iron_canvas_core::{
-    geometry::path::PathCmd,
+use crate::{
+    PixelRect,
+    geometry::path::{Path, PathCmd, PointF},
+    painter::{DEFAULT_MITER_LIMIT, LineCap, LineJoin, StrokeStyle},
+    scene::SceneBuilder,
     shape::{place::Placement, star_vertices},
 };
 
 /// One drawing part of a glyph, in unit-box coordinates.
 #[derive(Debug, Clone, Copy)]
-pub enum GlyphPart {
+enum GlyphPart {
     /// Closed filled polygon.
     Poly(&'static [(f64, f64)]),
     /// Stroked open segment with a unit-space half-thickness.
@@ -39,10 +24,6 @@ pub enum GlyphPart {
     Circle { radius: f64 },
     /// Five-pointed star inscribed in the unit box.
     Star { inner: f64 },
-}
-
-pub(super) fn write_star(inner: f64, placement: &Placement, out: &mut [PathCmd]) -> Option<usize> {
-    placement.write_polygon(&star_vertices(inner), out)
 }
 
 /// Geometry used for the triangle-style CF icons.
@@ -72,19 +53,23 @@ impl GlyphPart {
 /// unit-box centre by `rotation` radians (clock-wise in Y-down space).
 #[derive(Debug, Clone, Copy)]
 pub struct GlyphDef {
-    pub parts: &'static [GlyphPart],
-    pub rotation: f64,
+    parts: &'static [GlyphPart],
+    rotation: f64,
 }
 
 /// Largest slot count any single built-in part needs. The renderer's stack
 /// buffer is this size; a definition that exceeds it must fail a test rather
 /// than truncate a path.
-pub const MAX_PART_CMDS: usize = 11;
+const MAX_PART_CMDS: usize = 11;
+
+const fn rectangle(left: f64, top: f64, right: f64, bottom: f64) -> [(f64, f64); 4] {
+    [(left, top), (right, top), (right, bottom), (left, bottom)]
+}
 
 // The single arrow points along +x (x right, y down). Every arrow variant in
 // the definitions below is this shape, rotated.
 const ARROW_HEAD: [(f64, f64); 3] = [(0.98, 0.5), (0.48, 0.02), (0.48, 0.98)];
-const ARROW_SHAFT: [(f64, f64); 4] = [(0.02, 0.38), (0.58, 0.38), (0.58, 0.62), (0.02, 0.62)];
+const ARROW_SHAFT: [(f64, f64); 4] = rectangle(0.02, 0.38, 0.58, 0.62);
 static ARROW_PARTS: [GlyphPart; 2] = [GlyphPart::Poly(&ARROW_HEAD), GlyphPart::Poly(&ARROW_SHAFT)];
 
 const TRIANGLE_UP_FILLED_VERTS: [(f64, f64); 3] = [(0.5, 0.02), (0.98, 0.98), (0.02, 0.98)];
@@ -101,18 +86,11 @@ static TRIANGLE_CHEVRON_PARTS: [GlyphPart; 2] = [
     },
 ];
 static TRIANGLE_FILLED_PARTS: [GlyphPart; 1] = [GlyphPart::Poly(&TRIANGLE_UP_FILLED_VERTS)];
-// The flat bar used by the `3Triangles` middle icon and, padded, by the
-// rating sets (`Ratings4`, `Ratings5`, `Bozes5`, …). The icon-set bar spans
-// the box; the rating bar leaves a gap because the renderer tiles one copy
-// per rating point and neighbours would otherwise merge.
-const FLAT_RECTANGLE_VERTS: [(f64, f64); 4] =
-    [(0.02, 0.36), (0.98, 0.36), (0.98, 0.64), (0.02, 0.64)];
-// ~0.66 of the slot, centred, so the gap splits evenly between neighbours.
-// The IronCalc app reference draws each rating dash at 0.66 of its slot
-// (measured 9.5 px dash, 4.8 px gap) with the same relative thickness.
-const RATING_BAR_VERTS: [(f64, f64); 4] = [(0.17, 0.36), (0.83, 0.36), (0.83, 0.64), (0.17, 0.64)];
+// Adjacent rating bars need a gap. Each bar occupies 66 percent of its slot.
+const FLAT_RECTANGLE_VERTS: [(f64, f64); 4] = rectangle(0.02, 0.36, 0.98, 0.64);
+const RATING_BAR_VERTS: [(f64, f64); 4] = rectangle(0.17, 0.36, 0.83, 0.64);
 const RHOMBUS_VERTS: [(f64, f64); 4] = [(0.5, 0.02), (0.98, 0.5), (0.5, 0.98), (0.02, 0.5)];
-const FLAG_POLE: [(f64, f64); 4] = [(0.12, 0.02), (0.24, 0.02), (0.24, 0.98), (0.12, 0.98)];
+const FLAG_POLE: [(f64, f64); 4] = rectangle(0.12, 0.02, 0.24, 0.98);
 const FLAG_BANNER: [(f64, f64); 5] = [
     (0.24, 0.06),
     (0.96, 0.18),
@@ -120,8 +98,8 @@ const FLAG_BANNER: [(f64, f64); 5] = [
     (0.96, 0.66),
     (0.24, 0.66),
 ];
-const EXCLAMATION_BAR: [(f64, f64); 4] = [(0.42, 0.06), (0.58, 0.06), (0.58, 0.64), (0.42, 0.64)];
-const EXCLAMATION_DOT: [(f64, f64); 4] = [(0.42, 0.76), (0.58, 0.76), (0.58, 0.94), (0.42, 0.94)];
+const EXCLAMATION_BAR: [(f64, f64); 4] = rectangle(0.42, 0.06, 0.58, 0.64);
+const EXCLAMATION_DOT: [(f64, f64); 4] = rectangle(0.42, 0.76, 0.58, 0.94);
 const HEART_VERTS: [(f64, f64); 10] = [
     (0.5, 0.94),
     (0.08, 0.52),
@@ -134,17 +112,15 @@ const HEART_VERTS: [(f64, f64); 10] = [
     (0.96, 0.30),
     (0.92, 0.52),
 ];
-const THUMBS_UP_CUFF: [(f64, f64); 4] = [(0.08, 0.36), (0.26, 0.36), (0.26, 0.94), (0.08, 0.94)];
-const THUMBS_UP_PALM: [(f64, f64); 4] = [(0.32, 0.44), (0.74, 0.44), (0.74, 0.94), (0.32, 0.94)];
-const THUMBS_UP_FINGER: [(f64, f64); 4] = [(0.44, 0.06), (0.62, 0.06), (0.62, 0.44), (0.44, 0.44)];
-const THUMBS_DOWN_CUFF: [(f64, f64); 4] = [(0.08, 0.06), (0.26, 0.06), (0.26, 0.64), (0.08, 0.64)];
-const THUMBS_DOWN_PALM: [(f64, f64); 4] = [(0.32, 0.06), (0.74, 0.06), (0.74, 0.56), (0.32, 0.56)];
-const THUMBS_DOWN_FINGER: [(f64, f64); 4] =
-    [(0.44, 0.56), (0.62, 0.56), (0.62, 0.94), (0.44, 0.94)];
+const THUMBS_UP_CUFF: [(f64, f64); 4] = rectangle(0.08, 0.36, 0.26, 0.94);
+const THUMBS_UP_PALM: [(f64, f64); 4] = rectangle(0.32, 0.44, 0.74, 0.94);
+const THUMBS_UP_FINGER: [(f64, f64); 4] = rectangle(0.44, 0.06, 0.62, 0.44);
+const THUMBS_DOWN_CUFF: [(f64, f64); 4] = rectangle(0.08, 0.06, 0.26, 0.64);
+const THUMBS_DOWN_PALM: [(f64, f64); 4] = rectangle(0.32, 0.06, 0.74, 0.56);
+const THUMBS_DOWN_FINGER: [(f64, f64); 4] = rectangle(0.44, 0.56, 0.62, 0.94);
 
-/// The historical star inner-radius ratio. The built-in star keeps this value;
-/// a consumer that needs a different star supplies another ratio.
-pub const STAR_INNER: f64 = 0.382;
+/// Ratio of the inner radius to the outer radius of the built-in star.
+const STAR_INNER: f64 = 0.382;
 
 impl GlyphDef {
     /// Build the shared +x arrow with a clockwise rotation in Y-down space.
@@ -180,9 +156,7 @@ pub const FLAT_RECTANGLE: GlyphDef = GlyphDef {
     rotation: 0.0,
 };
 
-/// The rating-bar glyph: the padded bar the rating renderer tiles. Not an
-/// `Icon` on its own; the renderer selects it for a rating whose glyph
-/// is `Icon::FlatRectangle`.
+/// A horizontal bar with space at each end for adjacent copies.
 pub const RATING_BAR: GlyphDef = GlyphDef {
     parts: &[GlyphPart::Poly(&RATING_BAR_VERTS)],
     rotation: 0.0,
@@ -257,24 +231,89 @@ pub const THUMBS_DOWN: GlyphDef = GlyphDef {
     rotation: 0.0,
 };
 
-/// Every built-in glyph variant, for the capacity tests. Derived from
-/// `cf::ALL_ICONS` plus the rating-only `RATING_BAR`.
-#[cfg(test)]
-fn all_glyphs() -> Vec<GlyphDef> {
-    let mut defs: Vec<GlyphDef> = super::cf::ALL_ICONS
-        .into_iter()
-        .map(GlyphDef::for_icon)
-        .collect();
-    defs.push(RATING_BAR);
-    defs
+impl GlyphDef {
+    /// Draw the glyph in the center of the rectangle.
+    /// The shorter side sets the scale so the glyph keeps its proportions.
+    pub fn paint(&self, painter: &mut SceneBuilder, rect: PixelRect, color: &str) {
+        let Some(place) = Placement::fit(
+            f64::from(rect.left()),
+            f64::from(rect.top()),
+            f64::from(rect.width),
+            f64::from(rect.height),
+            self.rotation,
+        ) else {
+            return;
+        };
+        // All built-in polygons fit in this buffer, including the ten-point outline of the star.
+        let mut buf = [PathCmd::Close; MAX_PART_CMDS];
+        for part in self.parts {
+            let star;
+            let vertices = match part {
+                GlyphPart::Poly(vertices) => *vertices,
+                GlyphPart::Star { inner } => {
+                    star = star_vertices(*inner);
+                    &star[..]
+                }
+                GlyphPart::Segment { from, to, half } => {
+                    let a = place.transform_point(PointF::new(from.0, from.1));
+                    let b = place.transform_point(PointF::new(to.0, to.1));
+                    if (b.x - a.x).hypot(b.y - a.y) <= f64::EPSILON {
+                        continue;
+                    }
+                    let line = [PathCmd::Move(a), PathCmd::Line(b)];
+                    let style = StrokeStyle {
+                        width: 2.0 * place.transform_length(*half),
+                        cap: LineCap::Butt,
+                        join: LineJoin::Miter,
+                        miter_limit: DEFAULT_MITER_LIMIT,
+                        dash: &[],
+                    };
+                    painter.stroke_path(&Path::new(&line), color, &style);
+                    continue;
+                }
+                GlyphPart::Circle { radius } => {
+                    painter.fill_circle(
+                        place.center.x,
+                        place.center.y,
+                        place.transform_length(*radius),
+                        color,
+                    );
+                    continue;
+                }
+            };
+            let n = place
+                .write_polygon(vertices, &mut buf)
+                .expect("built-in glyph fits the path buffer");
+            painter.fill_path(&Path::new(&buf[..n]), color);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iron_canvas_core::geometry::path::PointF;
-    use iron_canvas_core::shape::place::Placement;
     use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+
+    // Rotation preserves the number of path commands.
+    fn all_glyphs() -> [GlyphDef; 15] {
+        [
+            GlyphDef::arrow(0.0),
+            GlyphDef::triangle(TriangleStyle::Chevron, 0.0),
+            GlyphDef::triangle(TriangleStyle::Filled, 0.0),
+            CIRCLE,
+            FLAT_RECTANGLE,
+            RATING_BAR,
+            RHOMBUS,
+            FLAG,
+            CHECK,
+            CROSS,
+            EXCLAMATION,
+            STAR,
+            HEART,
+            THUMBS_UP,
+            THUMBS_DOWN,
+        ]
+    }
 
     #[test]
     fn every_glyph_fits_the_placement_buffer() {
@@ -309,11 +348,6 @@ mod tests {
             assert!(!def.parts.is_empty());
         }
     }
-
-    // D4 rotation-equivalence check: the five arrow variants must be one
-    // definition rotated to the five D4 angles, and the placed tip must point
-    // the expected way. This checks construction only; fidelity came from the
-    // IronCalc/LibreOffice comparison recorded in the module doc.
 
     #[test]
     fn the_five_arrow_variants_share_one_definition() {

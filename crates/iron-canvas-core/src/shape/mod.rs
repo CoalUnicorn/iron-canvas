@@ -1,4 +1,5 @@
-//! Generic shape placement.
+//! Vector glyphs and shape placement.
+pub mod glyphs;
 pub mod place;
 mod star;
 
