@@ -411,23 +411,49 @@ fn stroke_edges(
             Side::Right => (PointF::new(right, y), PointF::new(right, bottom)),
             Side::Bottom => (PointF::new(right, bottom), PointF::new(x, bottom)),
         };
+        if from == to {
+            // A one pixel thick fragment has zero length edges. A butt cap
+            // paints nothing, so fill the edge pixel directly.
+            let top_left = match side {
+                Side::Left | Side::Top => rect.top_left,
+                Side::Right => Point {
+                    x: rect.right() - 1,
+                    y: rect.top(),
+                },
+                Side::Bottom => Point {
+                    x: rect.left(),
+                    y: rect.bottom() - 1,
+                },
+            };
+            out.rect_fill(
+                PixelRect {
+                    top_left,
+                    width: 1,
+                    height: 1,
+                },
+                color,
+            );
+            continue;
+        }
         cmds.extend([PathCmd::Move(from), PathCmd::Line(to)]);
     }
-    out.stroke_path(
-        &Path::new(&cmds),
-        color,
-        &StrokeStyle {
-            width: f64::from(STANDARD_BORDER_WIDTH),
-            cap: LineCap::Butt,
-            join: LineJoin::Miter,
-            miter_limit: DEFAULT_MITER_LIMIT,
-            dash: if dashed {
-                &DASHED_RECT_PATTERN[..]
-            } else {
-                &[]
+    if !cmds.is_empty() {
+        out.stroke_path(
+            &Path::new(&cmds),
+            color,
+            &StrokeStyle {
+                width: f64::from(STANDARD_BORDER_WIDTH),
+                cap: LineCap::Butt,
+                join: LineJoin::Miter,
+                miter_limit: DEFAULT_MITER_LIMIT,
+                dash: if dashed {
+                    &DASHED_RECT_PATTERN[..]
+                } else {
+                    &[]
+                },
             },
-        },
-    );
+        );
+    }
 }
 
 #[cfg(test)]
@@ -472,6 +498,66 @@ mod tests {
         assert_eq!(path.len(), 2);
         assert!(matches!(path[0], PathCmd::Move(PointF { x: 2.5, .. })));
         assert!(matches!(path[1], PathCmd::Line(PointF { x: 2.5, .. })));
+    }
+    #[test]
+    fn zero_length_edges_paint_their_pixel() {
+        // One-pixel-wide fragment with only its top edge.
+        let mut scene = SceneBuilder::default();
+        passive_outline(
+            &mut scene,
+            PixelRect {
+                top_left: Point { x: 2, y: 3 },
+                width: 1,
+                height: 8,
+            },
+            [false, true, false, false],
+            "#123456",
+        );
+        assert!(matches!(
+            &scene.finish()[..],
+            [Primitive::RectFill { rect, .. }]
+                if *rect == PixelRect {
+                    top_left: Point { x: 2, y: 3 },
+                    width: 1,
+                    height: 1,
+                }
+        ));
+
+        // One-pixel-high fragment with only its left edge.
+        let mut scene = SceneBuilder::default();
+        passive_outline(
+            &mut scene,
+            PixelRect {
+                top_left: Point { x: 4, y: 5 },
+                width: 8,
+                height: 1,
+            },
+            [true, false, false, false],
+            "#123456",
+        );
+        assert!(matches!(
+            &scene.finish()[..],
+            [Primitive::RectFill { rect, .. }]
+                if *rect == PixelRect {
+                    top_left: Point { x: 4, y: 5 },
+                    width: 1,
+                    height: 1,
+                }
+        ));
+
+        // An interior fragment with no true edges paints nothing.
+        let mut scene = SceneBuilder::default();
+        passive_outline(
+            &mut scene,
+            PixelRect {
+                top_left: Point { x: 6, y: 7 },
+                width: 5,
+                height: 5,
+            },
+            [false; 4],
+            "#123456",
+        );
+        assert!(scene.finish().is_empty());
     }
     #[test]
     fn formula_ref_colors_accept_the_palette_and_reject_beyond_it() {
