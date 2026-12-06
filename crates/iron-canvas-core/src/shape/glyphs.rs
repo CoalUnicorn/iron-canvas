@@ -20,13 +20,13 @@ enum GlyphPart {
         to: (f64, f64),
         half: f64,
     },
-    /// Filled disc centred in the unit box; `radius` is a unit fraction.
+    /// A filled circle with a radius in unit-box coordinates.
     Circle { radius: f64 },
     /// Five-pointed star inscribed in the unit box.
     Star { inner: f64 },
 }
 
-/// Geometry used for the triangle-style CF icons.
+/// The outline or fill used to draw a triangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriangleStyle {
     /// Open chevron made from two strokes.
@@ -37,8 +37,7 @@ pub enum TriangleStyle {
 
 #[cfg(test)]
 impl GlyphPart {
-    /// Command slots this part needs in the placement buffer. A circle needs
-    /// none: it draws through the native `fill_circle` primitive.
+    /// Number of path commands for this part. A circle uses a scene primitive.
     const fn cmd_count(&self) -> usize {
         match self {
             GlyphPart::Poly(v) => v.len() + 1,
@@ -49,25 +48,21 @@ impl GlyphPart {
     }
 }
 
-/// A complete glyph: one or more parts, painted in order, rotated around the
-/// unit-box centre by `rotation` radians (clock-wise in Y-down space).
+/// A vector drawing with a clockwise rotation about its center.
 #[derive(Debug, Clone, Copy)]
 pub struct GlyphDef {
     parts: &'static [GlyphPart],
     rotation: f64,
 }
 
-/// Largest slot count any single built-in part needs. The renderer's stack
-/// buffer is this size; a definition that exceeds it must fail a test rather
-/// than truncate a path.
+/// Maximum number of path commands in a built-in glyph part.
 const MAX_PART_CMDS: usize = 11;
 
 const fn rectangle(left: f64, top: f64, right: f64, bottom: f64) -> [(f64, f64); 4] {
     [(left, top), (right, top), (right, bottom), (left, bottom)]
 }
 
-// The single arrow points along +x (x right, y down). Every arrow variant in
-// the definitions below is this shape, rotated.
+// The arrow points right. All five directions use the same head and shaft.
 const ARROW_HEAD: [(f64, f64); 3] = [(0.98, 0.5), (0.48, 0.02), (0.48, 0.98)];
 const ARROW_SHAFT: [(f64, f64); 4] = rectangle(0.02, 0.38, 0.58, 0.62);
 static ARROW_PARTS: [GlyphPart; 2] = [GlyphPart::Poly(&ARROW_HEAD), GlyphPart::Poly(&ARROW_SHAFT)];
@@ -86,8 +81,8 @@ static TRIANGLE_CHEVRON_PARTS: [GlyphPart; 2] = [
     },
 ];
 static TRIANGLE_FILLED_PARTS: [GlyphPart; 1] = [GlyphPart::Poly(&TRIANGLE_UP_FILLED_VERTS)];
-// Adjacent rating bars need a gap. Each bar occupies 66 percent of its slot.
 const FLAT_RECTANGLE_VERTS: [(f64, f64); 4] = rectangle(0.02, 0.36, 0.98, 0.64);
+// Adjacent rating bars need a gap. Each bar occupies 66 percent of its slot.
 const RATING_BAR_VERTS: [(f64, f64); 4] = rectangle(0.17, 0.36, 0.83, 0.64);
 const RHOMBUS_VERTS: [(f64, f64); 4] = [(0.5, 0.02), (0.98, 0.5), (0.5, 0.98), (0.02, 0.5)];
 const FLAG_POLE: [(f64, f64); 4] = rectangle(0.12, 0.02, 0.24, 0.98);
@@ -244,15 +239,11 @@ impl GlyphDef {
         ) else {
             return;
         };
-        // All built-in polygons fit in this buffer, including the ten-point outline of the star.
-        let mut buf = [PathCmd::Close; MAX_PART_CMDS];
         for part in self.parts {
-            let star;
-            let vertices = match part {
-                GlyphPart::Poly(vertices) => *vertices,
+            match part {
+                GlyphPart::Poly(vertices) => fill_polygon(painter, &place, vertices, color),
                 GlyphPart::Star { inner } => {
-                    star = star_vertices(*inner);
-                    &star[..]
+                    fill_polygon(painter, &place, &star_vertices(*inner), color)
                 }
                 GlyphPart::Segment { from, to, half } => {
                     let a = place.transform_point(PointF::new(from.0, from.1));
@@ -269,7 +260,6 @@ impl GlyphDef {
                         dash: &[],
                     };
                     painter.stroke_path(&Path::new(&line), color, &style);
-                    continue;
                 }
                 GlyphPart::Circle { radius } => {
                     painter.fill_circle(
@@ -278,15 +268,24 @@ impl GlyphDef {
                         place.transform_length(*radius),
                         color,
                     );
-                    continue;
                 }
-            };
-            let n = place
-                .write_polygon(vertices, &mut buf)
-                .expect("built-in glyph fits the path buffer");
-            painter.fill_path(&Path::new(&buf[..n]), color);
+            }
         }
     }
+}
+
+fn fill_polygon(
+    painter: &mut SceneBuilder,
+    place: &Placement,
+    vertices: &[(f64, f64)],
+    color: &str,
+) {
+    // The built-in shapes have fixed sizes. A stack buffer holds the largest closed path.
+    let mut commands = [PathCmd::Close; MAX_PART_CMDS];
+    let count = place
+        .write_polygon(vertices, &mut commands)
+        .expect("built-in glyph fits the path buffer");
+    painter.fill_path(&Path::new(&commands[..count]), color);
 }
 
 #[cfg(test)]
@@ -329,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_definition_matches_the_published_capacity() {
+    fn the_largest_definition_matches_the_buffer_capacity() {
         let largest = all_glyphs()
             .iter()
             .flat_map(|def| def.parts.iter())
