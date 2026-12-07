@@ -850,6 +850,7 @@ dependencies = [
  "iron-canvas-navigation",
  "ironcalc",
  "ironcalc_base",
+ "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-test",
  "web-sys",

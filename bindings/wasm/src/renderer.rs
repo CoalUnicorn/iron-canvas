@@ -1,20 +1,87 @@
 //! Draw workbook views and apply interactive input.
 
 use iron_canvas::{
-    CanvasSession, OverlayState, RenderError, RenderOutcome, RenderRequest, RevisionToken,
-    SelectionSnapshot, SheetRef,
+    CanvasSession, OverlayState, RangeMark, RangeMarkStyle, RenderError, RenderOutcome,
+    RenderRequest, RevisionToken, SelectionSnapshot, SheetRef,
 };
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
-use iron_canvas_core::{CanvasMetrics, CanvasSize, CanvasTheme, CellCoord};
+use iron_canvas_core::{
+    CanvasMetrics, CanvasSize, CanvasTheme, CellCoord, scene_geometry::GridRange,
+};
 use iron_canvas_ironcalc::{SheetIndex, WorksheetViewport};
 use iron_canvas_navigation::{
     DispatchOutcome, GridCommand, GridInput, KeyInput, NavigationController, NavigationModifiers,
     Pane, SelectionReveal, SheetId, ViewIdentity, ViewSnapshot,
 };
+use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, KeyboardEvent};
 
 use crate::{Model, js_error};
+
+fn mark_number(object: &Object, index: usize, name: &str) -> Result<f64, JsValue> {
+    Reflect::get(object, &JsValue::from_str(name))?
+        .as_f64()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| {
+            JsValue::from_str(&format!(
+                "range mark {index}: `{name}` must be a finite number"
+            ))
+        })
+}
+
+fn mark_i32(object: &Object, index: usize, name: &str) -> Result<i32, JsValue> {
+    let value = mark_number(object, index, name)?;
+    if value.fract() != 0.0 || value < i32::MIN as f64 || value > i32::MAX as f64 {
+        return Err(JsValue::from_str(&format!(
+            "range mark {index}: `{name}` must be a whole number in the i32 range"
+        )));
+    }
+    Ok(value as i32)
+}
+
+fn mark_u32(object: &Object, index: usize, name: &str) -> Result<u32, JsValue> {
+    let value = mark_number(object, index, name)?;
+    if value.fract() != 0.0 || value < 0.0 || value > u32::MAX as f64 {
+        return Err(JsValue::from_str(&format!(
+            "range mark {index}: `{name}` must be a whole number in the u32 range"
+        )));
+    }
+    Ok(value as u32)
+}
+
+fn parse_range_mark(index: usize, value: JsValue) -> Result<RangeMark, JsValue> {
+    let object: Object = value.dyn_into().map_err(|_| {
+        JsValue::from_str(&format!("range mark {index}: each item must be an object"))
+    })?;
+    let style = match Reflect::get(&object, &JsValue::from_str("style"))?
+        .as_string()
+        .as_deref()
+    {
+        Some("outline") => RangeMarkStyle::InspectionOutline,
+        Some("tint") => RangeMarkStyle::InspectionTint,
+        _ => {
+            return Err(JsValue::from_str(&format!(
+                "range mark {index}: `style` must be \"outline\" or \"tint\""
+            )));
+        }
+    };
+    Ok(RangeMark {
+        sheet: mark_u32(&object, index, "sheet")?,
+        range: GridRange {
+            first: CellCoord {
+                row: mark_i32(&object, index, "firstRow")?,
+                col: mark_i32(&object, index, "firstCol")?,
+            },
+            last: CellCoord {
+                row: mark_i32(&object, index, "lastRow")?,
+                col: mark_i32(&object, index, "lastCol")?,
+            },
+        },
+        style,
+        color_index: mark_u32(&object, index, "colorIndex")? as usize,
+    })
+}
 
 /// Draw one worksheet of a [`Model`] into an HTML canvas.
 #[wasm_bindgen]
@@ -23,6 +90,7 @@ pub struct WorksheetRenderer {
     session: CanvasSession<Canvas2dSceneBackend>,
     navigation: NavigationController,
     active_view: Option<(ViewIdentity, Pane)>,
+    range_marks: Vec<RangeMark>,
 }
 
 #[wasm_bindgen]
@@ -36,6 +104,7 @@ impl WorksheetRenderer {
             session,
             navigation: NavigationController::default(),
             active_view: None,
+            range_marks: Vec::new(),
         })
     }
 
@@ -63,6 +132,22 @@ impl WorksheetRenderer {
     #[wasm_bindgen(js_name = "setShowHeaders")]
     pub fn set_show_headers(&mut self, show: bool) {
         self.session.set_show_headers(show);
+    }
+
+    /// Replace the passive inspection marks for later draws.
+    ///
+    /// Each item is an object with `sheet`, `firstRow`, `firstCol`, `lastRow`,
+    /// `lastCol`, `style`, and `colorIndex`. `style` is `"outline"` or `"tint"`.
+    /// An empty array clears all marks. The renderer draws a mark only on its
+    /// own sheet. The session checks the sheet and range bounds at draw time.
+    #[wasm_bindgen(js_name = "setRangeMarks")]
+    pub fn set_range_marks(&mut self, marks: Array) -> Result<(), JsValue> {
+        let mut parsed = Vec::with_capacity(marks.length() as usize);
+        for (index, value) in marks.iter().enumerate() {
+            parsed.push(parse_range_mark(index, value)?);
+        }
+        self.range_marks = parsed;
+        Ok(())
     }
 
     #[wasm_bindgen(js_name = "fontsChanged")]
@@ -364,6 +449,7 @@ impl WorksheetRenderer {
                     theme: CanvasTheme::light(),
                     overlays: OverlayState {
                         selection_snapshot: Some(selection),
+                        range_marks: self.range_marks.clone(),
                         ..OverlayState::default()
                     },
                 },

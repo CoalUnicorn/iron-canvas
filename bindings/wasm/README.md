@@ -43,6 +43,26 @@ Call `renderer.setShowHeaders(false)` to hide the row numbers and column
 letters. Draw again to use the full canvas for cells. The setting stays in
 effect after `resize`. New renderers show headers by default.
 
+Call `renderer.setRangeMarks(marks)` to set passive inspection marks for each
+later draw. Each mark has this shape:
+
+```js
+{
+  sheet: 0,        // worksheet index
+  firstRow: 1,     // inclusive cell coordinate
+  firstCol: 1,
+  lastRow: 3,
+  lastCol: 3,
+  style: "tint",   // "outline" or "tint"
+  colorIndex: 0,   // inspection palette entry, 0 to 5
+}
+```
+
+Use `"outline"` to keep cell colours readable. Use `"tint"` for stronger
+emphasis. A mark draws only on its own sheet. An empty array clears all marks.
+The draw fails if a sheet index or range is outside the workbook. A failed draw
+keeps the previous frame.
+
 Use `render(model, workbookId, revision)` for a cell-aligned view. It reads
 the first visible cell and the active cell from the model. It draws with zero
 pixel offsets and shows only the active cell as the selection.
