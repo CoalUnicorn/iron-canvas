@@ -140,6 +140,10 @@ impl<B: RenderBackend> CanvasSession<B> {
             .overlays
             .validate(request)
             .map_err(RenderError::InvalidOverlay)?;
+        request
+            .overlays
+            .validate_marks(workbook.get_model().workbook.worksheets.len())
+            .map_err(|(index, reason)| RenderError::InvalidRangeMark { index, reason })?;
         let sequence = self.next_sequence;
         let next_sequence = sequence
             .checked_add(1)

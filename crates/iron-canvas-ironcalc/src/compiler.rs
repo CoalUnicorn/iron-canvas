@@ -9,7 +9,6 @@ mod cells_fill_tests;
 mod cells_tests;
 mod cf;
 mod composition;
-mod glyphs;
 mod merge;
 mod spill;
 mod text;

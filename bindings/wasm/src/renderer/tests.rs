@@ -1,5 +1,6 @@
 use iron_canvas::RevisionToken;
 use iron_canvas_core::{CanvasMetrics, CanvasSize, CellCoord};
+use js_sys::{Array, Object, Reflect};
 
 use crate::{Model, WorksheetRenderer};
 use wasm_bindgen::JsCast;
@@ -207,6 +208,74 @@ fn fractional_resize_waits_for_drawable_pixels() {
     renderer.render_view(&mut model, 1, 0).unwrap();
     assert!(renderer.active_view.is_some());
     assert!(renderer.session.committed_frame().is_some());
+}
+
+fn range_mark(
+    sheet: u32,
+    first_row: i32,
+    first_col: i32,
+    last_row: i32,
+    last_col: i32,
+    style: &str,
+) -> Object {
+    let object = Object::new();
+    for (name, value) in [
+        ("sheet", JsValue::from_f64(f64::from(sheet))),
+        ("firstRow", JsValue::from_f64(f64::from(first_row))),
+        ("firstCol", JsValue::from_f64(f64::from(first_col))),
+        ("lastRow", JsValue::from_f64(f64::from(last_row))),
+        ("lastCol", JsValue::from_f64(f64::from(last_col))),
+        ("style", JsValue::from_str(style)),
+        ("colorIndex", JsValue::from_f64(0.0)),
+    ] {
+        Reflect::set(&object, &JsValue::from_str(name), &value).unwrap();
+    }
+    object
+}
+
+#[wasm_bindgen_test]
+fn range_marks_reach_both_draw_paths_and_clear_without_new_grid_content() {
+    let mut renderer = renderer();
+    let mut model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+    renderer.render(&model, 1, 0).unwrap();
+    let canvas = renderer.session.backend().canvas().clone();
+    let plain = canvas.to_data_url().unwrap();
+
+    let marks = Array::new();
+    marks.push(&range_mark(0, 1, 1, 4, 4, "tint").into());
+    renderer.set_range_marks(marks).unwrap();
+    // The same revision reuses the grid layer, so only the overlay changes.
+    renderer.render(&model, 1, 0).unwrap();
+    let marked = canvas.to_data_url().unwrap();
+    assert_ne!(marked, plain);
+
+    renderer.render_view(&mut model, 1, 0).unwrap();
+    assert_ne!(canvas.to_data_url().unwrap(), plain);
+
+    renderer.set_range_marks(Array::new()).unwrap();
+    renderer.render(&model, 1, 0).unwrap();
+    assert_eq!(canvas.to_data_url().unwrap(), plain);
+}
+
+#[wasm_bindgen_test]
+fn invalid_range_marks_fail_the_draw_and_keep_the_previous_frame() {
+    let mut renderer = renderer();
+    let model = Model::new("Workbook", "en", "UTC", "en").unwrap();
+    renderer.render(&model, 1, 0).unwrap();
+    let canvas = renderer.session.backend().canvas().clone();
+    let pixels = canvas.to_data_url().unwrap();
+    let frame = renderer.session.committed_frame().cloned();
+
+    let marks = Array::new();
+    marks.push(&range_mark(9, 1, 1, 2, 2, "outline").into());
+    renderer.set_range_marks(marks).unwrap();
+    assert!(renderer.render(&model, 1, 1).is_err());
+    assert_eq!(renderer.session.committed_frame(), frame.as_ref());
+    assert_eq!(canvas.to_data_url().unwrap(), pixels);
+
+    let marks = Array::new();
+    marks.push(&range_mark(0, 1, 1, 2, 2, "solid").into());
+    assert!(renderer.set_range_marks(marks).is_err());
 }
 
 #[wasm_bindgen_test]

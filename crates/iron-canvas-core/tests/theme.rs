@@ -295,6 +295,8 @@ fn full_override_replaces_every_field() {
         pointing: Some("#bbb333".into()),
         selection_fill: Some("rgba(1,2,3,0.10)".into()),
         pointing_tint: Some("rgba(4,5,6,0.10)".into()),
+        inspection_colors: std::array::from_fn(|_| Some("#123456".into())),
+        inspection_tints: std::array::from_fn(|_| Some("rgba(18,52,86,0.10)".into())),
     }
     .build();
     let light = CanvasTheme::light();
@@ -328,4 +330,25 @@ fn overlay_colours_do_not_change_the_grid_key() {
     theme.cell_bg = "#F0F0F0".into();
     assert_ne!(theme.grid_key(), grid);
     assert_eq!(theme.overlay_key(), overlay);
+}
+
+#[test]
+fn inspection_palette_uses_its_own_css_slots_and_derived_tints() {
+    let mut vars = ThemeVariables::from_css_reader(map_reader(HashMap::from([
+        ("--palette-inspection-2", "#123456"),
+        ("--palette-inspection-tint-3", "rgba(1,2,3,0.15)"),
+    ])));
+    vars.selection_color = Some("#FFFFFF".into());
+    let theme = vars.build();
+    assert_eq!(theme.inspection_colors[1], "#123456");
+    assert_eq!(theme.inspection_tints[1], "rgba(18,52,86,0.08)");
+    assert_eq!(theme.inspection_tints[2], "rgba(1,2,3,0.15)");
+    assert_eq!(
+        theme.inspection_colors[0],
+        CanvasTheme::light().inspection_colors[0]
+    );
+    assert_ne!(
+        CanvasTheme::light().inspection_colors,
+        CanvasTheme::dark().inspection_colors
+    );
 }
