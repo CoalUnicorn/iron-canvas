@@ -18,6 +18,7 @@ ironcalc_base.workspace = true
 iron-canvas-native = { path = "../iron-canvas-native" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+doom-workbook = { path = "../../examples/doom-web/game" }
 gtk4 = { version = "0.9", features = ["v4_8"] }
 iron-canvas-navigation = { path = "../iron-canvas-navigation" }
 ironcalc.workspace = true

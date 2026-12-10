@@ -1,8 +1,6 @@
-#[path = "../../../../crates/iron-canvas/examples/doom/controls.rs"]
-mod controls;
-
 use std::{cell::RefCell, rc::Rc};
 
+use doom_workbook::controls;
 use js_sys::Array;
 use leptos::{
     ev, html,
@@ -10,10 +8,7 @@ use leptos::{
     prelude::*,
 };
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{
-    ErrorEvent, HtmlInputElement, KeyboardEvent, MessageEvent, Worker, WorkerOptions, WorkerType,
-};
+use web_sys::{ErrorEvent, KeyboardEvent, MessageEvent, Worker, WorkerOptions, WorkerType};
 
 #[derive(Default)]
 struct Input {
@@ -94,7 +89,6 @@ fn action_name(event: &KeyboardEvent) -> Option<&'static str> {
 fn App() -> impl IntoView {
     let canvas = NodeRef::<html::Canvas>::new();
     let input = Rc::new(RefCell::new(Input::default()));
-    let can_choose = RwSignal::new(false);
     let show_screen = RwSignal::new(false);
     let status = RwSignal::new(String::from("Starting the game worker…"));
 
@@ -104,7 +98,7 @@ fn App() -> impl IntoView {
             let screen = element.transfer_control_to_offscreen()?;
             let options = WorkerOptions::new();
             options.set_type(WorkerType::Module);
-            let worker = Worker::new_with_options("doom-worker_loader.js", &options)?;
+            let worker = Worker::new_with_options("doom-worker-v2_loader.js", &options)?;
             let timings = window().location().search().is_ok_and(|query| {
                 query
                     .trim_start_matches('?')
@@ -119,11 +113,12 @@ fn App() -> impl IntoView {
                     Some("started") => {
                         // Wait for the worker to install its message handler
                         // before sending the canvas through the transfer list.
+                        status.set("Loading Doom.xlsx…".into());
                         let transfer = Array::of1(screen.as_ref());
                         if let Err(error) =
                             state
                                 .borrow()
-                                .post("attach", screen.as_ref(), Some(&transfer))
+                                .post("start", screen.as_ref(), Some(&transfer))
                         {
                             status.set(format!(
                                 "Could not attach the canvas. {}",
@@ -131,14 +126,9 @@ fn App() -> impl IntoView {
                             ));
                         }
                     }
-                    Some("attached") => {
-                        status.set("Choose Doom.cf-formula.xlsx to play.".into());
-                        can_choose.set(true);
-                    }
                     Some("loaded") => {
                         state.borrow_mut().ready = true;
                         show_screen.set(true);
-                        can_choose.set(true);
                         status.set("Game ready.".into());
                         request_animation_frame(move || {
                             if let Some(element) = canvas.get_untracked() {
@@ -163,22 +153,14 @@ fn App() -> impl IntoView {
                         }
                     }
                     Some("error") => {
-                        let command = data.get(1).as_string();
                         let mut input = state.borrow_mut();
-                        // A reply to the last action of the old game can arrive
-                        // while a new workbook loads.
-                        if command.as_deref() != Some("action") || input.in_flight.take().is_some()
-                        {
-                            input.clear_keys();
-                            status.set(
-                                data.get(2)
-                                    .as_string()
-                                    .unwrap_or_else(|| "The game worker stopped.".into()),
-                            );
-                            if command.as_deref() == Some("load") {
-                                can_choose.set(true);
-                            }
-                        }
+                        input.clear_keys();
+                        input.in_flight = None;
+                        status.set(
+                            data.get(1)
+                                .as_string()
+                                .unwrap_or_else(|| "The game worker stopped.".into()),
+                        );
                     }
                     _ => {}
                 }
@@ -212,43 +194,6 @@ fn App() -> impl IntoView {
         }
     });
 
-    let load_state = input.clone();
-    let load = move |event: web_sys::Event| {
-        let Some(picker) = event
-            .target()
-            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
-        else {
-            return;
-        };
-        let Some(file) = picker.files().and_then(|files| files.get(0)) else {
-            return;
-        };
-        picker.set_value("");
-        can_choose.set(false);
-        {
-            let mut input = load_state.borrow_mut();
-            input.clear_keys();
-            input.ready = false;
-            input.in_flight = None;
-        }
-        status.set(format!("Loading {}…", file.name()));
-        let state = load_state.clone();
-        spawn_local(async move {
-            let result = JsFuture::from(file.array_buffer()).await.and_then(|bytes| {
-                state
-                    .borrow()
-                    .post("load", &bytes, Some(&Array::of1(&bytes)))
-            });
-            if let Err(error) = result {
-                status.set(format!(
-                    "Could not load the workbook. {}",
-                    message_text(error)
-                ));
-                can_choose.set(true);
-            }
-        });
-    };
-
     let presses = input.clone();
     let keydown = move |event: KeyboardEvent| {
         let Some(action) = action_name(&event) else {
@@ -275,10 +220,6 @@ fn App() -> impl IntoView {
     view! {
         <main>
             <h1>"Doom worksheet"</h1>
-            <label>
-                "Workbook"
-                <input type="file" accept=".xlsx" prop:disabled=move || !can_choose.get() on:change=load />
-            </label>
             <p role="status">{move || status.get()}</p>
             <canvas
                 node_ref=canvas

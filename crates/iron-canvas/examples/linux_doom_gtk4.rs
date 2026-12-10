@@ -1,8 +1,4 @@
 #[cfg(target_os = "linux")]
-#[path = "doom/workbook.rs"]
-mod doom_workbook;
-
-#[cfg(target_os = "linux")]
 fn main() {
     if let Err(error) = linux::run() {
         eprintln!("{error}");
@@ -35,7 +31,12 @@ mod linux {
     use iron_canvas_native::NativeSceneBackend;
     use ironcalc_base::UserModel;
 
-    use super::doom_workbook::{ACTION_KEYS, Game, WORKBOOK_FILE, screen_viewport};
+    use doom_workbook::{
+        controls::ACTION_KEYS,
+        workbook::{Game, screen_viewport},
+    };
+
+    const WORKBOOK_FILE: &str = "crates/iron-canvas/examples/doom/Doom_array.xlsx";
 
     #[derive(Parser)]
     struct Args {
@@ -112,7 +113,8 @@ mod linux {
         fn new(workbook: &UserModel<'_>, sheet: SheetIndex) -> Result<Self, String> {
             let backend = NativeSceneBackend::new(1.0).map_err(|error| error.to_string())?;
             let mut session = CanvasSession::new(backend);
-            let viewport = screen_viewport(&mut session, workbook, sheet)?;
+            session.set_show_headers(false);
+            let viewport = screen_viewport(workbook, sheet)?;
             let mut screen = Self {
                 session,
                 request: RenderRequest {
@@ -357,9 +359,8 @@ mod linux {
 
     #[cfg(test)]
     mod tests {
-        use super::doom_workbook::Game;
         use super::*;
-        use std::path::Path;
+
         #[test]
         fn held_keys_repeat_in_press_order_until_release() {
             let mut keys = HeldKeys::default();
@@ -401,8 +402,8 @@ mod linux {
 
         #[test]
         fn workbook_actions_copy_values_and_refresh_screen() {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(WORKBOOK_FILE);
-            let (mut game, mut frame) = Game::open(&path).unwrap();
+            let mut game = Game::from_bytes(include_bytes!("doom/Doom_array.xlsx")).unwrap();
+            let mut frame = GameScreen::new(&game.workbook, game.screen).unwrap();
             let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 740, 460).unwrap();
             let draw = |frame: &GameScreen| {
                 // Use a fresh context so each draw starts with the same clip and scale.

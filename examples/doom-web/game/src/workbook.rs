@@ -1,13 +1,11 @@
 use std::collections::HashMap;
 
-use iron_canvas::{CanvasSession, RenderBackend, SheetIndex};
 use iron_canvas_core::CellCoord;
-use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, WorksheetViewport};
+use iron_canvas_ironcalc::{LAST_COLUMN, LAST_ROW, SheetIndex, WorksheetViewport};
 use ironcalc::import::load_from_xlsx_bytes;
 use ironcalc_base::{
     Model, UserModel,
     cell::CellValue,
-    cf_types::{CfRule, Cfvo},
     expressions::{
         lexer::{Lexer, LexerMode},
         token::TokenType,
@@ -17,12 +15,10 @@ use ironcalc_base::{
     locale::get_locale,
 };
 
-pub const WORKBOOK_FILE: &str = "crates/iron-canvas/examples/doom/Doom_array.xlsx";
+use crate::controls::ACTION_KEYS;
+
 const SCREEN_ROWS: i32 = 62;
 const SCREEN_COLUMNS: i32 = 101;
-#[path = "controls.rs"]
-mod controls;
-pub use controls::ACTION_KEYS;
 
 struct ActionRanges {
     new_position: Area,
@@ -109,7 +105,7 @@ pub struct Game {
 
 impl Game {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let mut workbook = load_from_xlsx_bytes(bytes, WORKBOOK_FILE, "en", "UTC")
+        let workbook = load_from_xlsx_bytes(bytes, "Doom.xlsx", "en", "UTC")
             .map_err(|error| error.to_string())?;
         let sheet_index = |name| {
             workbook
@@ -121,21 +117,6 @@ impl Game {
         };
         let screen = SheetIndex::new(sheet_index("Screen")?);
         let displacements = sheet_index("Displacements")?;
-
-        // The engine scans the full range on each recalculation. Limit this
-        // rule to the game screen before the model calculates its first frame.
-        // Formula thresholds give the same colour for a cell in either range.
-        let screen_sheet = workbook.worksheet_mut(screen.get())?;
-        for rule in &mut screen_sheet.conditional_formatting {
-            if rule.range == "A1:CW1048576"
-                && let CfRule::ColorScale { thresholds } = &rule.cf_rule
-                && thresholds
-                    .iter()
-                    .all(|stop| matches!(stop.cfvo, Cfvo::Formula(_)))
-            {
-                rule.range = format!("A1:CW{SCREEN_ROWS}");
-            }
-        }
 
         let mut workbook = UserModel::from_model(Model::from_workbook(workbook, "en")?);
         let actions = ActionRanges::read(&workbook, displacements)?;
@@ -193,8 +174,8 @@ impl Game {
     }
 }
 
-pub fn screen_viewport<B: RenderBackend>(
-    session: &mut CanvasSession<B>,
+/// Size the viewport to the game cells. Both hosts hide the worksheet headers.
+pub fn screen_viewport(
     workbook: &UserModel<'_>,
     sheet: SheetIndex,
 ) -> Result<WorksheetViewport, String> {
@@ -206,12 +187,10 @@ pub fn screen_viewport<B: RenderBackend>(
     for row in 1..=SCREEN_ROWS {
         height += workbook.get_row_height(sheet.get(), row)?.round() as i32;
     }
-    // Give the headers space on the render surface. The host presents the worksheet area.
-    let pane = session.scrollable_pane(workbook, sheet, width, height)?;
     Ok(WorksheetViewport::aligned(
         CellCoord { row: 1, col: 1 },
-        width + (width - pane.width),
-        height + (height - pane.height),
+        width,
+        height,
     ))
 }
 

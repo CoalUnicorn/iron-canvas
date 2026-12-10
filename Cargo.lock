@@ -343,6 +343,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "doom-workbook"
+version = "0.1.0"
+dependencies = [
+ "iron-canvas-core",
+ "iron-canvas-ironcalc",
+ "ironcalc",
+ "ironcalc_base",
+]
+
+[[package]]
 name = "either"
 version = "1.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -760,6 +770,7 @@ name = "iron-canvas"
 version = "0.1.0-beta.2"
 dependencies = [
  "clap",
+ "doom-workbook",
  "gtk4",
  "iron-canvas-canvas2d",
  "iron-canvas-core",

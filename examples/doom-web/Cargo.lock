@@ -443,6 +443,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "doom-workbook"
+version = "0.1.0"
+dependencies = [
+ "iron-canvas-core",
+ "iron-canvas-ironcalc",
+ "ironcalc",
+ "ironcalc_base",
+]
+
+[[package]]
 name = "drain_filter_polyfill"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -882,6 +892,7 @@ name = "iron-canvas-core"
 version = "0.1.0-beta.2"
 dependencies = [
  "serde",
+ "serde_json",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
@@ -890,16 +901,13 @@ dependencies = [
 name = "iron-canvas-doom-web"
 version = "0.1.0"
 dependencies = [
+ "doom-workbook",
  "iron-canvas",
  "iron-canvas-canvas2d",
  "iron-canvas-core",
- "iron-canvas-ironcalc",
- "ironcalc",
- "ironcalc_base",
  "js-sys",
  "leptos",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
 ]
 
