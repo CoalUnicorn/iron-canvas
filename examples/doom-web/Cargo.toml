@@ -18,15 +18,15 @@ doom-workbook = { path = "game" }
 iron-canvas = { path = "../../crates/iron-canvas" }
 iron-canvas-canvas2d = { path = "../../crates/iron-canvas-canvas2d" }
 iron-canvas-core = { path = "../../crates/iron-canvas-core" }
-leptos = { version = "=0.8.19", features = ["csr"] }
 wasm-bindgen = "=0.2.125"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
-    "DedicatedWorkerGlobalScope", "Document", "ErrorEvent",
-    "Event", "EventTarget", "FocusEvent", "HtmlCanvasElement",
-    "KeyboardEvent", "Location", "MessageEvent",
-    "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "Performance",
-    "Window", "Worker", "WorkerOptions", "WorkerType", "WorkerGlobalScope", "console",
+    "DedicatedWorkerGlobalScope", "Document", "Element",
+    "ErrorEvent", "Event", "EventTarget", "HtmlCanvasElement",
+    "HtmlElement", "KeyboardEvent", "Location", "MessageEvent",
+    "Node", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d",
+    "Performance", "Window", "Worker", "WorkerOptions",
+    "WorkerType", "WorkerGlobalScope", "console",
 ] }
 
 # Each key press recalculates the workbook. Optimize the formula engine

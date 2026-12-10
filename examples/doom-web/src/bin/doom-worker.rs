@@ -12,21 +12,34 @@ struct Player {
     game: Game,
     session: CanvasSession<OffscreenSceneBackend>,
     request: RenderRequest,
+    canvas: OffscreenCanvas,
+    context: OffscreenCanvasRenderingContext2d,
 }
 
 impl Player {
-    fn new(game: Game) -> Result<Self, JsValue> {
+    fn new(game: Game, canvas: OffscreenCanvas) -> Result<Self, JsValue> {
         let viewport = screen_viewport(&game.workbook, game.screen)
             .map_err(|error| JsValue::from_str(&error))?;
-        let mut session = CanvasSession::new(OffscreenSceneBackend::new(metrics(
-            viewport.width,
-            viewport.height,
-        )?)?);
+        let metrics = CanvasMetrics::new(
+            CanvasSize {
+                w: f64::from(viewport.width),
+                h: f64::from(viewport.height),
+            },
+            1.0,
+        )
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let mut session = CanvasSession::new(OffscreenSceneBackend::new(metrics)?);
         session.set_show_headers(false);
+        let context = canvas
+            .get_context("2d")?
+            .ok_or_else(|| JsValue::from_str("Canvas 2D is unavailable."))?
+            .dyn_into::<OffscreenCanvasRenderingContext2d>()?;
         let sheet = game.screen;
         Ok(Self {
             game,
             session,
+            canvas,
+            context,
             request: RenderRequest {
                 sheet,
                 revision: RevisionToken {
@@ -40,7 +53,7 @@ impl Player {
         })
     }
 
-    fn draw(&mut self, canvas: &OffscreenCanvas) -> Result<(), JsValue> {
+    fn draw(&mut self) -> Result<(), JsValue> {
         self.request.revision.revision += 1;
         self.session
             .render(&self.game.workbook, &self.request)
@@ -52,33 +65,20 @@ impl Player {
             .ok_or_else(|| JsValue::from_str("The screen image is unavailable."))?;
         let width = surface.width();
         let height = surface.height();
-        if canvas.width() != width || canvas.height() != height {
-            canvas.set_width(width);
-            canvas.set_height(height);
+        if self.canvas.width() != width || self.canvas.height() != height {
+            self.canvas.set_width(width);
+            self.canvas.set_height(height);
         }
-        let context = canvas
-            .get_context("2d")?
-            .ok_or_else(|| JsValue::from_str("Canvas 2D is unavailable."))?
-            .dyn_into::<OffscreenCanvasRenderingContext2d>()?;
-        context.set_global_composite_operation("copy")?;
-        context.draw_image_with_offscreen_canvas(surface, 0.0, 0.0)
+        // A dimension write resets the context drawing state.
+        self.context.set_global_composite_operation("copy")?;
+        self.context
+            .draw_image_with_offscreen_canvas(surface, 0.0, 0.0)
     }
-}
-
-fn metrics(width: i32, height: i32) -> Result<CanvasMetrics, JsValue> {
-    CanvasMetrics::new(
-        CanvasSize {
-            w: f64::from(width),
-            h: f64::from(height),
-        },
-        1.0,
-    )
-    .map_err(|error| JsValue::from_str(&error.to_string()))
 }
 
 #[derive(Default)]
 struct State {
-    game: Option<(Player, OffscreenCanvas)>,
+    game: Option<Player>,
 }
 
 impl State {
@@ -100,10 +100,10 @@ impl State {
                 let canvas = frame.get(1).dyn_into::<OffscreenCanvas>()?;
                 let game = Game::from_bytes(include_bytes!("../../assets/Doom.xlsx"))
                     .map_err(|error| JsValue::from_str(&error))?;
-                let mut player = Player::new(game)?;
+                let mut player = Player::new(game, canvas)?;
                 let render_at = clock.now();
-                player.draw(&canvas)?;
-                self.game = Some((player, canvas));
+                player.draw()?;
+                self.game = Some(player);
                 scope.post_message(&Array::of3(
                     &"loaded".into(),
                     &(render_at - started).into(),
@@ -115,7 +115,7 @@ impl State {
                     .get(1)
                     .as_string()
                     .ok_or_else(|| JsValue::from_str("The action name is missing."))?;
-                let (player, canvas) = self
+                let player = self
                     .game
                     .as_mut()
                     .ok_or_else(|| JsValue::from_str("Load the workbook before playing."))?;
@@ -124,7 +124,7 @@ impl State {
                     .apply_action(&name)
                     .map_err(|error| JsValue::from_str(&error))?;
                 let render_at = clock.now();
-                player.draw(canvas)?;
+                player.draw()?;
                 scope.post_message(&Array::of3(
                     &"frame".into(),
                     &(render_at - started).into(),

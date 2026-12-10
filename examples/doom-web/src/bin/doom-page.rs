@@ -2,32 +2,48 @@ use std::{cell::RefCell, rc::Rc};
 
 use doom_workbook::controls;
 use js_sys::Array;
-use leptos::{
-    ev, html,
-    leptos_dom::helpers::{request_animation_frame, window_event_listener},
-    prelude::*,
-};
 use wasm_bindgen::prelude::*;
-use web_sys::{ErrorEvent, KeyboardEvent, MessageEvent, Worker, WorkerOptions, WorkerType};
+use web_sys::{
+    Document, ErrorEvent, Event, HtmlCanvasElement, HtmlElement, KeyboardEvent, MessageEvent,
+    Window, Worker, WorkerOptions, WorkerType,
+};
 
-#[derive(Default)]
 struct Input {
     worker: Option<Worker>,
     ready: bool,
     held: Vec<(String, &'static str)>,
     pending: Option<(&'static str, f64)>,
     in_flight: Option<(&'static str, f64, bool)>,
+    screen: HtmlCanvasElement,
+    status: HtmlElement,
 }
 
 impl Input {
+    fn new(screen: HtmlCanvasElement, status: HtmlElement) -> Self {
+        Self {
+            worker: None,
+            ready: false,
+            held: Vec::new(),
+            pending: None,
+            in_flight: None,
+            screen,
+            status,
+        }
+    }
+
     fn clear_keys(&mut self) {
         self.held.clear();
         self.pending = None;
     }
 
-    fn dispatch(&mut self) -> Result<(), JsValue> {
+    fn report(&self, message: impl Into<String>) {
+        let message = message.into();
+        self.status.set_text_content(Some(&message));
+    }
+
+    fn dispatch(&mut self) {
         if !self.ready || self.in_flight.is_some() {
-            return Ok(());
+            return;
         }
         let next = self
             .pending
@@ -40,11 +56,16 @@ impl Input {
                     .find(|(_, action)| *action != "Reload")
                     .map(|(_, action)| (*action, now(), true))
             });
-        if let Some((action, start, repeat)) = next {
-            self.post("action", &action.into(), None)?;
-            self.in_flight = Some((action, start, repeat));
+        let Some((action, start, repeat)) = next else {
+            return;
+        };
+        match self.post("action", &action.into(), None) {
+            Ok(()) => self.in_flight = Some((action, start, repeat)),
+            Err(error) => {
+                self.clear_keys();
+                self.report(message_text(error));
+            }
         }
-        Ok(())
     }
 
     fn post(
@@ -66,7 +87,9 @@ impl Input {
 }
 
 fn now() -> f64 {
-    window().performance().map_or(0.0, |clock| clock.now())
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or(0.0, |clock| clock.now())
 }
 
 fn message_text(error: JsValue) -> String {
@@ -77,125 +100,102 @@ fn action_name(event: &KeyboardEvent) -> Option<&'static str> {
     if event.ctrl_key() || event.alt_key() || event.meta_key() {
         return None;
     }
+    // Accept only single-character keys: "W", "w", " ".
     let name = event.key();
-    controls::ACTION_KEYS.iter().find_map(|&(key, action)| {
-        let mut bytes = [0; 4];
-        name.eq_ignore_ascii_case(key.encode_utf8(&mut bytes))
-            .then_some(action)
-    })
+    let mut chars = name.chars();
+    let key = chars.next()?.to_ascii_lowercase();
+    if chars.next().is_some() {
+        return None;
+    }
+    controls::ACTION_KEYS
+        .iter()
+        .find_map(|&(binding, action)| (binding == key).then_some(action))
 }
 
-#[component]
-fn App() -> impl IntoView {
-    let canvas = NodeRef::<html::Canvas>::new();
-    let input = Rc::new(RefCell::new(Input::default()));
-    let show_screen = RwSignal::new(false);
-    let status = RwSignal::new(String::from("Starting the game worker…"));
+fn start_worker(screen: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Result<(), JsValue> {
+    let offscreen = screen.transfer_control_to_offscreen()?;
+    let options = WorkerOptions::new();
+    options.set_type(WorkerType::Module);
+    let worker = Worker::new_with_options("doom-worker-v2_loader.js", &options)?;
+    let timings = web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .is_some_and(|query| {
+            query
+                .trim_start_matches('?')
+                .split('&')
+                .any(|field| matches!(field, "timings" | "timings=1"))
+        });
 
-    let startup = input.clone();
-    canvas.on_load(move |element| {
-        let start = || -> Result<(), JsValue> {
-            let screen = element.transfer_control_to_offscreen()?;
-            let options = WorkerOptions::new();
-            options.set_type(WorkerType::Module);
-            let worker = Worker::new_with_options("doom-worker-v2_loader.js", &options)?;
-            let timings = window().location().search().is_ok_and(|query| {
-                query
-                    .trim_start_matches('?')
-                    .split('&')
-                    .any(|field| matches!(field, "timings" | "timings=1"))
-            });
-
-            let state = startup.clone();
-            let messages = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-                let data = Array::from(&event.data());
-                match data.get(0).as_string().as_deref() {
-                    Some("started") => {
-                        // Wait for the worker to install its message handler
-                        // before sending the canvas through the transfer list.
-                        status.set("Loading Doom.xlsx…".into());
-                        let transfer = Array::of1(screen.as_ref());
-                        if let Err(error) =
-                            state
-                                .borrow()
-                                .post("start", screen.as_ref(), Some(&transfer))
-                        {
-                            status.set(format!(
-                                "Could not attach the canvas. {}",
-                                message_text(error)
-                            ));
-                        }
-                    }
-                    Some("loaded") => {
-                        state.borrow_mut().ready = true;
-                        show_screen.set(true);
-                        status.set("Game ready.".into());
-                        request_animation_frame(move || {
-                            if let Some(element) = canvas.get_untracked() {
-                                let _ = element.focus();
-                            }
-                        });
-                        if timings {
-                            log_timings("load", "workbook", &data, None);
-                        }
-                    }
-                    Some("frame") => {
-                        let mut input = state.borrow_mut();
-                        if let Some((action, start, repeat)) = input.in_flight.take() {
-                            if timings {
-                                let source = if repeat { "repeat" } else { "press" };
-                                log_timings(source, action, &data, Some(now() - start));
-                            }
-                            if let Err(error) = input.dispatch() {
-                                input.clear_keys();
-                                status.set(message_text(error));
-                            }
-                        }
-                    }
-                    Some("error") => {
-                        let mut input = state.borrow_mut();
-                        input.clear_keys();
-                        input.in_flight = None;
-                        status.set(
-                            data.get(1)
-                                .as_string()
-                                .unwrap_or_else(|| "The game worker stopped.".into()),
-                        );
-                    }
-                    _ => {}
+    let state = Rc::clone(input);
+    let messages = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+        let data = Array::from(&event.data());
+        match data.get(0).as_string().as_deref() {
+            Some("started") => {
+                // The worker installs its message handler before it sends
+                // this reply. Send the canvas only after that reply.
+                let input = state.borrow();
+                input.report("Loading Doom.xlsx…");
+                let transfer = Array::of1(offscreen.as_ref());
+                if let Err(error) = input.post("start", offscreen.as_ref(), Some(&transfer)) {
+                    input.report(format!(
+                        "Could not attach the canvas. {}",
+                        message_text(error)
+                    ));
                 }
-            });
-            worker.set_onmessage(Some(messages.as_ref().unchecked_ref()));
-            messages.forget();
-            let state = startup.clone();
-            let errors = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
+            }
+            Some("loaded") => {
+                let mut input = state.borrow_mut();
+                input.ready = true;
+                input.report("Game ready.");
+                input.screen.set_hidden(false);
+                let _ = input.screen.focus();
+                if timings {
+                    log_timings("load", "workbook", &data, None);
+                }
+            }
+            Some("frame") => {
+                let mut input = state.borrow_mut();
+                if let Some((action, start, repeat)) = input.in_flight.take() {
+                    if timings {
+                        let source = if repeat { "repeat" } else { "press" };
+                        log_timings(source, action, &data, Some(now() - start));
+                    }
+                    input.dispatch();
+                }
+            }
+            Some("error") => {
                 let mut input = state.borrow_mut();
                 input.clear_keys();
-                input.ready = false;
-                status.set(format!("The game worker stopped. {}", event.message()));
-            });
-            worker.set_onerror(Some(errors.as_ref().unchecked_ref()));
-            errors.forget();
-
-            startup.borrow_mut().worker = Some(worker);
-            Ok(())
-        };
-        if let Err(error) = start() {
-            status.set(format!("Could not start the game. {}", message_text(error)));
+                input.in_flight = None;
+                input.report(
+                    data.get(1)
+                        .as_string()
+                        .unwrap_or_else(|| "The game worker stopped.".into()),
+                );
+            }
+            _ => {}
         }
     });
+    worker.set_onmessage(Some(messages.as_ref().unchecked_ref()));
+    messages.forget();
 
-    let focus = input.clone();
-    window_event_listener(ev::blur, move |_| focus.borrow_mut().clear_keys());
-    let visibility = input.clone();
-    window_event_listener(ev::visibilitychange, move |_| {
-        if document().hidden() {
-            visibility.borrow_mut().clear_keys();
-        }
+    let state = Rc::clone(input);
+    let errors = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
+        let mut input = state.borrow_mut();
+        input.clear_keys();
+        input.ready = false;
+        input.report(format!("The game worker stopped. {}", event.message()));
     });
+    worker.set_onerror(Some(errors.as_ref().unchecked_ref()));
+    errors.forget();
 
-    let presses = input.clone();
-    let keydown = move |event: KeyboardEvent| {
+    input.borrow_mut().worker = Some(worker);
+    Ok(())
+}
+
+fn connect_keys(screen: &HtmlCanvasElement, input: &Rc<RefCell<Input>>) -> Result<(), JsValue> {
+    let presses = Rc::clone(input);
+    let keydown = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
         let Some(action) = action_name(&event) else {
             return;
         };
@@ -205,48 +205,94 @@ fn App() -> impl IntoView {
         if input.ready && !event.repeat() && !input.held.iter().any(|(held, _)| *held == code) {
             input.held.push((code, action));
             input.pending = Some((action, now()));
-            if let Err(error) = input.dispatch() {
-                input.clear_keys();
-                status.set(message_text(error));
-            }
+            input.dispatch();
         }
-    };
-    let releases = input.clone();
-    let keyup = move |event: KeyboardEvent| {
+    });
+    screen.add_event_listener_with_callback("keydown", keydown.as_ref().unchecked_ref())?;
+    keydown.forget();
+
+    let releases = Rc::clone(input);
+    let keyup = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
         let code = event.code();
         releases.borrow_mut().held.retain(|(held, _)| *held != code);
-    };
+    });
+    screen.add_event_listener_with_callback("keyup", keyup.as_ref().unchecked_ref())?;
+    keyup.forget();
 
-    view! {
-        <main>
-            <h1>"Doom worksheet"</h1>
-            <p role="status">{move || status.get()}</p>
-            <canvas
-                node_ref=canvas
-                tabindex="0"
-                aria-label="Doom game screen"
-                hidden=move || !show_screen.get()
-                on:keydown=keydown
-                on:keyup=keyup
-                on:blur=move |_| input.borrow_mut().clear_keys()
-            ></canvas>
-            <p>
-                <kbd>"WASD"</kbd>" Move · "<kbd>"Q"</kbd>" Turn left · "
-                <kbd>"E"</kbd>" Turn right · "<kbd>"Space"</kbd>" Shoot · "<kbd>"R"</kbd>" Reload"
-            </p>
-        </main>
+    let focus = Rc::clone(input);
+    let blur = Closure::<dyn FnMut(Event)>::new(move |_| focus.borrow_mut().clear_keys());
+    screen.add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref())?;
+    blur.forget();
+    Ok(())
+}
+
+fn setup(
+    window: &Window,
+    document: &Document,
+    screen: &HtmlCanvasElement,
+    input: &Rc<RefCell<Input>>,
+) -> Result<(), JsValue> {
+    start_worker(screen, input)?;
+    connect_keys(screen, input)?;
+
+    let focus = Rc::clone(input);
+    let blur = Closure::<dyn FnMut(Event)>::new(move |_| focus.borrow_mut().clear_keys());
+    window.add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref())?;
+    blur.forget();
+
+    let visibility = Rc::clone(input);
+    let page = document.clone();
+    let visibilitychange = Closure::<dyn FnMut(Event)>::new(move |_| {
+        if page.hidden() {
+            visibility.borrow_mut().clear_keys();
+        }
+    });
+    document.add_event_listener_with_callback(
+        "visibilitychange",
+        visibilitychange.as_ref().unchecked_ref(),
+    )?;
+    visibilitychange.forget();
+    Ok(())
+}
+
+fn run() -> Result<(), JsValue> {
+    let window =
+        web_sys::window().ok_or_else(|| JsValue::from_str("The page window is unavailable."))?;
+    let document = window
+        .document()
+        .ok_or_else(|| JsValue::from_str("The page document is unavailable."))?;
+    let screen: HtmlCanvasElement = document
+        .query_selector("#screen")?
+        .ok_or_else(|| JsValue::from_str("The game screen is missing."))?
+        .dyn_into()?;
+    let status: HtmlElement = document
+        .query_selector("#status")?
+        .ok_or_else(|| JsValue::from_str("The status line is missing."))?
+        .dyn_into()?;
+
+    let input = Rc::new(RefCell::new(Input::new(screen.clone(), status)));
+    if let Err(error) = setup(&window, &document, &screen, &input) {
+        input
+            .borrow()
+            .report(format!("Could not start the game. {}", message_text(error)));
     }
+    Ok(())
 }
 
 fn log_timings(source: &str, action: &str, data: &Array, total: Option<f64>) {
     let workbook = data.get(1).as_f64().unwrap_or_default();
     let render = data.get(2).as_f64().unwrap_or_default();
     let total = total.map_or_else(String::new, |total| format!(" reply_ms={total:.2}"));
-    web_sys::console::log_1(&format!(
-        "doom source={source} action={action} workbook_ms={workbook:.2} render_ms={render:.2}{total}"
-    ).into());
+    web_sys::console::log_1(
+        &format!(
+            "doom source={source} action={action} workbook_ms={workbook:.2} render_ms={render:.2}{total}"
+        )
+        .into(),
+    );
 }
 
 fn main() {
-    mount_to_body(App);
+    if let Err(error) = run() {
+        web_sys::console::error_1(&message_text(error).into());
+    }
 }
