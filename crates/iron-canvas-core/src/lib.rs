@@ -15,9 +15,7 @@ pub mod text_layout;
 pub mod theme;
 
 pub use geometry::{
-    CanvasMetricError, CanvasMetrics, CanvasSize,
-    pixel_rect::PixelRect,
-    prim::{Axis, Line, Point, Side, Span},
+    CanvasMetricError, CanvasMetrics, CanvasSize, Line, PixelRect, Point, Side, Span,
 };
 pub use text_layout::{
     TextLayoutOptions, TextLine, TextLineMetrics, TextVerticalAlign, layout_text_into,
@@ -25,7 +23,7 @@ pub use text_layout::{
 };
 pub use theme::{CanvasTheme, GridThemeKey, OverlayThemeKey, ThemeVariables};
 
-pub use scene_geometry::CellCoord;
+pub use scene_geometry::{Axis, CellCoord};
 pub use scroll::{
     AxisExtents, AxisRun, AxisScroll, ExtentRun, RunAxis, RunAxisError, ScrollAxisWindow,
     ScrollExtents, ScrollPosition,

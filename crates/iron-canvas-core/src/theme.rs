@@ -1,45 +1,35 @@
 use std::borrow::Cow;
 
-/// Color palette for formula reference overlays.
-///
-/// Assigned round-robin by token insertion order. Mirrors IronCalc's
-/// palette so cross-app formulas share a consistent visual language.
-pub const FORMULA_REF_COLORS: &[&str] = &[
-    "#59B9BC", // Cyan
-    "#EC5753", // Flamingo
-    "#3358B7", // Blue
-    "#F0C419", // Yellow
-    "#28A745", // Emerald
-    "#8B5CF6", // Violet
-    "#9B2335", // Burgundy
-    "#8DB600", // Wasabi
-    "#E53E3E", // Red
-    "#0B9A8A", // Teal
+/// Formula reference outline and fill colors in reference order.
+pub const FORMULA_REF_PALETTE: [(&str, &str); 10] = [
+    ("#59B9BC", "rgba(89,185,188,0.08)"),
+    ("#EC5753", "rgba(236,87,83,0.08)"),
+    ("#3358B7", "rgba(51,88,183,0.08)"),
+    ("#F0C419", "rgba(240,196,25,0.08)"),
+    ("#28A745", "rgba(40,167,69,0.08)"),
+    ("#8B5CF6", "rgba(139,92,246,0.08)"),
+    ("#9B2335", "rgba(155,35,53,0.08)"),
+    ("#8DB600", "rgba(141,182,0,0.08)"),
+    ("#E53E3E", "rgba(229,62,62,0.08)"),
+    ("#0B9A8A", "rgba(11,154,138,0.08)"),
 ];
 
-/// 8% alpha tints of `FORMULA_REF_COLORS`, indexed in lockstep. Used as the
-/// fill for tinted dashed overlays so paint never needs to allocate an
-/// `rgba(...)` string per frame.
-///
-/// Indexed by the same checked index as `FORMULA_REF_COLORS`, so the two
-/// arrays must keep the same length. The `const _` assertion below turns a
-/// one-sided edit into a compile error.
-pub const FORMULA_REF_TINTS: &[&str] = &[
-    "rgba(89,185,188,0.08)", // Cyan
-    "rgba(236,87,83,0.08)",  // Flamingo
-    "rgba(51,88,183,0.08)",  // Blue
-    "rgba(240,196,25,0.08)", // Yellow
-    "rgba(40,167,69,0.08)",  // Emerald
-    "rgba(139,92,246,0.08)", // Violet
-    "rgba(155,35,53,0.08)",  // Burgundy
-    "rgba(141,182,0,0.08)",  // Wasabi
-    "rgba(229,62,62,0.08)",  // Red
-    "rgba(11,154,138,0.08)", // Teal
-];
+/// Outline colors for formula references.
+pub const FORMULA_REF_COLORS: &[&str] = &formula_ref_colors(false);
 
-// The renderer indexes both arrays with one checked index, so unequal lengths
-// would panic inside a paint pass on the first ref that only one array has.
-const _: () = assert!(FORMULA_REF_COLORS.len() == FORMULA_REF_TINTS.len());
+/// Fill colors for formula references.
+pub const FORMULA_REF_TINTS: &[&str] = &formula_ref_colors(true);
+
+const fn formula_ref_colors(fill: bool) -> [&'static str; FORMULA_REF_PALETTE.len()] {
+    let mut colors = [""; FORMULA_REF_PALETTE.len()];
+    let mut index = 0;
+    while index < colors.len() {
+        let (outline, tint) = FORMULA_REF_PALETTE[index];
+        colors[index] = if fill { tint } else { outline };
+        index += 1;
+    }
+    colors
+}
 
 /// Resolved color palette consumed by the renderer.
 ///
@@ -245,10 +235,7 @@ impl ThemeVariables {
         let read = |key: &str| reader(key).filter(|s| !s.trim().is_empty());
 
         let primary = read("--palette-primary-main");
-        let primary_with_alpha =
-            |alpha: f64| primary.as_deref().and_then(|p| derive_rgba(p, alpha));
-
-        Self {
+        let variables = Self {
             grid_color: read("--palette-sheet-grid-color"),
             grid_separator_color: read("--palette-sheet-grid-separator-color"),
             header_bg: read("--palette-sheet-header-background"),
@@ -258,11 +245,12 @@ impl ThemeVariables {
             header_selected_color: read("--palette-sheet-header-selected-color"),
             default_text_color: read("--palette-sheet-default-text-color"),
             error_text_color: read("--palette-error-main"),
-            selection_color: primary.clone(),
             cell_bg: read("--palette-common-white"),
-            pointing: primary.clone(),
-            selection_fill: primary_with_alpha(0.12),
-            pointing_tint: primary_with_alpha(0.08),
+            ..Self::default()
+        };
+        match primary {
+            Some(color) => variables.with_primary(color),
+            None => variables,
         }
     }
 }
@@ -272,10 +260,11 @@ impl ThemeVariables {
 /// or a malformed string), so the caller falls back to the LIGHT default
 /// instead of synthesising a broken fill string.
 fn derive_rgba(hex: &str, alpha: f64) -> Option<String> {
-    // `is_ascii` guard: `hex.len()` is a byte count, but the arms below slice
-    // by byte index — a multibyte value of byte-length 3 or 6 would slice
-    // through a UTF-8 char boundary and panic. ASCII hex is the only valid form.
-    let hex = hex.trim().strip_prefix('#').filter(|h| h.is_ascii())?;
+    // Check the digits before slicing. The radix parser also accepts a plus sign.
+    let hex = hex.trim().strip_prefix('#')?;
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     let (r, g, b) = match hex.len() {
         3 => (
             u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?,

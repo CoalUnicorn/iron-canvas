@@ -12,9 +12,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Span;
+use crate::geometry::Line;
 use crate::geometry::path::{Path, PointF};
 use crate::geometry::pixel_rect::PixelRect;
-use crate::geometry::prim::Line;
+
+mod text_metrics;
+
+pub use text_metrics::{
+    CHAR_WIDTH_FACTOR, DEFAULT_FONT_SIZE_PX, FontMetrics, TextMetrics, approx_text_width,
+    parse_font_size_and_family, parse_font_size_px,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextAlign {
@@ -23,10 +30,8 @@ pub enum TextAlign {
     End,
 }
 
-/// Typed group label for `Painter::begin_group`. Enumerates the layers and
-/// sub-sections the scene builder brackets — SVG emits `<g class="...">` with
-/// the kebab-case form and the Canvas-2D backend no-ops on it. Closed set: a
-/// typed enum keeps the SVG class names disciplined.
+/// Group label for [`Painter::begin_group`].
+/// SVG uses the label as a class name. Canvas 2D ignores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GroupClass {
@@ -78,62 +83,6 @@ pub enum TextBaseline {
     Alphabetic,
 }
 
-/// Per-char width as a fraction of font size — the deterministic glyph-width
-/// estimate shared by every backend without a host text metric (SVG, PDF)
-/// and by the text-layout measure fallback. One value keeps wrap
-/// math identical across all non-browser surfaces (measured == painted).
-pub const CHAR_WIDTH_FACTOR: f64 = 1.0;
-
-/// Deterministic text-width estimate: `chars × font_size_px × CHAR_WIDTH_FACTOR`.
-/// The single fallback every measureless `TextMetrics` backend serializes; each
-/// backend parses `font_size_px` via [`parse_font_size_px`] before calling.
-pub fn approx_text_width(font_size_px: f64, text: &str) -> f64 {
-    text.chars().count() as f64 * font_size_px * CHAR_WIDTH_FACTOR
-}
-
-/// Default size when a CSS `font` shorthand carries no `<n>px` token.
-pub const DEFAULT_FONT_SIZE_PX: f64 = 12.0;
-
-/// Extract the first `<n>px` token from a CSS `font` shorthand, falling back to
-/// [`DEFAULT_FONT_SIZE_PX`] when none is present. The single size parser every
-/// measureless backend (SVG, PDF) shares so they agree on wrap math.
-pub fn parse_font_size_px(font_css: &str) -> f64 {
-    font_css
-        .split_whitespace()
-        .find_map(|tok| tok.strip_suffix("px").and_then(|n| n.parse::<f64>().ok()))
-        .unwrap_or(DEFAULT_FONT_SIZE_PX)
-}
-
-/// Vertical font extents in logical pixels, relative to the alphabetic baseline.
-/// Ascent and descent are positive distances. The line gap is extra spacing.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FontMetrics {
-    pub ascent: f64,
-    pub descent: f64,
-    pub line_gap: f64,
-}
-
-impl FontMetrics {
-    pub fn is_valid(self) -> bool {
-        [self.ascent, self.descent, self.line_gap]
-            .into_iter()
-            .all(|value| value.is_finite() && value >= 0.0)
-            && self.ascent + self.descent > 0.0
-            && (self.ascent + self.descent + self.line_gap).is_finite()
-    }
-}
-
-pub trait TextMetrics {
-    /// Measure a complete run in logical pixels. Zero is a valid advance.
-    /// A negative or non-finite value selects the shared layout estimate.
-    fn measure_text_width(&self, text: &str, font_css: &str) -> f64;
-
-    /// Return selected-font extents. `None` uses the shared size fallback.
-    fn font_metrics(&self, _font_css: &str) -> Option<FontMetrics> {
-        None
-    }
-}
-
 /// How a stroke ends an open subpath or an independent segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -151,6 +100,15 @@ pub enum LineJoin {
     Round,
     Bevel,
 }
+
+/// Stroke width for the standard (thin) grid and border lines.
+pub const STANDARD_BORDER_WIDTH: i32 = 1;
+
+/// Default miter limit for scene strokes.
+pub const DEFAULT_MITER_LIMIT: f64 = 10.0;
+
+/// On/off lengths in CSS pixels for dashed rectangle outlines.
+pub const DASHED_RECT_PATTERN: [f64; 2] = [4.0, 3.0];
 
 /// Stroke appearance for [`Painter::stroke_path`].
 ///
@@ -218,10 +176,8 @@ pub trait Painter: TextMetrics {
     /// Fill the circle centred at `(cx, cy)` with the given `radius`, both in
     /// logical pixels. A non-positive radius is a no-op. Every backend draws
     /// it with its own curve primitive (Canvas2D `arc`, SVG `<circle>`, PDF
-    /// four cubic Béziers), so the edge stays smooth at any zoom or device
-    /// pixel ratio. The renderer uses this for the round conditional-
-    /// formatting glyphs; [`Self::fill_path`] rounds to integer points and
-    /// shows a 24-gon instead.
+    /// four cubic Béziers). The edge stays smooth when the scale changes.
+    /// [`Self::fill_path`] also accepts curves in floating-point coordinates.
     fn fill_circle(&self, cx: f64, cy: f64, radius: f64, color: &str);
     /// Clear the pixels under `rect` to fully transparent. Canvas-2D maps
     /// to `ctx.clearRect`; backends that don't compose alpha (such as SVG)
@@ -255,9 +211,8 @@ pub trait Painter: TextMetrics {
     /// `set_width/set_height`. Other backends can no-op.
     fn reset_text_defaults(&self);
 
-    /// Open a named group around subsequent draws. SVG emits `<g class="..">`,
-    /// Canvas-2D no-ops. The scene builder brackets the grid and overlay
-    /// layers so SVG output is structured per layer.
+    /// Open a named group for subsequent draws.
+    /// SVG emits a group element. Canvas 2D ignores the group.
     fn begin_group(&self, class: GroupClass);
     fn end_group(&self);
 }

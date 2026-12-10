@@ -53,7 +53,9 @@ fn attempt<'w, 'm>(
         },
         WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 100, 30),
         metrics,
-        None,
+        HeaderLayout::Visible {
+            measured_row_width: None,
+        },
     )
     .unwrap()
 }

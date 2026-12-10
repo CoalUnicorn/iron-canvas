@@ -6,10 +6,17 @@
 use crate::geometry::path::{Path, PathCmd, PointF};
 use crate::painter::{LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline};
 use crate::{Line, PixelRect};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-#[derive(Debug, Clone, PartialEq)]
+mod frame;
+pub mod worker;
+
+pub use frame::{FrameChange, FrameScene, RenderBackend};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneStroke {
     pub width: f64,
     pub cap: LineCap,
@@ -19,9 +26,31 @@ pub struct SceneStroke {
     pub dash: Box<[f64]>,
 }
 
+impl SceneStroke {
+    fn from_style(style: &StrokeStyle<'_>) -> Self {
+        Self {
+            width: style.width,
+            cap: style.cap,
+            join: style.join,
+            miter_limit: style.miter_limit,
+            dash: Box::from(style.dash),
+        }
+    }
+
+    fn as_style(&self) -> StrokeStyle<'_> {
+        StrokeStyle {
+            width: self.width,
+            cap: self.cap,
+            join: self.join,
+            miter_limit: self.miter_limit,
+            dash: &self.dash,
+        }
+    }
+}
+
 /// One drawing command. A clone copies path and dash buffers.
 /// Clone a complete scene to share its passes without these copies.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Primitive {
     RectFill {
         rect: PixelRect,
@@ -74,13 +103,72 @@ pub enum Primitive {
     },
 }
 /// Ordered drawing passes. The producer decides the meaning of each pass.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GridScene {
     pub clip: PixelRect,
     pub passes: Vec<Rc<[Primitive]>>,
 }
+
+/// A scene cannot replay its clip commands safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneClipError {
+    InvalidRectangle,
+    UnmatchedEnd,
+    UnclosedClip,
+}
+
+impl std::fmt::Display for SceneClipError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidRectangle => "A scene clip has an invalid rectangle.",
+            Self::UnmatchedEnd => "A scene clip ends before it starts.",
+            Self::UnclosedClip => "A scene clip has no end.",
+        })
+    }
+}
+
+impl std::error::Error for SceneClipError {}
+
 impl GridScene {
+    /// Check the viewport and clip commands. Return the maximum command depth.
+    /// A clip can start in one pass and end in a later pass.
+    pub fn validate_clips(&self) -> Result<usize, SceneClipError> {
+        if !self.clip.is_valid() {
+            return Err(SceneClipError::InvalidRectangle);
+        }
+        let mut depth = 0_usize;
+        let mut maximum = 0;
+        for primitive in self.passes.iter().flat_map(|pass| pass.iter()) {
+            match primitive {
+                Primitive::Clip { rect } => {
+                    if !rect.is_valid() {
+                        return Err(SceneClipError::InvalidRectangle);
+                    }
+                    depth += 1;
+                    maximum = maximum.max(depth);
+                }
+                Primitive::EndClip => {
+                    depth = depth.checked_sub(1).ok_or(SceneClipError::UnmatchedEnd)?;
+                }
+                Primitive::RectFill { .. }
+                | Primitive::Gradient { .. }
+                | Primitive::FillPath { .. }
+                | Primitive::StrokePath { .. }
+                | Primitive::Circle { .. }
+                | Primitive::Line { .. }
+                | Primitive::TextLine { .. }
+                | Primitive::Text { .. } => {}
+            }
+        }
+        if depth == 0 {
+            Ok(maximum)
+        } else {
+            Err(SceneClipError::UnclosedClip)
+        }
+    }
+
     /// Execute prepared primitives without model reads or text measurement.
+    /// Call [`Self::validate_clips`] before replaying commands from an external source.
     pub fn paint(&self, painter: &impl Painter) {
         painter.push_clip(self.clip);
         for pass in &self.passes {
@@ -91,9 +179,10 @@ impl GridScene {
         painter.pop_clip();
     }
 
-    /// Append `above` passes after this scene's passes. Cloning a pass shares
-    /// its command buffer, so the result is cheap to build.
+    /// Append `above` passes after this scene's passes.
+    /// Keep this scene's viewport and clip the added passes to their own bounds.
     pub fn stack(&self, above: &GridScene) -> GridScene {
+        let above = above.with_viewport(self.clip);
         let mut passes = Vec::with_capacity(self.passes.len() + above.passes.len());
         passes.extend(self.passes.iter().cloned());
         passes.extend(above.passes.iter().cloned());
@@ -101,6 +190,30 @@ impl GridScene {
             clip: self.clip,
             passes,
         }
+    }
+
+    /// Use `viewport` as the outer clip. Keep the original clip for these passes.
+    pub fn with_viewport(&self, viewport: PixelRect) -> Cow<'_, Self> {
+        if self.clip == viewport {
+            return Cow::Borrowed(self);
+        }
+
+        let mut passes = Vec::new();
+        if self.clip.is_valid()
+            && viewport.is_valid()
+            && self.passes.iter().any(|pass| !pass.is_empty())
+            && let Some(clip) = self.clip.intersection(viewport)
+        {
+            // Use separate passes so the existing command buffers stay shared.
+            passes.reserve(self.passes.len() + 2);
+            passes.push(Rc::from([Primitive::Clip { rect: clip }]));
+            passes.extend(self.passes.iter().cloned());
+            passes.push(Rc::from([Primitive::EndClip]));
+        }
+        Cow::Owned(Self {
+            clip: viewport,
+            passes,
+        })
     }
 
     /// An empty scene with the same clip as this one.
@@ -112,49 +225,15 @@ impl GridScene {
     }
 }
 
-/// The two resolved layers of one frame.
-///
-/// The grid layer holds persistent worksheet content. The overlay layer holds
-/// transient interaction paint above it. The overlay layer is empty when the
-/// request has no overlay input.
-#[derive(Debug, Clone, Copy)]
-pub struct FrameScene<'a> {
-    pub grid: &'a GridScene,
-    pub overlay: &'a GridScene,
-}
-impl FrameScene<'_> {
-    /// One scene with the overlay passes after the grid passes.
-    pub fn combined(&self) -> GridScene {
-        self.grid.stack(self.overlay)
-    }
-}
-
-/// Which layers a staged frame replaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameChange {
-    /// The grid and overlay layers were both resolved again.
-    Full,
-    /// Only overlay paint changed. A backend that keeps grid pixels keeps
-    /// them and redraws only the overlay layer.
-    OverlayOnly,
-}
 impl Primitive {
     fn paint(&self, painter: &impl Painter) {
         match self {
             Primitive::RectFill { rect, color } => painter.rect_fill(*rect, color),
             Primitive::Gradient { rect, from, to } => painter.rect_fill_hgradient(*rect, from, to),
             Primitive::FillPath { path, color } => painter.fill_path(&Path::new(path), color),
-            Primitive::StrokePath { path, color, style } => painter.stroke_path(
-                &Path::new(path),
-                color,
-                &StrokeStyle {
-                    width: style.width,
-                    cap: style.cap,
-                    join: style.join,
-                    miter_limit: style.miter_limit,
-                    dash: &style.dash,
-                },
-            ),
+            Primitive::StrokePath { path, color, style } => {
+                painter.stroke_path(&Path::new(path), color, &style.as_style());
+            }
             Primitive::Circle {
                 cx,
                 cy,
@@ -273,13 +352,7 @@ impl SceneBuilder {
         self.ops.push(Primitive::StrokePath {
             path: Box::from(path.cmds()),
             color,
-            style: SceneStroke {
-                width: style.width,
-                cap: style.cap,
-                join: style.join,
-                miter_limit: style.miter_limit,
-                dash: Box::from(style.dash),
-            },
+            style: SceneStroke::from_style(style),
         });
     }
     pub fn fill_circle(&mut self, cx: f64, cy: f64, radius: f64, color: &str) {
@@ -332,32 +405,4 @@ impl SceneBuilder {
             baseline,
         });
     }
-}
-
-/// A backend stages drawing output without changing visible output.
-/// A failed stage or commit preserves the previous visible frame.
-/// A successful commit publishes the staged output in one operation.
-pub trait RenderBackend {
-    type StagedFrame;
-    type Error;
-    fn metrics(&self) -> &dyn crate::painter::TextMetrics;
-
-    /// Draw a complete scene into staged output. Exports use this path.
-    fn stage_frame(&mut self, scene: &GridScene) -> Result<Self::StagedFrame, Self::Error>;
-
-    /// Stage one frame as a grid layer plus an overlay layer.
-    ///
-    /// A backend that keeps the grid pixels of the previous frame draws only
-    /// the overlay layer when `change` is [`FrameChange::OverlayOnly`]. The
-    /// default draws the combined scene again.
-    fn stage_layers(
-        &mut self,
-        frame: &FrameScene<'_>,
-        change: FrameChange,
-    ) -> Result<Self::StagedFrame, Self::Error> {
-        let _ = change;
-        self.stage_frame(&frame.combined())
-    }
-
-    fn commit_frame(&mut self, staged: Self::StagedFrame) -> Result<(), Self::Error>;
 }

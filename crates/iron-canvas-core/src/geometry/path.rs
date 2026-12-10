@@ -1,6 +1,6 @@
 //! Float-precision path geometry for shape rendering.
 //!
-//! Grid geometry stays integer ([`Point`](super::prim::Point), `PixelRect`,
+//! Grid geometry stays integer ([`Point`](super::Point), `PixelRect`,
 //! `Line`, `Span`). Shape paths use this module's [`PointF`] and [`PathCmd`],
 //! so a curve reaches the backend as a curve instead of a rounded polygon.
 //! [`Path`] borrows a command slice: static shape definitions borrow static
@@ -9,23 +9,7 @@
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-/// A point in logical pixels (Y-down) with float precision.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct PointF {
-    pub x: f64,
-    pub y: f64,
-}
-
-impl PointF {
-    pub const fn new(x: f64, y: f64) -> Self {
-        Self { x, y }
-    }
-
-    /// Both coordinates are finite.
-    pub fn is_finite(&self) -> bool {
-        self.x.is_finite() && self.y.is_finite()
-    }
-}
+pub use super::PointF;
 
 /// One circular arc: centre, radius, start angle, and signed sweep.
 ///
@@ -77,6 +61,58 @@ impl ArcSpec {
         PointF {
             x: self.center.x + self.radius * angle.cos(),
             y: self.center.y + self.radius * angle.sin(),
+        }
+    }
+
+    /// Split an arc into cubic Bézier segments and emit `(control1, control2,
+    /// end)` for each.
+    ///
+    /// Each emitted segment covers at most a quarter turn, through the tangent
+    /// factor `4/3 * tan(theta/4)`. The sign of the sweep is preserved and the
+    /// arc endpoints stay exact. The caller must have moved to
+    /// [`ArcSpec::start_point`] already; this function does not emit the
+    /// connecting line.
+    pub fn for_each_cubic(self, mut emit: impl FnMut(PointF, PointF, PointF)) {
+        if self.sweep_angle == 0.0 {
+            return;
+        }
+        let segments = (self.sweep_angle.abs() / MAX_ARC_SEGMENT).ceil() as usize;
+        let segments = segments.max(1);
+        let theta = self.sweep_angle / segments as f64;
+        // Dimensionless tangent offset: `4/3 * tan(theta/4)`. Negative for a
+        // negative sweep, which flips each control point onto the correct side.
+        let k = 4.0 / 3.0 * (theta / 4.0).tan();
+
+        for i in 0..segments {
+            let a0 = self.start_angle + theta * i as f64;
+            let a1 = a0 + theta;
+            let p0 = self.point_at(a0);
+            let p1 = self.point_at(a1);
+            let c1 = PointF::new(
+                p0.x + k * self.radius * -a0.sin(),
+                p0.y + k * self.radius * a0.cos(),
+            );
+            let c2 = PointF::new(
+                p1.x - k * self.radius * -a1.sin(),
+                p1.y - k * self.radius * a1.cos(),
+            );
+            emit(c1, c2, p1);
+        }
+    }
+
+    /// Split an arc into clockwise-or-counter-clockwise segments of at most
+    /// `max_sweep` radians and emit `(segment_start_angle, segment_sweep)`.
+    ///
+    /// SVG uses this to split a full turn, which one arc command cannot express.
+    pub fn for_each_segment(self, max_sweep: f64, mut emit: impl FnMut(f64, f64)) {
+        if self.sweep_angle == 0.0 || max_sweep <= 0.0 {
+            return;
+        }
+        let segments = (self.sweep_angle.abs() / max_sweep).ceil() as usize;
+        let segments = segments.max(1);
+        let theta = self.sweep_angle / segments as f64;
+        for i in 0..segments {
+            emit(self.start_angle + theta * i as f64, theta);
         }
     }
 }
@@ -227,56 +263,14 @@ pub fn quad_to_cubic(p0: PointF, q: PointF, p1: PointF) -> (PointF, PointF) {
 /// The largest sweep, in radians, that one cubic approximation covers.
 pub const MAX_ARC_SEGMENT: f64 = FRAC_PI_2;
 
-/// Split an arc into cubic Bézier segments and emit `(control1, control2,
-/// end)` for each.
-///
-/// Each emitted segment covers at most a quarter turn, through the tangent
-/// factor `4/3 * tan(theta/4)`. The sign of the sweep is preserved and the
-/// arc endpoints stay exact. The caller must have moved to
-/// [`ArcSpec::start_point`] already; this function does not emit the
-/// connecting line.
-pub fn arc_to_cubics(spec: ArcSpec, mut emit: impl FnMut(PointF, PointF, PointF)) {
-    if spec.sweep_angle == 0.0 {
-        return;
-    }
-    let segments = (spec.sweep_angle.abs() / MAX_ARC_SEGMENT).ceil() as usize;
-    let segments = segments.max(1);
-    let theta = spec.sweep_angle / segments as f64;
-    // Dimensionless tangent offset: `4/3 * tan(theta/4)`. Negative for a
-    // negative sweep, which flips each control point onto the correct side.
-    let k = 4.0 / 3.0 * (theta / 4.0).tan();
-
-    for i in 0..segments {
-        let a0 = spec.start_angle + theta * i as f64;
-        let a1 = a0 + theta;
-        let p0 = spec.point_at(a0);
-        let p1 = spec.point_at(a1);
-        let c1 = PointF::new(
-            p0.x + k * spec.radius * -a0.sin(),
-            p0.y + k * spec.radius * a0.cos(),
-        );
-        let c2 = PointF::new(
-            p1.x - k * spec.radius * -a1.sin(),
-            p1.y - k * spec.radius * a1.cos(),
-        );
-        emit(c1, c2, p1);
-    }
+/// Emit the cubic approximation segments of an arc.
+pub fn arc_to_cubics(spec: ArcSpec, emit: impl FnMut(PointF, PointF, PointF)) {
+    spec.for_each_cubic(emit);
 }
 
-/// Split an arc into clockwise-or-counter-clockwise segments of at most
-/// `max_sweep` radians and emit `(segment_start_angle, segment_sweep)`.
-///
-/// SVG uses this to split a full turn, which one arc command cannot express.
-pub fn arc_segments(spec: ArcSpec, max_sweep: f64, mut emit: impl FnMut(f64, f64)) {
-    if spec.sweep_angle == 0.0 || max_sweep <= 0.0 {
-        return;
-    }
-    let segments = (spec.sweep_angle.abs() / max_sweep).ceil() as usize;
-    let segments = segments.max(1);
-    let theta = spec.sweep_angle / segments as f64;
-    for i in 0..segments {
-        emit(spec.start_angle + theta * i as f64, theta);
-    }
+/// Emit the angular segments of an arc.
+pub fn arc_segments(spec: ArcSpec, max_sweep: f64, emit: impl FnMut(f64, f64)) {
+    spec.for_each_segment(max_sweep, emit);
 }
 
 #[cfg(test)]

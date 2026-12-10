@@ -127,6 +127,60 @@ impl ViewerState {
             DispatchOutcome::Host(action) => match action {},
         }
     }
+
+    fn draw_frame(
+        &mut self,
+        sheet: SheetIndex,
+        context: &gtk4::cairo::Context,
+        width: i32,
+        height: i32,
+    ) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+
+        let (identity, _) = match self.prepare_view(sheet, width, height) {
+            Ok(view) => view,
+            Err(error) => {
+                draw_message(
+                    context,
+                    &format!("Could not prepare worksheet view: {error}"),
+                );
+                return;
+            }
+        };
+        let Some(view) = self.navigation.view_state(&self.workbook, identity) else {
+            return;
+        };
+        self.request.sheet = sheet;
+        self.request.viewport = WorksheetViewport {
+            scroll: view.position,
+            width,
+            height,
+        };
+        self.request.overlays.selection_snapshot =
+            self.navigation.selection_snapshot(&self.workbook, identity);
+        match self.session.render(&self.workbook, &self.request) {
+            Ok(outcome) => eprintln!(
+                "sheet={} extended_style_reads={}",
+                outcome.sheet, outcome.extended_style_reads,
+            ),
+            Err(error) => {
+                draw_message(context, &format!("Could not render worksheet: {error}"));
+                return;
+            }
+        }
+
+        if let Some(surface) = self.session.backend().surface() {
+            if let Err(error) = context.set_source_surface(surface, 0.0, 0.0) {
+                draw_message(context, &format!("Could not display worksheet: {error}"));
+                return;
+            }
+            if let Err(error) = context.paint() {
+                draw_message(context, &format!("Could not display worksheet: {error}"));
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -210,7 +264,7 @@ fn build_window(application: &Application, state: Rc<RefCell<ViewerState>>, work
         let draw_state = state.clone();
         drawing_area.set_draw_func(move |_area, context, width, height| {
             if let Ok(mut state) = draw_state.try_borrow_mut() {
-                draw_frame(&mut state, sheet_index, context, width, height);
+                state.draw_frame(sheet_index, context, width, height);
             }
         });
 
@@ -335,68 +389,6 @@ fn dispatch_input(
 }
 
 #[cfg(target_os = "linux")]
-fn draw_frame(
-    state: &mut ViewerState,
-    sheet: SheetIndex,
-    context: &gtk4::cairo::Context,
-    width: i32,
-    height: i32,
-) {
-    if width <= 0 || height <= 0 {
-        return;
-    }
-
-    let (identity, _) = match state.prepare_view(sheet, width, height) {
-        Ok(view) => view,
-        Err(error) => {
-            draw_message(
-                context,
-                &format!("Could not prepare worksheet view: {error}"),
-            );
-            return;
-        }
-    };
-    let Some(view) = state.navigation.view_state(&state.workbook, identity) else {
-        return;
-    };
-    state.request.sheet = sheet;
-    state.request.viewport = WorksheetViewport {
-        scroll: view.position,
-        width,
-        height,
-    };
-    state.request.overlays.selection_snapshot = state
-        .navigation
-        .selection_snapshot(&state.workbook, identity);
-    let ViewerState {
-        workbook,
-        session,
-        request,
-        ..
-    } = state;
-    match session.render(workbook, request) {
-        Ok(outcome) => eprintln!(
-            "sheet={} extended_style_reads={}",
-            outcome.sheet, outcome.extended_style_reads,
-        ),
-        Err(error) => {
-            draw_message(context, &format!("Could not render worksheet: {error}"));
-            return;
-        }
-    }
-
-    if let Some(surface) = session.backend().surface() {
-        if let Err(error) = context.set_source_surface(surface, 0.0, 0.0) {
-            draw_message(context, &format!("Could not display worksheet: {error}"));
-            return;
-        }
-        if let Err(error) = context.paint() {
-            draw_message(context, &format!("Could not display worksheet: {error}"));
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
 fn draw_message(context: &gtk4::cairo::Context, message: &str) {
     context.set_source_rgb(0.75, 0.0, 0.0);
     context.move_to(12.0, 24.0);
@@ -431,7 +423,7 @@ mod tests {
             gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 900, 620).unwrap();
         let context = gtk4::cairo::Context::new(&surface).unwrap();
         for sheet in [0, 2, 0] {
-            draw_frame(&mut state, SheetIndex::new(sheet), &context, 900, 620);
+            state.draw_frame(SheetIndex::new(sheet), &context, 900, 620);
             let frame = state.session.committed_frame().unwrap();
             assert_eq!(frame.sheet, SheetIndex::new(sheet));
             assert!(frame.worksheet.cell_count() > 0);
@@ -452,7 +444,7 @@ mod tests {
         let surface =
             gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 420, 280).unwrap();
         let context = gtk4::cairo::Context::new(&surface).unwrap();
-        draw_frame(&mut state, first, &context, 420, 280);
+        state.draw_frame(first, &context, 420, 280);
         let (_, pane) = state.active_view.unwrap();
         let rect = state.session.scroll_pane_rect().unwrap();
         assert_eq!((pane.width, pane.height), (rect.width, rect.height));
@@ -467,12 +459,12 @@ mod tests {
         assert_eq!(position.first_cell, CellCoord { row: 4, col: 4 });
         assert_eq!((position.offset_x, position.offset_y), (3, 5));
 
-        draw_frame(&mut state, second, &context, 420, 280);
+        state.draw_frame(second, &context, 420, 280);
         assert_ne!(
             state.session.committed_frame().unwrap().viewport.scroll,
             position
         );
-        draw_frame(&mut state, first, &context, 360, 200);
+        state.draw_frame(first, &context, 360, 200);
         assert_eq!(
             state.session.committed_frame().unwrap().viewport.scroll,
             position

@@ -3,14 +3,75 @@
 mod test_selection;
 use iron_canvas::{CanvasSession, RenderBackend, RenderRequest, RevisionToken, SheetIndex};
 use iron_canvas_core::{
-    CanvasTheme, CellCoord,
+    CanvasTheme, CellCoord, PixelRect, Point,
     painter::TextMetrics,
-    scene::{FrameChange, FrameScene, GridScene},
+    scene::{FrameChange, FrameScene, GridScene, SceneBuilder},
     scene_geometry::GridRange,
 };
 use iron_canvas_ironcalc::WorksheetViewport;
 use iron_canvas_native::NativeSceneBackend;
 use ironcalc_base::{UserModel, expressions::types::Area};
+
+#[test]
+fn combined_and_retained_frames_keep_the_overlay_clip() {
+    let viewport = PixelRect {
+        top_left: Point::default(),
+        width: 100,
+        height: 40,
+    };
+    let overlay_clip = PixelRect {
+        top_left: Point { x: 10, y: 5 },
+        width: 20,
+        height: 25,
+    };
+    let mut grid_builder = SceneBuilder::default();
+    grid_builder.rect_fill(viewport, "#ffffff");
+    let grid = GridScene {
+        clip: viewport,
+        passes: vec![grid_builder.finish()],
+    };
+    let mut overlay_builder = SceneBuilder::default();
+    overlay_builder.rect_fill(viewport, "#ff0000");
+    let overlay = GridScene {
+        clip: overlay_clip,
+        passes: vec![overlay_builder.finish()],
+    };
+    let frame = FrameScene {
+        grid: &grid,
+        overlay: &overlay,
+    };
+
+    let mut clipped = SceneBuilder::default();
+    clipped.rect_fill(overlay_clip, "#ff0000");
+    let mut expected = grid.clone();
+    expected.passes.push(clipped.finish());
+    let read_pixels = |backend: &NativeSceneBackend| {
+        let mut pixels = Vec::new();
+        backend
+            .surface()
+            .unwrap()
+            .with_data(|data| pixels.extend_from_slice(data))
+            .unwrap();
+        pixels
+    };
+    let mut backend = NativeSceneBackend::new(1.0).unwrap();
+    let staged = backend.stage_frame(&expected).unwrap();
+    backend.commit_frame(staged).unwrap();
+    let expected = read_pixels(&backend);
+
+    let staged = backend.stage_frame(&frame.combined()).unwrap();
+    backend.commit_frame(staged).unwrap();
+    assert_eq!(read_pixels(&backend), expected);
+
+    let staged = backend.stage_frame(&grid).unwrap();
+    backend.commit_frame(staged).unwrap();
+    let staged = backend
+        .stage_layers(&frame, FrameChange::OverlayOnly)
+        .unwrap();
+    backend.commit_frame(staged).unwrap();
+    assert_eq!(read_pixels(&backend), expected);
+}
+
 fn fixture() -> (UserModel<'static>, RenderRequest) {
     let mut m = UserModel::new_empty("complete frames", "en", "UTC", "en").unwrap();
     m.set_rows_height(0, 1, 100, 24.0).unwrap();

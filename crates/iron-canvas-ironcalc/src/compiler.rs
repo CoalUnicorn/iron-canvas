@@ -94,6 +94,17 @@ pub struct FrozenAxes {
     pub cols: i32,
 }
 
+/// Space for the row and column headers in a worksheet viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderLayout {
+    Visible {
+        /// Width from [`WorksheetCompiler::row_header_width`].
+        /// Use the minimum width if this value is missing or negative.
+        measured_row_width: Option<i32>,
+    },
+    Hidden,
+}
+
 /// Logical viewport space after headers and frozen cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScrollablePane {
@@ -211,7 +222,26 @@ impl WorksheetCompiler {
         height: i32,
         measured_header_width: Option<i32>,
     ) -> Result<ScrollablePane, String> {
-        composition::scrollable_pane(workbook, sheet, width, height, measured_header_width)
+        Self::scrollable_pane_with_headers(
+            workbook,
+            sheet,
+            width,
+            height,
+            HeaderLayout::Visible {
+                measured_row_width: measured_header_width,
+            },
+        )
+    }
+
+    /// Calculate scroll limits with the same header layout as frame preparation.
+    pub fn scrollable_pane_with_headers(
+        workbook: &UserModel<'_>,
+        sheet: SheetIndex,
+        width: i32,
+        height: i32,
+        headers: HeaderLayout,
+    ) -> Result<ScrollablePane, String> {
+        composition::scrollable_pane(workbook, sheet, width, height, headers)
     }
 
     /// Compose a complete worksheet viewport from current model data.
@@ -221,7 +251,7 @@ impl WorksheetCompiler {
         viewport: WorksheetViewport,
         metrics: &dyn TextMetrics,
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        Attempt::prepare(context, viewport, metrics)
+        self.prepare_with_header_width(context, viewport, metrics, Self::row_header_width(metrics))
     }
 
     /// Compose with a row-header width measured by [`Self::row_header_width`].
@@ -235,7 +265,25 @@ impl WorksheetCompiler {
         metrics: &dyn TextMetrics,
         measured_header_width: Option<i32>,
     ) -> Result<PreparedWorksheet, WorksheetCompileError> {
-        Attempt::prepare_with_header_width(context, viewport, metrics, measured_header_width)
+        self.prepare_with_headers(
+            context,
+            viewport,
+            metrics,
+            HeaderLayout::Visible {
+                measured_row_width: measured_header_width,
+            },
+        )
+    }
+
+    /// Compose a complete worksheet viewport with the specified header layout.
+    pub fn prepare_with_headers(
+        &self,
+        context: WorksheetContext<'_, '_>,
+        viewport: WorksheetViewport,
+        metrics: &dyn TextMetrics,
+        headers: HeaderLayout,
+    ) -> Result<PreparedWorksheet, WorksheetCompileError> {
+        Attempt::prepare(context, viewport, metrics, headers)
     }
 }
 
@@ -373,7 +421,7 @@ struct Attempt<'w, 'm> {
     context: WorksheetContext<'w, 'm>,
     viewport: WorksheetViewport,
     metrics: &'w dyn TextMetrics,
-    measured_header_width: Option<i32>,
+    headers: HeaderLayout,
     /// Rounded extents already read during this attempt.
     row_extents: HashMap<i32, i32>,
     column_extents: HashMap<i32, i32>,
@@ -390,7 +438,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
         context: WorksheetContext<'w, 'm>,
         viewport: WorksheetViewport,
         metrics: &'w dyn TextMetrics,
-        measured_header_width: Option<i32>,
+        headers: HeaderLayout,
     ) -> Result<Self, WorksheetCompileError> {
         let WorksheetContext {
             workbook, sheet, ..
@@ -408,7 +456,7 @@ impl<'w, 'm> Attempt<'w, 'm> {
             context,
             viewport,
             metrics,
-            measured_header_width,
+            headers,
             row_extents: HashMap::new(),
             column_extents: HashMap::new(),
             show_grid,

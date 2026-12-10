@@ -6,11 +6,11 @@
 
 use std::{
     error::Error,
-    fmt, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
 };
 
-use iron_canvas_core::{CanvasTheme, CellCoord};
+use iron_canvas_core::{CanvasTheme, CellCoord, scene::SceneClipError};
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_core::{painter::TextMetrics, scene::RenderBackend};
 use iron_canvas_ironcalc::{
@@ -18,10 +18,11 @@ use iron_canvas_ironcalc::{
 };
 #[cfg(any(feature = "svg", feature = "pdf"))]
 use iron_canvas_ironcalc::{PreparedWorksheet, WorksheetCompiler, WorksheetViewport};
-use ironcalc::import::load_from_xlsx;
-use ironcalc_base::UserModel;
-#[cfg(any(feature = "svg", feature = "pdf"))]
-use std::fs;
+use ironcalc::{
+    error::XlsxError,
+    import::{load_from_xlsx, load_from_xlsx_bytes},
+};
+use ironcalc_base::{Model, UserModel};
 
 #[cfg(any(feature = "svg", feature = "pdf"))]
 const HEADER_HEIGHT: i32 = 24;
@@ -87,6 +88,7 @@ pub enum WorkbookExportError {
     SheetSelection(String),
     Viewport(String),
     Compile(WorksheetCompileError),
+    Clip(SceneClipError),
     Backend(&'static str),
     Write { path: PathBuf, source: io::Error },
 }
@@ -109,6 +111,7 @@ impl fmt::Display for WorkbookExportError {
             }
             Self::SheetSelection(message) | Self::Viewport(message) => f.write_str(message),
             Self::Compile(error) => write!(f, "could not compile worksheet: {error}"),
+            Self::Clip(error) => write!(f, "could not export scene: {error}"),
             Self::Backend(message) => f.write_str(message),
             Self::Write { path, source } => {
                 write!(f, "could not write {}: {source}", path.display())
@@ -121,6 +124,7 @@ impl Error for WorkbookExportError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Compile(error) => Some(error),
+            Self::Clip(error) => Some(error),
             Self::Write { source, .. } => Some(source),
             _ => None,
         }
@@ -130,6 +134,8 @@ impl Error for WorkbookExportError {
 /// Load an `.xlsx` workbook and export the selected worksheet range.
 ///
 /// `sheet` accepts a case-insensitive worksheet name or a zero-based index.
+/// An in-range index takes precedence. Use `name:0` to select a worksheet
+/// named `0`. A number outside the index range can match a worksheet name.
 /// When omitted, the first worksheet is exported. The output extension chooses
 /// SVG or PDF; the workbook's frozen rows and columns remain visible.
 /// A hidden first row or column moves the origin to the first visible cell.
@@ -147,7 +153,7 @@ pub fn export_xlsx(
     let input_path = input_path.as_ref();
     let output_path = output_path.as_ref();
     let format = output_format(output_path)?;
-    let mut workbook = load_from_xlsx(&input_path.to_string_lossy(), "en", "UTC", "en")
+    let mut workbook = load_workbook(input_path)
         .map(UserModel::from_model)
         .map_err(|error| WorkbookExportError::OpenWorkbook {
             path: input_path.to_owned(),
@@ -179,6 +185,22 @@ pub fn export_xlsx(
     Ok(sheet)
 }
 
+fn load_workbook(path: &Path) -> Result<Model<'static>, XlsxError> {
+    if let Some(path) = path.to_str() {
+        return load_from_xlsx(path, "en", "UTC", "en");
+    }
+
+    // IronCalc accepts only UTF-8 paths. Open the native path before converting
+    // the file stem to text for the workbook title.
+    let bytes = fs::read(path)?;
+    let title = path
+        .file_stem()
+        .ok_or_else(|| XlsxError::IO("Could not extract workbook name".to_owned()))?
+        .to_string_lossy();
+    let workbook = load_from_xlsx_bytes(&bytes, &title, "en", "UTC")?;
+    Model::from_workbook(workbook, "en").map_err(XlsxError::Workbook)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OutputFormat {
     Svg,
@@ -206,13 +228,12 @@ fn write_svg(
 ) -> Result<(), WorkbookExportError> {
     let mut backend = crate::SvgSceneBackend::new();
     let prepared = prepare(context, range, backend.metrics())?;
-    let staged = match backend.stage_frame(&prepared.scene) {
-        Ok(staged) => staged,
-        Err(never) => match never {},
-    };
-    if let Err(never) = backend.commit_frame(staged) {
-        match never {}
-    }
+    let staged = backend
+        .stage_frame(&prepared.scene)
+        .map_err(WorkbookExportError::Clip)?;
+    backend
+        .commit_frame(staged)
+        .map_err(WorkbookExportError::Clip)?;
     let document = backend.document().ok_or(WorkbookExportError::Backend(
         "SVG backend did not produce a document",
     ))?;
@@ -236,13 +257,12 @@ fn write_pdf(
 ) -> Result<(), WorkbookExportError> {
     let mut backend = crate::PdfSceneBackend::new();
     let prepared = prepare(context, range, backend.metrics())?;
-    let staged = match backend.stage_frame(&prepared.scene) {
-        Ok(staged) => staged,
-        Err(never) => match never {},
-    };
-    if let Err(never) = backend.commit_frame(staged) {
-        match never {}
-    }
+    let staged = backend
+        .stage_frame(&prepared.scene)
+        .map_err(WorkbookExportError::Clip)?;
+    backend
+        .commit_frame(staged)
+        .map_err(WorkbookExportError::Clip)?;
     let document = backend.document().ok_or(WorkbookExportError::Backend(
         "PDF backend did not produce a document",
     ))?;
@@ -480,31 +500,41 @@ fn resolve_sheet(workbook: &UserModel<'_>, selector: Option<&str>) -> Result<She
         return Ok(SheetIndex::new(0));
     };
 
-    if let Ok(index) = selector.parse::<usize>() {
-        return if index < sheets.len() {
-            Ok(SheetIndex::new(
-                u32::try_from(index).map_err(|_| "worksheet index is too large")?,
-            ))
-        } else {
-            Err(format!(
-                "worksheet index {index} is out of range; workbook has {} sheets",
-                sheets.len()
-            ))
-        };
-    }
-    sheets
-        .iter()
-        .position(|properties| properties.name.eq_ignore_ascii_case(selector))
-        .and_then(|index| u32::try_from(index).ok())
-        .map(SheetIndex::new)
-        .ok_or_else(|| {
+    // A worksheet name cannot contain a colon. The prefix can therefore
+    // select a numeric name without changing what an existing index selects.
+    let (name, index) = match selector.strip_prefix("name:") {
+        Some(name) => (name, None),
+        None => (selector, selector.parse::<usize>().ok()),
+    };
+    let selected = index
+        .filter(|&index| index < sheets.len())
+        .or_else(|| sheets.iter().position(|sheet| sheet.name == name))
+        .or_else(|| {
+            // IronCalc compares worksheet names using Unicode uppercase.
+            let uppercase = name.to_uppercase();
+            sheets
+                .iter()
+                .position(|sheet| sheet.name.to_uppercase() == uppercase)
+        });
+    match (selected, index) {
+        (Some(selected), _) => u32::try_from(selected)
+            .map(SheetIndex::new)
+            .map_err(|_| "worksheet index is too large".to_owned()),
+        (None, Some(index)) => Err(format!(
+            "worksheet index {index} is out of range; workbook has {} sheets",
+            sheets.len()
+        )),
+        (None, None) => {
             let available = sheets
                 .iter()
                 .map(|properties| properties.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("worksheet {selector:?} was not found; available sheets: {available}")
-        })
+            Err(format!(
+                "worksheet {name:?} was not found; available sheets: {available}"
+            ))
+        }
+    }
 }
 
 fn parse_range(input: &str) -> Result<CellRange, String> {
@@ -568,9 +598,55 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "svg", feature = "pdf"))]
     fn empty_model() -> UserModel<'static> {
         UserModel::new_empty("export-origin", "en", "UTC", "en").expect("create workbook")
+    }
+
+    #[test]
+    fn sheet_selector_matches_unicode_names() {
+        let mut workbook = empty_model();
+        workbook.rename_sheet(0, "Été").unwrap();
+        workbook.new_sheet().unwrap();
+        workbook.rename_sheet(1, "Straße").unwrap();
+
+        assert_eq!(
+            resolve_sheet(&workbook, Some("été")).unwrap(),
+            SheetIndex::new(0)
+        );
+        assert_eq!(
+            resolve_sheet(&workbook, Some("STRASSE")).unwrap(),
+            SheetIndex::new(1)
+        );
+    }
+
+    #[test]
+    fn sheet_selector_resolves_numeric_names_and_keeps_valid_indices() {
+        let mut workbook = empty_model();
+        workbook.rename_sheet(0, "2026").unwrap();
+        workbook.new_sheet().unwrap();
+        workbook.rename_sheet(1, "0").unwrap();
+
+        for (selector, expected) in [
+            (Some("2026"), 0),
+            (Some("0"), 0),
+            (Some("name:0"), 1),
+            (None, 0),
+        ] {
+            assert_eq!(
+                resolve_sheet(&workbook, selector).unwrap(),
+                SheetIndex::new(expected)
+            );
+        }
+        assert!(
+            resolve_sheet(&workbook, Some("2"))
+                .unwrap_err()
+                .contains("index 2 is out of range")
+        );
+        assert!(
+            resolve_sheet(&workbook, Some("name:1"))
+                .unwrap_err()
+                .contains("was not found")
+        );
     }
 
     #[cfg(any(feature = "svg", feature = "pdf"))]

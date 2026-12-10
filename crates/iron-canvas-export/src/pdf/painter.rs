@@ -13,10 +13,10 @@ use std::cell::{Cell, Ref, RefCell};
 use std::fmt;
 use std::io::Write as _;
 
-use iron_canvas_core::geometry::constants::DASHED_RECT_PATTERN;
-use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, arc_to_cubics, quad_to_cubic};
+use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, quad_to_cubic};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
-use iron_canvas_core::geometry::prim::{Line, Span};
+use iron_canvas_core::geometry::prim::{Line, Point, Span};
+use iron_canvas_core::painter::DASHED_RECT_PATTERN;
 use iron_canvas_core::painter::{
     FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
     TextMetrics, parse_font_size_px,
@@ -92,6 +92,11 @@ impl PdfPainter {
     /// Consume the painter and return a complete single-page PDF.
     /// Balance every clip and group before this call.
     pub fn finish(self) -> Vec<u8> {
+        self.finish_at(Point::default())
+    }
+
+    /// Use the scene coordinates at the top-left corner of the page.
+    pub(super) fn finish_at(self, origin: Point) -> Vec<u8> {
         self.assert_balanced();
         // Assemble the stream and registry with the painter's own dimensions.
         // No independent owner can change them during finalization.
@@ -100,6 +105,7 @@ impl PdfPainter {
             &self.shadings.into_inner(),
             self.width,
             self.height,
+            origin,
         )
     }
 
@@ -216,7 +222,7 @@ impl PdfPainter {
                         }
                         Some(_) => {}
                     }
-                    arc_to_cubics(*spec, |c1, c2, end| {
+                    spec.for_each_cubic(|c1, c2, end| {
                         self.emit(format_args!(
                             "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c\n",
                             c1.x, c1.y, c2.x, c2.y, end.x, end.y
@@ -531,7 +537,6 @@ impl Painter for PdfPainter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iron_canvas_core::geometry::prim::Point;
 
     fn content(painter: &PdfPainter) -> String {
         String::from_utf8(painter.stream().bytes().to_vec()).expect("content stream is UTF-8")

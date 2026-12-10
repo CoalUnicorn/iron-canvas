@@ -19,6 +19,11 @@
 //! pre-unification cardinal and diagonal tables are replaced by this one
 //! definition and its five rotations.
 
+use iron_canvas_core::{
+    geometry::path::PathCmd,
+    shape::{place::Placement, star_vertices},
+};
+
 /// One drawing part of a glyph, in unit-box coordinates.
 #[derive(Debug, Clone, Copy)]
 pub enum GlyphPart {
@@ -34,6 +39,10 @@ pub enum GlyphPart {
     Circle { radius: f64 },
     /// Five-pointed star inscribed in the unit box.
     Star { inner: f64 },
+}
+
+pub(super) fn write_star(inner: f64, placement: &Placement, out: &mut [PathCmd]) -> Option<usize> {
+    placement.write_polygon(&star_vertices(inner), out)
 }
 
 /// Geometry used for the triangle-style CF icons.

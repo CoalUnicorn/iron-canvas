@@ -4,22 +4,20 @@ mod painter;
 use cairo::{Context, Format, ImageSurface, Operator};
 use iron_canvas_core::{
     painter::TextMetrics,
-    scene::{FrameChange, FrameScene, GridScene, RenderBackend},
+    scene::{FrameChange, FrameScene, GridScene, RenderBackend, SceneClipError},
 };
 pub use painter::NativePainter;
 
 pub struct NativeSceneBackend {
     metrics: NativePainter,
     scale: f64,
-    /// Retained grid layer of the last committed frame.
-    grid: Option<ImageSurface>,
-    committed: Option<ImageSurface>,
+    committed: Option<NativeStagedFrame>,
 }
 
-/// Staged pixels for one frame. `grid` carries a replacement grid layer.
+/// The composite image and the grid surface used to draw it.
 pub struct NativeStagedFrame {
     composite: ImageSurface,
-    grid: Option<ImageSurface>,
+    grid: ImageSurface,
 }
 
 impl NativeSceneBackend {
@@ -28,16 +26,18 @@ impl NativeSceneBackend {
             return Err(cairo::Error::InvalidMatrix);
         }
         Ok(Self {
-            metrics: NativePainter::new(&ImageSurface::create(Format::ARgb32, 1, 1)?)?,
+            metrics: NativePainter::new_scaled(
+                &ImageSurface::create(Format::ARgb32, 1, 1)?,
+                scale,
+            )?,
             scale,
-            grid: None,
             committed: None,
         })
     }
     /// The surface is read only to consumers by convention. A host can paint
     /// it into its window or encode it with `write_to_png`.
     pub fn surface(&self) -> Option<&ImageSurface> {
-        self.committed.as_ref()
+        self.committed.as_ref().map(|frame| &frame.composite)
     }
 
     /// Rasterize one scene into a new surface at the device scale.
@@ -62,8 +62,7 @@ impl NativeSceneBackend {
             dimension(scene.clip.width)?,
             dimension(scene.clip.height)?,
         )?;
-        let painter = NativePainter::new(&surface)?;
-        painter.context().scale(self.scale, self.scale);
+        let painter = NativePainter::new_scaled(&surface, self.scale)?;
         scene.paint(&painter);
         painter.status()?;
         surface.flush();
@@ -97,41 +96,42 @@ impl RenderBackend for NativeSceneBackend {
         frame: &FrameScene<'_>,
         change: FrameChange,
     ) -> Result<NativeStagedFrame, cairo::Error> {
-        // Draw the grid when its inputs changed, or when no grid surface is
-        // retained yet. Only a retained grid makes an overlay-only update valid.
-        let draw_grid = change == FrameChange::Full || self.grid.is_none();
-        let staged_grid = if draw_grid {
-            Some(self.rasterize(frame.grid)?)
-        } else {
-            None
+        // Viewport clipping can discard an offscreen overlay and its commands.
+        frame.overlay.validate_clips().map_err(clip_error)?;
+        // Keep a surface reference so a later commit can restore this grid
+        // even if another frame becomes visible first.
+        let grid = match (change, &self.committed) {
+            (FrameChange::OverlayOnly, Some(committed)) => committed.grid.clone(),
+            _ => {
+                frame.grid.validate_clips().map_err(clip_error)?;
+                self.rasterize(frame.grid)?
+            }
         };
-        let grid = staged_grid
-            .as_ref()
-            .or(self.grid.as_ref())
-            .expect("a grid image is staged or retained");
-        let overlay = if frame.overlay.passes.is_empty() {
+        let overlay = frame.overlay.with_viewport(frame.grid.clip);
+        let overlay = if overlay.passes.is_empty() {
             None
         } else {
-            let overlay = self.rasterize(frame.overlay)?;
+            let overlay = self.rasterize(&overlay)?;
             if overlay.width() != grid.width() || overlay.height() != grid.height() {
                 return Err(cairo::Error::InvalidSize);
             }
             Some(overlay)
         };
-        let composite = composite(grid, overlay.as_ref())?;
-        Ok(NativeStagedFrame {
-            composite,
-            grid: staged_grid,
-        })
+        let composite = composite(&grid, overlay.as_ref())?;
+        Ok(NativeStagedFrame { composite, grid })
     }
 
     fn commit_frame(&mut self, staged: NativeStagedFrame) -> Result<(), cairo::Error> {
         staged.composite.status()?;
-        self.committed = Some(staged.composite);
-        if let Some(grid) = staged.grid {
-            self.grid = Some(grid);
-        }
+        self.committed = Some(staged);
         Ok(())
+    }
+}
+
+fn clip_error(error: SceneClipError) -> cairo::Error {
+    match error {
+        SceneClipError::InvalidRectangle => cairo::Error::InvalidSize,
+        SceneClipError::UnmatchedEnd | SceneClipError::UnclosedClip => cairo::Error::InvalidRestore,
     }
 }
 

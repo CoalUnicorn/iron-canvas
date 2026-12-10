@@ -4,7 +4,7 @@
 //! font dict in `font`.
 
 /// `"N 0 R"` — the inline syntax for referencing indirect object `num`.
-/// All our objects live at generation 0, so the helper hard-codes it.
+/// The built-in object builders reference generation 0.
 pub(super) fn indirect_ref(num: u32) -> String {
     format!("{num} 0 R")
 }

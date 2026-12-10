@@ -142,7 +142,7 @@ fn cf_fixture_session_paints_colored_primitives_and_preserves_pixels_on_failure(
             theme: CanvasTheme::light(),
             overlays: Default::default(),
         };
-        for sheet in [0, 1] {
+        for sheet in [SheetIndex::new(0), SheetIndex::new(1)] {
             request.sheet = sheet;
             session.render(&workbook, &request).unwrap();
             let painted = pixels(&canvas);
@@ -157,7 +157,7 @@ fn cf_fixture_session_paints_colored_primitives_and_preserves_pixels_on_failure(
                 "fixture needs colored CF pixels, got {colorful}"
             );
             let committed = session.committed_frame().cloned();
-            request.sheet = u32::MAX;
+            request.sheet = SheetIndex::new(u32::MAX);
             assert!(session.render(&workbook, &request).is_err());
             assert_eq!(session.committed_frame(), committed.as_ref());
             assert_eq!(pixels(&canvas), painted);
@@ -645,10 +645,6 @@ fn selection_union_headers_freeze_and_removal_match_a_new_session_at_four_scales
             CanvasSession::new(Canvas2dSceneBackend::new(canvas.clone(), metrics).unwrap());
         let first = area(1, cell(1, 1), cell(6, 6));
         let second = area(2, cell(3, 3), cell(8, 8));
-        let snapshot = |areas| {
-            SelectionSnapshot::new(1, 0, 1, areas, AreaId(1), cell(5, 5), SelectionMode::Normal)
-                .unwrap()
-        };
         let mut request = RenderRequest {
             sheet: SheetIndex::new(0),
             revision: RevisionToken {
@@ -658,6 +654,19 @@ fn selection_union_headers_freeze_and_removal_match_a_new_session_at_four_scales
             viewport: WorksheetViewport::aligned(cell(3, 3), 640, 400),
             theme: CanvasTheme::light(),
             overlays: Default::default(),
+        };
+        let sheet_ref = request.sheet_ref();
+        let revision = request.revision.revision;
+        let snapshot = |areas| {
+            SelectionSnapshot::new(
+                sheet_ref,
+                revision,
+                areas,
+                AreaId(1),
+                cell(5, 5),
+                SelectionMode::Normal,
+            )
+            .unwrap()
         };
         request.overlays.selection_snapshot = Some(snapshot(vec![first]));
         session.render(&model, &request).unwrap();
@@ -738,7 +747,7 @@ fn sheet_changes_and_pane_overlays_match_a_new_session() {
         };
 
         for sheet in [0, 1, 0] {
-            request.sheet = sheet;
+            request.sheet = SheetIndex::new(sheet);
             let outcome = first.render(&model, &request).unwrap();
 
             assert!(outcome.extended_style_reads > 0);
@@ -1235,7 +1244,7 @@ fn fixture_cf_edits_match_a_new_session_with_translucent_background() {
     let mut model = UserModel::from_model(Model::from_workbook(book, "en").unwrap());
     for sheet in [0, 1] {
         let mut request = RenderRequest {
-            sheet,
+            sheet: SheetIndex::new(sheet),
             revision: RevisionToken {
                 workbook_id: 1,
                 revision: 0,
@@ -1297,7 +1306,7 @@ fn unicode_wrap_and_autofit_match_a_new_session_after_font_changes() {
             .prepare(
                 iron_canvas_ironcalc::WorksheetContext {
                     workbook: &model,
-                    sheet: 0,
+                    sheet: request.sheet,
                     theme: &request.theme,
                 },
                 request.viewport,

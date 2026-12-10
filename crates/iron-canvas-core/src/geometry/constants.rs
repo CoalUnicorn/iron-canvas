@@ -1,13 +1,7 @@
-// Shared drawing constants
+//! Shared constants for existing geometry imports.
 
-/// Stroke width for the standard (thin) grid and border lines.
-pub const STANDARD_BORDER_WIDTH: i32 = 1;
+pub use crate::painter::{DASHED_RECT_PATTERN, DEFAULT_MITER_LIMIT, STANDARD_BORDER_WIDTH};
 
-/// Default miter limit for scene strokes.
-pub const DEFAULT_MITER_LIMIT: f64 = 10.0;
-
-/// On/off lengths in CSS pixels for dashed rectangle outlines.
-pub const DASHED_RECT_PATTERN: [f64; 2] = [4.0, 3.0];
-
-/// Pointer tolerance around a formula-reference edge or corner.
+/// Original pointer tolerance for a formula reference edge or corner.
+/// The canvas session sets its own tolerance.
 pub const REF_HANDLE_HIT_PAD_PX: i32 = 8;

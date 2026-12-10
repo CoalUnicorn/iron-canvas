@@ -322,6 +322,85 @@ fn frozen_panes_hidden_axes_headers_and_explicit_sheet_share_hit_geometry() {
     }
     assert_eq!(w.to_bytes(), before);
 }
+
+#[test]
+fn hidden_headers_give_their_space_to_cells_with_frozen_panes() {
+    let mut w = workbook();
+    w.set_user_input(0, 1, 1, "Cell text").unwrap();
+    let mut request = request();
+    // Use distinct colors so the test can identify each drawing command.
+    request.theme.header_bg = "#123456".into();
+    request.theme.header_border_color = "#234567".into();
+    request.theme.grid_separator_color = "#345678".into();
+    request.viewport.scroll.offset_x = 7;
+    request.viewport.scroll.offset_y = 3;
+    request.overlays.selection_snapshot = Some(test_selection::snapshot(
+        request.sheet_ref(),
+        request.revision.revision,
+        vec![range(1, 1, 5, 5)],
+        coord(1, 1),
+    ));
+
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
+    session.set_show_headers(false);
+    let pane = session
+        .scrollable_pane(
+            &w,
+            request.sheet,
+            request.viewport.width,
+            request.viewport.height,
+        )
+        .unwrap();
+    session.render(&w, &request).unwrap();
+
+    let origin = Point { x: 0, y: 0 };
+    assert_eq!(session.cell_rect(1, 1).unwrap().top_left, origin);
+    assert_eq!(session.hit_test(origin), Some(GridHit::Cell(coord(1, 1))));
+    let scroll_rect = session.scroll_pane_rect().unwrap();
+    assert_eq!(
+        (scroll_rect.width, scroll_rect.height),
+        (pane.width, pane.height)
+    );
+    assert_eq!(
+        session.hit_test(scroll_rect.top_left),
+        Some(GridHit::Cell(coord(5, 5)))
+    );
+    let scrolled_cell = session.cell_rect(5, 5).unwrap();
+    assert_eq!(scrolled_cell.left(), scroll_rect.left() - 7);
+    assert_eq!(scrolled_cell.top(), scroll_rect.top() - 3);
+    let frozen_edge = Point {
+        x: scroll_rect.left(),
+        y: 1,
+    };
+    assert_eq!(session.resize_target(frozen_edge, 3), None);
+
+    let scene = session.backend().scene();
+    let mut separators = 0;
+    let mut labels = Vec::new();
+    for primitive in scene.passes.iter().flat_map(|pass| pass.iter()) {
+        match primitive {
+            Primitive::Text { text, .. } => labels.push(text.as_str()),
+            Primitive::RectFill { color, .. } => {
+                assert_ne!(color.as_ref(), request.theme.header_bg.as_ref());
+            }
+            Primitive::Line { color, .. } => {
+                assert_ne!(color.as_ref(), request.theme.header_border_color.as_ref());
+                assert_ne!(color.as_ref(), request.theme.selection_color.as_ref());
+                if color.as_ref() == request.theme.grid_separator_color.as_ref() {
+                    separators += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(labels, ["Cell text"]);
+    assert_eq!(separators, 2);
+    assert_eq!(
+        selection_fill_count(scene, &request.theme, scroll_rect.top_left),
+        1
+    );
+}
+
 #[test]
 fn offscreen_merge_anchor_is_read_once_and_link_intents_do_not_write() {
     let mut w = workbook();
@@ -451,14 +530,8 @@ fn failed_commit_keeps_old_merge_link_and_geometry_queries() {
     let point = session.visible_fragments(range(5, 5, 5, 5))[0]
         .rect
         .center();
-    let before = session.display_cell_at(point).unwrap().clone();
-    let old_link = before.link.cloned();
-    let old_geometry = session
-        .committed_frame()
-        .unwrap()
-        .worksheet
-        .geometry
-        .clone();
+    let old_frame = session.committed_frame().unwrap().clone();
+    let old_link = old_frame.link_at(point).unwrap();
     w.delete_cell_link(0, 5, 5).unwrap();
     w.merge_cells(&Area {
         sheet: 0,
@@ -472,16 +545,18 @@ fn failed_commit_keeps_old_merge_link_and_geometry_queries() {
     req.revision.revision += 1;
     session.backend_mut().fail = true;
     assert!(session.render(&w, &req).is_err());
-    assert_eq!(session.link_at(point), old_link.as_ref());
+    assert_eq!(session.link_at(point), Some(old_link));
     assert_eq!(
         session.committed_frame().unwrap().worksheet.geometry,
-        old_geometry
+        old_frame.worksheet.geometry
     );
     session.backend_mut().fail = false;
     session.render(&w, &req).unwrap();
+    assert!(session.link_at(point).is_none());
+    assert_eq!(old_frame.link_at(point), Some(old_link));
     assert_ne!(
         session.committed_frame().unwrap().worksheet.geometry,
-        old_geometry
+        old_frame.worksheet.geometry
     );
 }
 #[test]
@@ -599,18 +674,20 @@ fn formula_ref_hit_test_classifies_zones_and_skips_static_overlays() {
         })
     ));
 
-    let right_edge = Point {
-        x: rect.right(),
-        y: rect.top() + rect.height / 2,
-    };
-    assert!(matches!(
-        session.formula_ref_hit_test(right_edge, &draggable_refs),
-        Some(FormulaRefHit {
-            ref_idx: 0,
-            zone: RefZone::Edge(Side::Right),
-            ..
-        })
-    ));
+    for x in [rect.right(), rect.right() + 1] {
+        let right_edge = Point {
+            x,
+            y: rect.center().y,
+        };
+        assert!(matches!(
+            session.formula_ref_hit_test(right_edge, &draggable_refs),
+            Some(FormulaRefHit {
+                ref_idx: 0,
+                zone: RefZone::Edge(Side::Right),
+                ..
+            })
+        ));
+    }
 }
 
 #[test]
@@ -643,6 +720,35 @@ fn formula_ref_hit_test_treats_frozen_pane_edges_as_body() {
             ..
         })
     ));
+}
+
+#[test]
+fn formula_ref_hit_test_stops_at_the_clipped_pane_edge() {
+    let w = workbook();
+    let mut request = request();
+    let reference = range(1, 5, 3, 8);
+    request.overlays.formula_references = vec![FormulaOverlay {
+        sheet: SheetIndex::new(0),
+        range: reference,
+        color: FormulaRefColor::new(0).unwrap(),
+    }];
+    let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
+    session.render(&w, &request).unwrap();
+
+    let fragments = session.visible_fragments(reference);
+    let [fragment] = fragments.as_slice() else {
+        panic!("the reference is visible only in the frozen rows");
+    };
+    assert!(!fragment.edges[Side::Bottom.index()]);
+    assert!(fragment.edges[Side::Left.index()]);
+    // Check the body and the margin of a real edge that meets the clipped edge.
+    for x in [fragment.rect.center().x, fragment.rect.left()] {
+        for y in [fragment.rect.bottom(), fragment.rect.bottom() + 1] {
+            let point = Point { x, y };
+            assert!(matches!(session.hit_test(point), Some(GridHit::Cell(cell)) if cell.row == 5));
+            assert_eq!(session.formula_ref_hit_test(point, &[0]), None);
+        }
+    }
 }
 
 #[test]
@@ -807,6 +913,57 @@ fn active_cell_overlay_draws_an_autofill_handle() {
             ))
     );
 }
+
+#[test]
+fn autofill_handle_stays_in_the_scrolling_pane() {
+    for frozen_columns in [0, 2] {
+        let mut w = workbook();
+        w.set_frozen_columns_count(0, frozen_columns).unwrap();
+        let mut request = request();
+        request.viewport.scroll.offset_x = w.get_column_width(0, 5).unwrap().round() as i32 - 2;
+        let cell = coord(5, 5);
+        let range = GridRange {
+            first: cell,
+            last: cell,
+        };
+        request.overlays.selection_snapshot = Some(
+            iron_canvas::SelectionSnapshot::for_active_cell(
+                request.sheet_ref(),
+                request.revision.revision,
+                cell,
+            )
+            .unwrap(),
+        );
+        let mut session = CanvasSession::new(RecordingBackend::new(SvgSceneBackend::new()));
+        session.render(&w, &request).unwrap();
+
+        let pane_left = session.scroll_pane_rect().unwrap().left();
+        let anchor = session.autofill_handle(range).expect("handle anchor");
+        assert_eq!(anchor.x, pane_left + 2);
+        let handle = session.autofill_handle_rect(range).expect("visible handle");
+        assert_eq!(handle.left(), pane_left);
+        assert_eq!(handle.width, 2);
+        assert_eq!(handle.height, iron_canvas::AUTOFILL_HANDLE_PX);
+
+        let handle_fills: Vec<_> = session
+            .backend()
+            .scene()
+            .passes
+            .iter()
+            .flat_map(|pass| pass.iter())
+            .filter_map(|command| match command {
+                Primitive::RectFill { rect, color }
+                    if color.as_ref() == request.theme.selection_color.as_ref() =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(handle_fills, [handle]);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn native_stages_the_shared_scene_and_rejects_invalid_sizes_without_publication() {

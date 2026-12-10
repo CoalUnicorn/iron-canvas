@@ -6,19 +6,21 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_bindgen::prelude::*;
-use web_sys::{CanvasRenderingContext2d, js_sys};
+use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+use web_sys::{CanvasRenderingContext2d, OffscreenCanvasRenderingContext2d, js_sys};
 
 use iron_canvas_core::geometry::{
-    constants::DASHED_RECT_PATTERN,
-    path::{Path, PathCmd, PointF},
-    pixel_rect::PixelRect,
-    prim::{Line, Span},
+    Line, PixelRect, PointF, Span,
+    path::{Path, PathCmd},
 };
 use iron_canvas_core::painter::{
-    FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
-    TextMetrics, approx_text_width, parse_font_size_px,
+    DASHED_RECT_PATTERN, FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle,
+    TextAlign, TextBaseline, TextMetrics, approx_text_width, parse_font_size_px,
 };
+
+mod context;
+
+use context::Context2d;
 
 // Private `console.warn` binding — zero IronCalc, kept local so this crate
 // does not depend on the crate-private `wasm` diagnostics of the former web
@@ -34,9 +36,7 @@ extern "C" {
 /// the failure mode is a ctx-level capability, not a layer-local one.
 static MEASURE_WARN_EMITTED: AtomicBool = AtomicBool::new(false);
 
-/// One-shot guard for the `apply_dpr_transform` rejection warning. Separate
-/// from `MEASURE_WARN_EMITTED`: a lost ctx can surface through either call
-/// site first, and one warning must not silence the other.
+/// Report a rejected transform to callers of the infallible painter method.
 static DPR_WARN_EMITTED: AtomicBool = AtomicBool::new(false);
 
 /// Print `message` through the private `console.warn` binding at most once
@@ -67,35 +67,40 @@ fn snap_stroke_cross(coord: f64, width: f64) -> f64 {
     }
 }
 
-/// Canvas `lineCap` value for a [`LineCap`].
-fn cap_str(cap: LineCap) -> &'static str {
-    match cap {
-        LineCap::Butt => "butt",
-        LineCap::Round => "round",
-        LineCap::Square => "square",
-    }
-}
-
-/// Canvas `lineJoin` value for a [`LineJoin`].
-fn join_str(join: LineJoin) -> &'static str {
-    match join {
-        LineJoin::Miter => "miter",
-        LineJoin::Round => "round",
-        LineJoin::Bevel => "bevel",
-    }
-}
-
 pub struct CanvasPainter {
-    pub(crate) ctx: CanvasRenderingContext2d,
+    ctx: Context2d,
     clip_depth: Cell<u32>,
 }
 
 impl CanvasPainter {
     pub fn new(ctx: CanvasRenderingContext2d) -> Self {
         Self {
-            ctx,
+            ctx: Context2d::Html(ctx),
             clip_depth: Cell::new(0),
         }
+    }
+
+    pub fn from_offscreen(ctx: OffscreenCanvasRenderingContext2d) -> Self {
+        Self {
+            ctx: Context2d::Offscreen(ctx),
+            clip_depth: Cell::new(0),
+        }
+    }
+
+    /// Install the scale and text state before a backend replays a scene.
+    pub(crate) fn prepare_raster(&self, dpr: f64) -> Result<(), JsValue> {
+        self.set_dpr_transform(dpr)?;
+        self.reset_text_defaults();
+        Ok(())
+    }
+
+    fn set_dpr_transform(&self, dpr: f64) -> Result<(), JsValue> {
+        if !dpr.is_finite() || dpr <= 0.0 {
+            return Err(JsValue::from_str("Invalid canvas scale."));
+        }
+        self.ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0)?;
+        self.ctx.set_image_smoothing_enabled(false);
+        Ok(())
     }
 
     /// Install a fresh ctx path from `path`. The caller must have validated
@@ -128,15 +133,23 @@ impl CanvasPainter {
             }
         }
     }
+
+    fn stroke_segment(&self, from: PointF, to: PointF, color: &str, width: f64) {
+        self.ctx.set_stroke_style_str(color);
+        self.ctx.set_line_width(width);
+        self.ctx.begin_path();
+        self.ctx.move_to(from.x, from.y);
+        self.ctx.line_to(to.x, to.y);
+        self.ctx.stroke();
+    }
 }
 
 impl Drop for CanvasPainter {
     fn drop(&mut self) {
-        debug_assert_eq!(
-            self.clip_depth.get(),
-            0,
-            "CanvasPainter dropped with unbalanced push_clip/pop_clip"
-        );
+        // Restore only the clip entries this painter saved on the context.
+        for _ in 0..self.clip_depth.get() {
+            self.ctx.restore();
+        }
     }
 }
 
@@ -166,14 +179,7 @@ impl TextMetrics for CanvasPainter {
         match self.ctx.measure_text(text) {
             Ok(metrics) => metrics.width(),
             Err(_) => {
-                // Report the failure in debug builds. Use the shared width
-                // estimate in release builds when the browser cannot measure.
-                // The next call measures again so a recovered context works.
-                debug_assert!(
-                    false,
-                    "CanvasPainter::measure_text_width: ctx.measure_text errored; \
-                     falling back to approx_text_width for {text:?} font={font_css:?}"
-                );
+                // The next call can measure again after the context recovers.
                 warn_once(
                     &MEASURE_WARN_EMITTED,
                     "iron-canvas: ctx.measure_text errored; using approx_text_width fallback \
@@ -224,8 +230,16 @@ impl Painter for CanvasPainter {
         self.ctx.save();
         self.ctx.set_stroke_style_str(color);
         self.ctx.set_line_width(style.width);
-        self.ctx.set_line_cap(cap_str(style.cap));
-        self.ctx.set_line_join(join_str(style.join));
+        self.ctx.set_line_cap(match style.cap {
+            LineCap::Butt => "butt",
+            LineCap::Round => "round",
+            LineCap::Square => "square",
+        });
+        self.ctx.set_line_join(match style.join {
+            LineJoin::Miter => "miter",
+            LineJoin::Round => "round",
+            LineJoin::Bevel => "bevel",
+        });
         self.ctx.set_miter_limit(style.miter_limit);
         let dash = js_sys::Array::from_iter(style.dash.iter().copied().map(JsValue::from_f64));
         let _ = self.ctx.set_line_dash(&dash);
@@ -279,31 +293,26 @@ impl Painter for CanvasPainter {
 
     fn stroke_hline(&self, span: Span, y: f64, color: &str, width: f64) {
         let y = snap_stroke_cross(y, width);
-        self.ctx.set_stroke_style_str(color);
-        self.ctx.set_line_width(width);
-        self.ctx.begin_path();
-        self.ctx.move_to(f64::from(span.from), y);
-        self.ctx.line_to(f64::from(span.to), y);
-        self.ctx.stroke();
+        self.stroke_segment(
+            PointF::new(f64::from(span.from), y),
+            PointF::new(f64::from(span.to), y),
+            color,
+            width,
+        );
     }
 
     fn stroke_vline(&self, x: f64, span: Span, color: &str, width: f64) {
         let x = snap_stroke_cross(x, width);
-        self.ctx.set_stroke_style_str(color);
-        self.ctx.set_line_width(width);
-        self.ctx.begin_path();
-        self.ctx.move_to(x, f64::from(span.from));
-        self.ctx.line_to(x, f64::from(span.to));
-        self.ctx.stroke();
+        self.stroke_segment(
+            PointF::new(x, f64::from(span.from)),
+            PointF::new(x, f64::from(span.to)),
+            color,
+            width,
+        );
     }
 
     fn stroke_text_hline(&self, x1: f64, x2: f64, y: f64, color: &str, width: f64) {
-        self.ctx.set_stroke_style_str(color);
-        self.ctx.set_line_width(width);
-        self.ctx.begin_path();
-        self.ctx.move_to(x1, y);
-        self.ctx.line_to(x2, y);
-        self.ctx.stroke();
+        self.stroke_segment(PointF::new(x1, y), PointF::new(x2, y), color, width);
     }
 
     fn push_clip(&self, rect: PixelRect) {
@@ -316,12 +325,10 @@ impl Painter for CanvasPainter {
     }
 
     fn pop_clip(&self) {
-        debug_assert!(
-            self.clip_depth.get() > 0,
-            "pop_clip without matching push_clip"
-        );
-        self.ctx.restore();
-        self.clip_depth.set(self.clip_depth.get() - 1);
+        if let Some(depth) = self.clip_depth.get().checked_sub(1) {
+            self.ctx.restore();
+            self.clip_depth.set(depth);
+        }
     }
 
     fn fill_text(
@@ -350,25 +357,12 @@ impl Painter for CanvasPainter {
     }
 
     fn apply_dpr_transform(&self, dpr: f64) {
-        // Both calls are spec-infallible for finite arguments, and `dpr` is
-        // already validated finite and positive by `CanvasMetrics::new`, so
-        // an `Err` here means the ctx is gone (lost context) rather than a
-        // caller error. Panicking would abort the whole wasm app mid-paint,
-        // so keep the frame alive and report the unscaled output once —
-        // the same discipline `measure_text_width` applies below.
-        let reset = self.ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-        if reset.and_then(|()| self.ctx.scale(dpr, dpr)).is_err() {
-            debug_assert!(
-                false,
-                "CanvasPainter::apply_dpr_transform: ctx rejected the DPR transform"
-            );
+        if self.set_dpr_transform(dpr).is_err() {
             warn_once(
                 &DPR_WARN_EMITTED,
-                "iron-canvas: ctx rejected the DPR transform; the frame paints unscaled \
-                 (subsequent rejections silenced)",
+                "iron-canvas: context rejected the scale transform",
             );
         }
-        self.ctx.set_image_smoothing_enabled(false);
     }
 
     fn reset_text_defaults(&self) {

@@ -1,17 +1,17 @@
 //! Spreadsheet overlay composition from owned, already prepared content.
 
 use crate::interaction::{AUTOFILL_HANDLE_PX, LAST_COLUMN, LAST_ROW};
-use crate::{SelectionKind, SelectionSnapshot};
+use crate::{SelectionArea, SelectionKind, SelectionSnapshot};
 use iron_canvas_core::{
     CanvasTheme, PixelRect, Point, Side,
-    geometry::{
-        constants::{DASHED_RECT_PATTERN, DEFAULT_MITER_LIMIT, STANDARD_BORDER_WIDTH},
-        path::{Path, PathCmd, PointF},
+    geometry::path::{Path, PathCmd, PointF},
+    painter::{
+        DASHED_RECT_PATTERN, DEFAULT_MITER_LIMIT, LineCap, LineJoin, STANDARD_BORDER_WIDTH,
+        StrokeStyle,
     },
-    painter::{LineCap, LineJoin, StrokeStyle},
     scene::{GridScene, SceneBuilder},
-    scene_geometry::GridRange,
-    theme::{FORMULA_REF_COLORS, FORMULA_REF_TINTS},
+    scene_geometry::{GridGeometry, GridRange, RangeFragment},
+    theme::FORMULA_REF_PALETTE,
 };
 use iron_canvas_ironcalc::{SheetIndex, WorksheetQueryData};
 
@@ -48,24 +48,24 @@ impl std::error::Error for FormulaRefColorError {}
 impl FormulaRefColor {
     /// Check an index against the palette length.
     pub fn new(index: usize) -> Result<Self, FormulaRefColorError> {
-        if index < FORMULA_REF_COLORS.len() {
+        if index < FORMULA_REF_PALETTE.len() {
             Ok(Self(index))
         } else {
             Err(FormulaRefColorError::OutOfRange {
                 index,
-                palette_len: FORMULA_REF_COLORS.len(),
+                palette_len: FORMULA_REF_PALETTE.len(),
             })
         }
     }
 
     /// Outline colour for this index.
     pub fn color(self) -> &'static str {
-        FORMULA_REF_COLORS[self.0]
+        FORMULA_REF_PALETTE[self.0].0
     }
 
     /// Fill tint for this index.
     pub fn tint(self) -> &'static str {
-        FORMULA_REF_TINTS[self.0]
+        FORMULA_REF_PALETTE[self.0].1
     }
 }
 
@@ -161,10 +161,9 @@ impl OverlayState {
         // have no visible outline and cannot become future gesture borders.
         for (index, area) in areas.iter().enumerate() {
             for fragment in geometry.fragments(area.range()) {
-                outline(
+                stroke_fragment(
                     &mut strokes,
-                    fragment.rect,
-                    fragment.edges,
+                    fragment,
                     &theme.selection_color,
                     active_index != Some(index),
                 );
@@ -172,24 +171,12 @@ impl OverlayState {
         }
         if let Some(range) = active_range {
             for fragment in geometry.fragments(range) {
-                outline(
-                    &mut strokes,
-                    fragment.rect,
-                    fragment.edges,
-                    &theme.selection_color,
-                    false,
-                );
+                stroke_fragment(&mut strokes, fragment, &theme.selection_color, false);
             }
         }
         for range in self.clipboard.into_iter().chain(self.autofill_preview) {
             for fragment in geometry.fragments(range) {
-                outline(
-                    &mut strokes,
-                    fragment.rect,
-                    fragment.edges,
-                    &theme.selection_color,
-                    true,
-                );
+                stroke_fragment(&mut strokes, fragment, &theme.selection_color, true);
             }
         }
         let mut formula = SceneBuilder::default();
@@ -199,20 +186,60 @@ impl OverlayState {
             }
             for fragment in geometry.fragments(reference.range) {
                 formula.rect_fill(fragment.rect, reference.color.tint());
-                outline(
-                    &mut formula,
-                    fragment.rect,
-                    fragment.edges,
-                    reference.color.color(),
-                    true,
-                );
+                stroke_fragment(&mut formula, fragment, reference.color.color(), true);
             }
         }
+        let mut header = SceneBuilder::default();
+        // Header strokes can still paint when their rectangles have zero size.
+        if geometry.origin.x > 0 || geometry.origin.y > 0 {
+            self.paint_headers(geometry, areas, theme, &mut header);
+        }
+
+        let autofill_range = selection.and_then(|snapshot| {
+            let range = snapshot.autofill_range()?;
+            if snapshot.active_target().kind() == SelectionKind::ActiveCell {
+                active_range
+            } else {
+                Some(range)
+            }
+        });
+        let mut autofill = SceneBuilder::default();
+        if let Some(range) = autofill_range.filter(|_| self.autofill_preview.is_none())
+            && range.last.row < LAST_ROW
+            && range.last.col < LAST_COLUMN
+            && let Some(rect) = geometry.autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
+        {
+            autofill.rect_fill(rect, &theme.selection_color);
+        }
+        let mut passes = Vec::with_capacity(5);
+        for pass in [
+            fills.finish(),
+            strokes.finish(),
+            formula.finish(),
+            header.finish(),
+            autofill.finish(),
+        ] {
+            if !pass.is_empty() {
+                passes.push(pass);
+            }
+        }
+        GridScene {
+            clip: geometry.bounds,
+            passes,
+        }
+    }
+
+    fn paint_headers(
+        &self,
+        geometry: &GridGeometry,
+        areas: &[SelectionArea],
+        theme: &CanvasTheme,
+        header: &mut SceneBuilder,
+    ) {
         // Header highlights stay clipped to their strips and preserve the labels.
         // A full-row selection highlights the row strip only. A full-column
         // selection highlights the column strip only. Cells and whole sheets keep
         // the covered row and column spans.
-        let mut header = SceneBuilder::default();
         let mut rows = Vec::new();
         let mut columns = Vec::new();
         let header_ranges = areas
@@ -268,48 +295,17 @@ impl OverlayState {
                 };
                 header.rect_fill(rect, &theme.selection_fill);
                 header.stroke_line(
-                    side.line(rect),
+                    rect.edge(side),
                     &theme.selection_color,
                     HEADER_SELECTION_STROKE_WIDTH,
                 );
             }
         }
-        let autofill_range = selection.and_then(|snapshot| {
-            let range = snapshot.autofill_range()?;
-            if snapshot.active_target().kind() == SelectionKind::ActiveCell {
-                active_range
-            } else {
-                Some(range)
-            }
-        });
-        let mut autofill = SceneBuilder::default();
-        if let Some(range) = autofill_range.filter(|_| self.autofill_preview.is_none())
-            && range.last.row < LAST_ROW
-            && range.last.col < LAST_COLUMN
-            && let Some(rect) = geometry.autofill_handle_rect(range, AUTOFILL_HANDLE_PX)
-        {
-            autofill.rect_fill(rect, &theme.selection_color);
-        }
-        let mut passes = Vec::with_capacity(5);
-        for pass in [
-            fills.finish(),
-            strokes.finish(),
-            formula.finish(),
-            header.finish(),
-            autofill.finish(),
-        ] {
-            if !pass.is_empty() {
-                passes.push(pass);
-            }
-        }
-        GridScene {
-            clip: geometry.bounds,
-            passes,
-        }
     }
 }
 
-fn outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &str, dashed: bool) {
+fn stroke_fragment(out: &mut SceneBuilder, fragment: RangeFragment, color: &str, dashed: bool) {
+    let rect = fragment.rect;
     if rect.width <= 1 || rect.height <= 1 {
         return;
     }
@@ -320,10 +316,15 @@ fn outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &st
     let bottom = f64::from(rect.bottom()) - 0.5;
     let mut cmds = Vec::with_capacity(8);
     for side in Side::ALL {
-        if !edges[side.index()] {
+        if !fragment.edges[side.index()] {
             continue;
         }
-        let (from, to) = side_segment(side, x, y, right, bottom);
+        let (from, to) = match side {
+            Side::Left => (PointF::new(x, bottom), PointF::new(x, y)),
+            Side::Top => (PointF::new(x, y), PointF::new(right, y)),
+            Side::Right => (PointF::new(right, y), PointF::new(right, bottom)),
+            Side::Bottom => (PointF::new(right, bottom), PointF::new(x, bottom)),
+        };
         cmds.extend([PathCmd::Move(from), PathCmd::Line(to)]);
     }
     out.stroke_path(
@@ -343,16 +344,6 @@ fn outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &st
     );
 }
 
-/// Endpoints of one side of the half-pixel-inset outline.
-fn side_segment(side: Side, x: f64, y: f64, right: f64, bottom: f64) -> (PointF, PointF) {
-    match side {
-        Side::Left => (PointF::new(x, bottom), PointF::new(x, y)),
-        Side::Top => (PointF::new(x, y), PointF::new(right, y)),
-        Side::Right => (PointF::new(right, y), PointF::new(right, bottom)),
-        Side::Bottom => (PointF::new(right, bottom), PointF::new(x, bottom)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,15 +351,15 @@ mod tests {
     #[test]
     fn formula_ref_colors_accept_the_palette_and_reject_beyond_it() {
         assert!(FormulaRefColor::new(0).is_ok());
-        let last = FORMULA_REF_COLORS.len() - 1;
+        let last = FORMULA_REF_PALETTE.len() - 1;
         let color = FormulaRefColor::new(last).expect("last palette index");
-        assert_eq!(color.color(), FORMULA_REF_COLORS[last]);
-        assert_eq!(color.tint(), FORMULA_REF_TINTS[last]);
+        assert_eq!(color.color(), FORMULA_REF_PALETTE[last].0);
+        assert_eq!(color.tint(), FORMULA_REF_PALETTE[last].1);
         assert_eq!(
-            FormulaRefColor::new(FORMULA_REF_COLORS.len()),
+            FormulaRefColor::new(FORMULA_REF_PALETTE.len()),
             Err(FormulaRefColorError::OutOfRange {
-                index: FORMULA_REF_COLORS.len(),
-                palette_len: FORMULA_REF_COLORS.len(),
+                index: FORMULA_REF_PALETTE.len(),
+                palette_len: FORMULA_REF_PALETTE.len(),
             })
         );
     }

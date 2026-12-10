@@ -1,10 +1,10 @@
 //! Single-page PDF assembly from a populated content stream.
 //!
-//! The page-open CTM `1 0 0 -1 0 H cm` flips the painter's Y-down coords
-//! into PDF Y-up user space. It is emitted here, once per document, rather
-//! than once per paint call.
+//! The page transform maps the top-left corner of the scene clip to the top-left
+//! corner of the PDF page. Scene y increases downwards. PDF y increases upwards.
 
 use super::doc::{ContentStream, PdfDocument};
+use iron_canvas_core::Point;
 
 /// PDF document assembly. A unit type: [`Self::build_document`] is the
 /// only entry point, and it works from a stream the caller already owns.
@@ -21,9 +21,13 @@ impl PdfSurface {
         shadings: &[(String, String)],
         width: u32,
         height: u32,
+        origin: Point,
     ) -> Vec<u8> {
         let mut page_stream = ContentStream::new();
-        page_stream.write(format!("1 0 0 -1 0 {height} cm\n").as_bytes());
+        // Map (origin.x, origin.y) to (0, height). Widen before negating i32::MIN.
+        let tx = -i64::from(origin.x);
+        let ty = i64::from(origin.y) + i64::from(height);
+        page_stream.write(format!("1 0 0 -1 {tx} {ty} cm\n").as_bytes());
         page_stream.write(stream.bytes());
 
         // Object numbering matches the smoke-test layout:

@@ -16,10 +16,10 @@ use crate::{
 };
 use iron_canvas_core::{
     PixelRect, Point,
-    painter::{TextAlign, TextMetrics},
+    painter::TextMetrics,
     text_layout::{
-        CELL_PADDING, LINE_HEIGHT_FACTOR, TEXT_V_INSET_PX, TextLayoutOptions, TextLine,
-        TextVerticalAlign, layout_text_into, layout_text_lines_into,
+        CELL_PADDING, LINE_HEIGHT_FACTOR, TEXT_V_INSET_PX, TextFont, TextLine,
+        layout_text_lines_into,
     },
 };
 use ironcalc_base::UserModel;
@@ -30,10 +30,6 @@ pub const FIT_PADDING: f64 = 2.0 * CELL_PADDING;
 /// Floor so an auto-fit never collapses a row or column to a sliver.
 const MIN_EXTENT: f64 = 5.0;
 
-/// Vertical extent used when only the line count matters. The wrap width
-/// decides that, so this value cannot change the result.
-const UNMEASURED_HEIGHT: i32 = 1_000_000;
-
 /// Upper bound on cells scanned per auto-fit.
 pub const FIT_SCAN_CAP: i32 = 20_000;
 
@@ -41,7 +37,7 @@ pub const FIT_SCAN_CAP: i32 = 20_000;
 /// span; these are failed reads, which a host must not treat as "no content".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoFitError {
-    /// No committed frame, so the sheet is unknown.
+    /// There is no committed frame, or its sheet is missing from the workbook.
     Sheet,
     /// A column width could not be read as a valid slot extent.
     ColumnExtent,
@@ -58,7 +54,7 @@ pub enum AutoFitError {
 impl std::fmt::Display for AutoFitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
-            Self::Sheet => "no sheet is committed to measure",
+            Self::Sheet => "the committed sheet is unavailable for measurement",
             Self::ColumnExtent => "a column width could not be read as a valid extent",
             Self::RowExtent => "a row height could not be read as a valid extent",
             Self::MergedCells => "merged-cell metadata could not be read",
@@ -202,27 +198,15 @@ pub fn fit_height(
         }
         let width = width.max(1);
         let size = f64::from(style.font.sz);
-        let bounds = PixelRect {
-            top_left: iron_canvas_core::Point { x: 0, y: 0 },
-            width,
-            height: UNMEASURED_HEIGHT,
-        };
         let css = font_css(style);
-        let options = TextLayoutOptions {
-            bounds,
-            clip: bounds,
-            font_size_px: size,
-            horizontal: TextAlign::Start,
-            vertical: TextVerticalAlign::Top,
-            wrap: style.alignment.as_ref().is_some_and(|a| a.wrap_text),
-            horizontal_padding: CELL_PADDING,
-            vertical_inset: TEXT_V_INSET_PX,
-            line_height_factor: LINE_HEIGHT_FACTOR,
-            approx_char_width: size,
-        };
-        let line_metrics = options.line_metrics(metrics, &css);
-        lines.clear();
-        layout_text_into(metrics, line_metrics, &css, &text, options, &mut lines);
+        let font = TextFont::new(metrics, &css, size);
+        let line_metrics = font.line_metrics(LINE_HEIGHT_FACTOR);
+        font.wrap_into(
+            &text,
+            style.alignment.as_ref().is_some_and(|a| a.wrap_text),
+            f64::from(width) - 2.0 * CELL_PADDING,
+            &mut lines,
+        );
         let height = line_metrics.block_height(lines.len(), TEXT_V_INSET_PX);
         if height > max_height {
             max_height = height;

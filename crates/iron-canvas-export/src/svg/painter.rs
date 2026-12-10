@@ -10,10 +10,10 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::mem;
 
-use iron_canvas_core::geometry::constants::DASHED_RECT_PATTERN;
-use iron_canvas_core::geometry::path::{Path, PathCmd, PointF, arc_segments};
+use iron_canvas_core::geometry::path::{Path, PathCmd, PointF};
 use iron_canvas_core::geometry::pixel_rect::PixelRect;
-use iron_canvas_core::geometry::prim::{Line, Span};
+use iron_canvas_core::geometry::prim::{Line, Point, Span};
+use iron_canvas_core::painter::DASHED_RECT_PATTERN;
 use iron_canvas_core::painter::{
     FontMetrics, GroupClass, LineCap, LineJoin, Painter, StrokeStyle, TextAlign, TextBaseline,
     TextMetrics, parse_font_size_px,
@@ -60,6 +60,11 @@ impl SvgPainter {
     /// `Rc` can finish without unwrapping.
     /// Asserts clip and group balance.
     pub fn finish(&self) -> String {
+        self.finish_at(Point::default())
+    }
+
+    /// Use the scene coordinates at the top-left corner of the page.
+    pub(super) fn finish_at(&self, origin: Point) -> String {
         debug_assert_eq!(
             self.clip_depth.get(),
             0,
@@ -97,8 +102,8 @@ impl SvgPainter {
         let mut out = String::with_capacity(defs.len() + body.len() + 256);
         let _ = write!(
             out,
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">",
-            attr_w, attr_h, self.width, self.height
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"{} {} {} {}\" style=\"font-kerning:normal\">",
+            attr_w, attr_h, origin.x, origin.y, self.width, self.height
         );
         if !defs.is_empty() {
             out.push_str("<defs>");
@@ -116,10 +121,8 @@ impl TextMetrics for SvgPainter {
         Some(metrics::inter_font_metrics(parse_font_size_px(font_css)))
     }
 
-    // Export always renders (and now always emits) the bundled Inter font —
-    // see `fill_text` — so wrap math must measure that same font, not the
-    // cell's declared family. `metrics::inter_advance_width` is the real
-    // glyph-advance sum; unmapped glyphs fall back to the flat estimate.
+    // Use the embedded face for every cell family. Measure the complete run
+    // so the line breaker includes the spacing between adjacent letters.
     fn measure_text_width(&self, text: &str, font_css: &str) -> f64 {
         let size = parse_font_size_px(font_css);
         metrics::inter_advance_width(text, size)
@@ -182,7 +185,7 @@ fn write_path_d(path: &Path<'_>, out: &mut String) {
                 }
                 // A full turn has start == end, which one `A` cannot express;
                 // split into at most half-turn segments.
-                arc_segments(*spec, std::f64::consts::PI, |start, sweep| {
+                spec.for_each_segment(std::f64::consts::PI, |start, sweep| {
                     let end = spec.point_at(start + sweep);
                     let large = u8::from(sweep.abs() > std::f64::consts::PI);
                     let sweep_flag = u8::from(sweep > 0.0);

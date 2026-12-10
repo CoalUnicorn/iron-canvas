@@ -316,6 +316,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "css-color"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42aaeae719fd78ce501d77c6cdf01f7e96f26bcd5617a4903a1c2b97e388543a"
+
+[[package]]
 name = "csv"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -764,6 +770,7 @@ dependencies = [
  "ironcalc",
  "ironcalc_base",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
 ]
@@ -783,6 +790,7 @@ name = "iron-canvas-core"
 version = "0.1.0-beta.2"
 dependencies = [
  "serde",
+ "serde_json",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
@@ -796,6 +804,7 @@ dependencies = [
  "iron-canvas-ironcalc",
  "ironcalc",
  "ironcalc_base",
+ "roxmltree",
  "ttf-parser",
 ]
 
@@ -815,6 +824,7 @@ name = "iron-canvas-native"
 version = "0.1.0-beta.2"
 dependencies = [
  "cairo-rs",
+ "css-color",
  "iron-canvas-core",
  "pango",
  "pangocairo",
@@ -1178,6 +1188,15 @@ name = "regex-syntax"
 version = "0.8.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
+
+[[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rustc_version"

@@ -108,16 +108,6 @@ fn distance(axis: &RunAxis, window: ScrollAxisWindow, first: i32, offset: i32) -
     (axis.extent_before(first) - axis.extent_before(window.first) + i64::from(offset)).max(0)
 }
 
-fn located(axis: &RunAxis, window: ScrollAxisWindow, distance: i64) -> AxisScroll {
-    match axis.locate(distance, window) {
-        Some((first, offset)) => AxisScroll { first, offset },
-        None => AxisScroll {
-            first: window.first,
-            offset: 0,
-        },
-    }
-}
-
 /// Split a fractional delta into a whole-pixel part and a signed remainder.
 /// An extreme finite value clamps to the reachable distance and clears its
 /// remainder so reverse movement responds at once.
@@ -590,7 +580,7 @@ fn reveal_axis(
     } else {
         target_end - pane
     };
-    Ok(located(axis, window, next.clamp(0, max)))
+    Ok(window.position_at_distance(next.clamp(0, max), axis))
 }
 
 #[cfg(test)]

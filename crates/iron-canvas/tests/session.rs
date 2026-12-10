@@ -9,7 +9,7 @@ use iron_canvas_core::{
     scene_geometry::{GridRange, GridResize},
 };
 use iron_canvas_export::SvgSceneBackend;
-use iron_canvas_ironcalc::WorksheetViewport;
+use iron_canvas_ironcalc::{WorksheetViewport, autofit::AutoFitError};
 use ironcalc_base::UserModel;
 use std::rc::{Rc, Weak};
 
@@ -29,7 +29,7 @@ impl TextMetrics for CountingMetricsBackend {
 }
 impl RenderBackend for CountingMetricsBackend {
     type StagedFrame = String;
-    type Error = std::convert::Infallible;
+    type Error = <SvgSceneBackend as RenderBackend>::Error;
     fn metrics(&self) -> &dyn TextMetrics {
         self
     }
@@ -93,6 +93,90 @@ fn request() -> RenderRequest {
         theme: CanvasTheme::light(),
         overlays: Default::default(),
     }
+}
+
+#[test]
+fn external_presentation_publishes_only_the_current_candidate() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.set_user_input(0, 1, 1, "before").unwrap();
+    let mut session = CanvasSession::new(FailingBackend {
+        svg: SvgSceneBackend::new(),
+        fail_stage: false,
+        fail_commit: false,
+        stages: 0,
+        grid_passes: Vec::new(),
+        overlay_passes: Vec::new(),
+    });
+    let mut request = request();
+    session.render(&workbook, &request).unwrap();
+    let old = session.committed_frame().cloned();
+
+    workbook.set_user_input(0, 1, 1, "after").unwrap();
+    request.revision.revision += 1;
+    let failed = session.prepare_frame(&workbook, &request).unwrap();
+    let stale = session.prepare_frame(&workbook, &request).unwrap();
+    let candidate = session.prepare_frame(&workbook, &request).unwrap();
+    assert_eq!(session.committed_frame(), old.as_ref());
+    assert!(matches!(
+        session.present_external_frame(failed, |_| Err("presentation failed")),
+        Err(RenderError::Backend("presentation failed"))
+    ));
+    assert_eq!(session.committed_frame(), old.as_ref());
+    session
+        .present_external_frame(candidate, |_| Ok(()))
+        .unwrap();
+    assert!(matches!(
+        session.present_external_frame(stale, |_| panic!("stale candidate presented")),
+        Err(RenderError::StaleCandidate)
+    ));
+    assert_eq!(
+        session.committed_frame().unwrap().revision,
+        request.revision
+    );
+
+    session.invalidate_output();
+    let fallback = session.prepare_frame(&workbook, &request).unwrap();
+    assert!(fallback.layers().is_some());
+    assert!(session.render_prepared(fallback).unwrap().grid_reused);
+    assert!(session.backend().svg.document().unwrap().contains("after"));
+}
+
+#[test]
+fn font_invalidation_rejects_a_candidate_before_presentation() {
+    let workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let candidate = session.prepare_frame(&workbook, &request()).unwrap();
+    session.invalidate_grid();
+    assert!(matches!(
+        session.present_external_frame(candidate, |_| panic!("invalidated candidate presented")),
+        Err(RenderError::StaleCandidate)
+    ));
+    assert!(session.committed_frame().is_none());
+}
+
+#[test]
+fn sheet_reorder_at_the_same_index_prepares_a_new_grid() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.new_sheet().unwrap();
+    workbook.set_user_input(0, 1, 1, "first sheet").unwrap();
+    workbook.set_user_input(1, 1, 1, "second sheet").unwrap();
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let request = request();
+    session.render(&workbook, &request).unwrap();
+    let first_sheet = session.committed_frame().unwrap().sheet_id;
+
+    workbook.move_sheet(0, 1).unwrap();
+    let candidate = session.prepare_frame(&workbook, &request).unwrap();
+    assert_ne!(candidate.frame().sheet_id, first_sheet);
+    assert_eq!(candidate.layers().unwrap().1, FrameChange::Full);
+    session.render_prepared(candidate).unwrap();
+    assert!(
+        session
+            .backend()
+            .document()
+            .unwrap()
+            .contains("second sheet")
+    );
 }
 #[test]
 fn errors_preserve_visible_svg_and_queries_and_release_overlay_commands() {
@@ -232,6 +316,65 @@ fn unchanged_requests_reuse_the_retained_grid_layer() {
     // An identical request stages nothing.
     assert_eq!(session.backend().stages, 1);
     assert_eq!(session.backend().svg.document().unwrap(), warmed);
+}
+
+#[test]
+fn header_changes_publish_with_the_grid() {
+    let workbook = UserModel::new_empty("headers", "en", "UTC", "en").unwrap();
+    let mut session = CanvasSession::new(FailingBackend {
+        svg: SvgSceneBackend::new(),
+        fail_stage: false,
+        fail_commit: false,
+        stages: 0,
+        grid_passes: Vec::new(),
+        overlay_passes: Vec::new(),
+    });
+    let mut request = request();
+    session.render(&workbook, &request).unwrap();
+    let visible_rect = session.cell_rect(1, 1).unwrap();
+    let visible_svg = session.backend().svg.document().unwrap().to_owned();
+    let stale = session.prepare_frame(&workbook, &request).unwrap();
+
+    session.set_show_headers(false);
+    assert!(matches!(
+        session.render_prepared(stale),
+        Err(RenderError::StaleCandidate)
+    ));
+    session.backend_mut().fail_commit = true;
+    assert!(matches!(
+        session.render(&workbook, &request),
+        Err(RenderError::Backend("commit"))
+    ));
+    assert_eq!(session.cell_rect(1, 1), Some(visible_rect));
+    assert_eq!(session.backend().svg.document().unwrap(), visible_svg);
+
+    session.backend_mut().fail_commit = false;
+    let hidden = session.prepare_frame(&workbook, &request).unwrap();
+    assert!(matches!(hidden.layers(), Some((_, FrameChange::Full))));
+    session.render_prepared(hidden).unwrap();
+    assert_eq!(
+        session.cell_rect(1, 1).unwrap().top_left,
+        Point { x: 0, y: 0 }
+    );
+
+    request.overlays.clipboard = Some(GridRange {
+        first: CellCoord { row: 1, col: 2 },
+        last: CellCoord { row: 2, col: 2 },
+    });
+    let overlay = session.prepare_frame(&workbook, &request).unwrap();
+    assert!(matches!(
+        overlay.layers(),
+        Some((_, FrameChange::OverlayOnly))
+    ));
+    session.render_prepared(overlay).unwrap();
+
+    session.set_show_headers(true);
+    request.overlays.clipboard = None;
+    let restored = session.prepare_frame(&workbook, &request).unwrap();
+    assert!(matches!(restored.layers(), Some((_, FrameChange::Full))));
+    session.render_prepared(restored).unwrap();
+    assert_eq!(session.cell_rect(1, 1), Some(visible_rect));
+    assert_eq!(session.backend().svg.document().unwrap(), visible_svg);
 }
 
 #[test]
@@ -480,6 +623,94 @@ fn committed_frame_exposes_cell_rects_scroll_pane_and_autofill_handle() {
 }
 
 #[test]
+fn scroll_to_show_realigns_a_partly_hidden_first_cell() {
+    let workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut request = request();
+    for (offset_x, offset_y) in [(5, 0), (0, 5), (5, 5)] {
+        request.viewport.scroll.offset_x = offset_x;
+        request.viewport.scroll.offset_y = offset_y;
+        session.render(&workbook, &request).unwrap();
+        let pane = session.scroll_pane_rect().unwrap();
+        let cell = session.cell_rect(1, 1).unwrap();
+        assert_eq!(pane.left() - cell.left(), offset_x);
+        assert_eq!(pane.top() - cell.top(), offset_y);
+        let (row, col) = session.scroll_to_show(&workbook, 1, 1).unwrap();
+        assert_eq!((row, col), (1, 1));
+
+        let mut aligned = request.clone();
+        aligned.viewport.scroll = iron_canvas_core::ScrollPosition::aligned(CellCoord { row, col });
+        session.render(&workbook, &aligned).unwrap();
+        assert_eq!(session.scroll_to_show(&workbook, 1, 1), None);
+    }
+}
+
+#[test]
+fn scroll_to_show_keeps_a_cell_visible_at_the_trailing_edge() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.set_rows_height(0, 1, 3, 24.0).unwrap();
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    let mut request = request();
+    request.viewport.height = 65;
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.scroll_to_show(&workbook, 2, 1), Some((2, 1)));
+
+    request.viewport.scroll.offset_y = 8;
+    session.render(&workbook, &request).unwrap();
+    let pane = session.scroll_pane_rect().unwrap();
+    let cell = session.cell_rect(2, 1).unwrap();
+    assert!(cell.top() >= pane.top() && cell.bottom() <= pane.bottom());
+    assert_eq!(session.scroll_to_show(&workbook, 2, 1), None);
+
+    // Realigning the clipped column also clears the row offset.
+    request.viewport.scroll.offset_x = 5;
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.scroll_to_show(&workbook, 2, 1), Some((2, 1)));
+}
+
+#[test]
+fn live_measurements_follow_the_committed_sheet_after_reorder() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.set_user_input(0, 1, 1, "Measured text").unwrap();
+    workbook.set_rows_height(0, 1, 60, 8.0).unwrap();
+    workbook.new_sheet().unwrap();
+
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    session.render(&workbook, &request()).unwrap();
+    let width = session.fit_column_width(&workbook, 1, 1, 1).unwrap();
+    let height = session.fit_row_height(&workbook, 1, 1, 1).unwrap();
+    let origin = session.scroll_to_show(&workbook, 60, 1).unwrap();
+    assert!(width.is_some());
+    assert!(height.is_some());
+
+    workbook.move_sheet(0, 1).unwrap();
+    assert_eq!(session.fit_column_width(&workbook, 1, 1, 1), Ok(width));
+    assert_eq!(session.fit_row_height(&workbook, 1, 1, 1), Ok(height));
+    assert_eq!(session.scroll_to_show(&workbook, 60, 1), Some(origin));
+}
+
+#[test]
+fn live_measurements_fail_after_deleting_the_committed_sheet() {
+    let mut workbook = UserModel::new_empty("test", "en", "UTC", "en").unwrap();
+    workbook.new_sheet().unwrap();
+    workbook.set_user_input(1, 1, 1, "Other sheet").unwrap();
+
+    let mut session = CanvasSession::new(SvgSceneBackend::new());
+    session.render(&workbook, &request()).unwrap();
+    workbook.delete_sheet(0).unwrap();
+
+    assert_eq!(
+        session.fit_column_width(&workbook, 1, 1, 1),
+        Err(AutoFitError::Sheet)
+    );
+    assert_eq!(
+        session.fit_row_height(&workbook, 1, 1, 1),
+        Err(AutoFitError::Sheet)
+    );
+    assert_eq!(session.scroll_to_show(&workbook, 60, 1), None);
+}
+
+#[test]
 fn row_header_width_is_measured_once_per_session() {
     let workbook = UserModel::new_empty("header", "en", "UTC", "en").unwrap();
     let mut session = CanvasSession::new(CountingMetricsBackend {
@@ -487,9 +718,27 @@ fn row_header_width_is_measured_once_per_session() {
         measurements: std::cell::Cell::new(0),
     });
     let mut request = request();
+    session.set_show_headers(false);
+    session
+        .scrollable_pane(
+            &workbook,
+            request.sheet,
+            request.viewport.width,
+            request.viewport.height,
+        )
+        .unwrap();
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.backend().measurements.get(), 0);
+
+    session.set_show_headers(true);
     session.render(&workbook, &request).unwrap();
     // A new viewport prepares again but reuses the measured label width.
     request.viewport = WorksheetViewport::aligned(CellCoord { row: 1, col: 1 }, 220, 90);
+    session.render(&workbook, &request).unwrap();
+    assert_eq!(session.backend().measurements.get(), 1);
+    session.set_show_headers(false);
+    session.render(&workbook, &request).unwrap();
+    session.set_show_headers(true);
     session.render(&workbook, &request).unwrap();
     assert_eq!(session.backend().measurements.get(), 1);
     // A font or display-scale change must measure the new width.

@@ -91,5 +91,8 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: |
+          # The test runner can select Firefox when both drivers are on PATH.
+          export CHROMEDRIVER="$(command -v chromedriver)"
+          test -x "$CHROMEDRIVER"
           cargo +stable test -p iron-canvas --target wasm32-unknown-unknown --test cf_fixture_canvas2d --test painter_state_canvas2d --locked
           cargo +stable test -p iron-canvas-wasm --target wasm32-unknown-unknown --lib --locked

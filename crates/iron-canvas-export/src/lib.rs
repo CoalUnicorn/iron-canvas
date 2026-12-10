@@ -22,3 +22,15 @@ pub mod pdf;
 
 #[cfg(feature = "pdf")]
 pub use pdf::{PdfDocument, PdfPainter, PdfSceneBackend};
+
+#[cfg(any(feature = "svg", feature = "pdf"))]
+use iron_canvas_core::scene::{FrameScene, GridScene, SceneClipError};
+
+#[cfg(any(feature = "svg", feature = "pdf"))]
+fn checked_combined_scene(frame: &FrameScene<'_>) -> Result<GridScene, SceneClipError> {
+    // Combining can discard an off-page overlay or let a clip span the two layers.
+    // Check each original layer while its command boundaries are still available.
+    frame.grid.validate_clips()?;
+    frame.overlay.validate_clips()?;
+    Ok(frame.combined())
+}
