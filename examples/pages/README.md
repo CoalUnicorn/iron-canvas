@@ -13,9 +13,6 @@ show the still image. Select the image to open the current preview at full size.
 | [Wordle](../wordle-web/README.md) | `Wordle!B4:K15` | Four sample guesses, the result, and the worksheet keyboard |
 | [Doom](../doom-web/README.md) | `Screen!A1:CW62` | The first game frame and a short walk through the maze |
 
-Each publish workflow includes both previews. Each workflow adds a play
-link for its own game. Both workflows use the same GitHub Pages site.
-The last deployment determines which game visitors can play.
 
 ## Update the previews
 
@@ -38,13 +35,13 @@ edges clean at thumbnail size.
 
 Open `examples/pages/index.html` in a browser to inspect both previews.
 
-To check a play link, first build the web example. Run these commands
+To check both play links, first build both web examples. Use the public
+URL `/iron-canvas/doom/` for the Trunk build. Run these commands
 from the repository root. Use an empty output directory.
 
 ```sh
-bash examples/pages/assemble.sh wordle target/gallery/iron-canvas
+bash examples/pages/assemble.sh both target/gallery/iron-canvas
 python3 -m http.server --directory target/gallery
 ```
 
-Open `http://localhost:8000/iron-canvas/`. For Doom, use the public URL
-`/iron-canvas/doom/` for the Trunk build. Pass `doom` to the assembly script.
+Open `http://localhost:8000/iron-canvas/`.

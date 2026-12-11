@@ -1,17 +1,25 @@
-name: Publish worksheet examples
+name: Wordle worksheet
 
 on:
   workflow_dispatch:
-
-concurrency:
-  group: github-pages
-  cancel-in-progress: false
+  pull_request:
+    paths:
+      - '.github/workflows/wordle-pages.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'bindings/wasm/**'
+      - 'crates/**'
+      - 'examples/pages/**'
+      - 'examples/wordle-web/**'
+      - 'examples/doom-web/assets/Doom.xlsx'
 
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
+      pages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,18 +35,39 @@ jobs:
           cargo +stable install wasm-pack --version 0.15.0 --locked
       - name: Build the worksheet
         working-directory: examples/wordle-web
+        env:
+          RUSTUP_TOOLCHAIN: stable
         run: |
           npm ci
           npm run build
+      - uses: actions/configure-pages@v5
+        id: pages
+        if: github.event_name == 'workflow_dispatch'
+      - name: Build Doom for the published gallery
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: examples/doom-web
+        env:
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo install trunk --version 0.22.1 --locked
+          trunk build --release --locked --public-url "${PAGES_BASE_PATH%/}/doom/"
       - name: Assemble the Pages site
-        run: bash examples/pages/assemble.sh wordle _site
+        env:
+          GAMES: ${{ github.event_name == 'workflow_dispatch' && 'both' || 'wordle' }}
+        run: bash examples/pages/assemble.sh "$GAMES" _site
       - uses: actions/upload-pages-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           path: _site
 
   deploy:
+    if: github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-24.04
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write

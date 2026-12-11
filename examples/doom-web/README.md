@@ -54,5 +54,5 @@ trunk build --release --locked --public-url /iron-canvas/doom/
 
 Serve the contents of `dist/` at that path. The worker includes the
 [game workbook](assets/Doom.xlsx). The site needs only a static HTTP server.
-The **Publish Doom worksheet** workflow builds and publishes this site
+The **Doom worksheet** workflow builds and publishes this site
 when you run it from GitHub Actions.
