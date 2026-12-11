@@ -40,7 +40,7 @@
             </a>
             <div class="caption">
               <span><i aria-hidden="true"></i>wordle.xlsx</span>
-              <label class="motion"><input type="checkbox"> Animate preview</label>
+              <label class="motion"><input type="checkbox" aria-label="Animate Wordle preview"> Animate preview</label>
               <span>B4:K15</span>
             </div>
           </div>
@@ -51,13 +51,21 @@
           </div>
         </article>
         <article>
-          <a class="plate doom" href="./previews/doom.svg" aria-label="Open the full Doom SVG preview">
-            <span class="drawing">
-              <img src="./previews/doom.svg" alt="Green walls and a map in the corner of the Doom worksheet." width="1381" height="790">
+          <div class="plate doom">
+            <a class="drawing still" href="./previews/doom.svg" aria-label="Open the full Doom SVG preview">
+              <img src="./previews/doom-thumbnail.png" alt="Green walls and a map in the corner of the Doom worksheet." width="1381" height="790">
               <span class="expand" aria-hidden="true">⤢</span>
-            </span>
-            <span class="caption"><span><i aria-hidden="true"></i>Doom.xlsx</span><span>A1:CW62</span></span>
-          </a>
+            </a>
+            <a class="drawing animated" href="./previews/doom-animated.svg" aria-label="Open the full animated Doom SVG preview">
+              <img src="./previews/doom-animated.svg" alt="The view moves forward, turns right, then returns through the maze." width="1381" height="790" loading="lazy">
+              <span class="expand" aria-hidden="true">⤢</span>
+            </a>
+            <div class="caption">
+              <span><i aria-hidden="true"></i>Doom.xlsx</span>
+              <label class="motion"><input type="checkbox" aria-label="Animate Doom preview"> Animate preview</label>
+              <span>A1:CW62</span>
+            </div>
+          </div>
           <div class="details">
             <h2>Doom</h2>
             <p>Explore a maze in first person. Each cell on the Screen worksheet draws part of the view.</p>

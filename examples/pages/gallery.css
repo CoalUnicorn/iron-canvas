@@ -60,10 +60,11 @@ h1 em { color: var(--green); }
   --plate: #1b3332;
   --plate-ink: #d2dfc9;
   --edge: #344f49;
-  --grid: #c3e1ba13;
 }
 .drawing {
   position: relative;
+  color: inherit;
+  text-decoration: none;
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
@@ -75,11 +76,6 @@ h1 em { color: var(--green); }
   background-image: radial-gradient(var(--grid) 1.2px, transparent 1.2px);
   background-size: 12px 12px;
 }
-.doom .drawing {
-  background-image: linear-gradient(var(--grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-  background-size: 20px 20px;
-}
 .drawing img {
   display: block;
   width: auto;
@@ -89,10 +85,9 @@ h1 em { color: var(--green); }
   border: 1px solid var(--edge);
   background: white;
 }
-.wordle .drawing { color: inherit; text-decoration: none; }
-.wordle .animated, .wordle:has(.motion input:checked) .still { display: none; }
-.wordle:has(.motion input:checked) .animated { display: grid; }
-.wordle .drawing:focus-visible { outline-offset: -4px; }
+.animated, .plate:has(.motion input:checked) .still { display: none; }
+.plate:has(.motion input:checked) .animated { display: grid; }
+.drawing:focus-visible { outline-offset: -4px; }
 .motion {
   display: inline-flex;
   align-items: center;
