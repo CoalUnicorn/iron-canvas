@@ -5,7 +5,7 @@
 //! before the session publishes it.
 //!
 //! A frame has two layers. The grid layer holds persistent worksheet content.
-//! The overlay layer holds transient selection, clipboard, and formula paint.
+//! The overlay layer holds transient selection, clipboard, formula references, and range marks.
 //! The session keeps the grid layer until one of its inputs changes, so an
 //! overlay-only change prepares and draws no worksheet content.
 
@@ -27,7 +27,8 @@ pub use iron_canvas_ironcalc::{
     SelectionOperation, SelectionSnapshot, SelectionTarget, SheetId, SheetIndex, SheetRef,
 };
 pub use overlays::{
-    FormulaOverlay, FormulaRefColor, FormulaRefColorError, OverlayError, OverlayState,
+    FormulaOverlay, FormulaRefColor, FormulaRefColorError, OverlayError, OverlayState, RangeMark,
+    RangeMarkError, RangeMarkStyle,
 };
 pub use session::{
     CanvasSession, CommittedFrame, FrameCandidate, RenderError, RenderOutcome, RenderRequest,

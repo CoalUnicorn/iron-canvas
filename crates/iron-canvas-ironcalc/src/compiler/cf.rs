@@ -13,8 +13,7 @@ use ironcalc_base::{
     cf_types::{ExtendedStyle, Icon},
 };
 
-use super::glyphs::{self as cf, GlyphDef, GlyphPart};
-use iron_canvas_core::shape::place::Placement;
+use iron_canvas_core::shape::glyphs::{self, GlyphDef, TriangleStyle};
 
 /// Resolved icon decoration with the engine-selected glyph and an owned color.
 #[derive(Debug, Clone, PartialEq)]
@@ -243,6 +242,17 @@ impl GlyphSlot {
         }
     }
 
+    fn rect(self) -> PixelRect {
+        PixelRect {
+            top_left: Point {
+                x: self.left,
+                y: self.top,
+            },
+            width: self.size,
+            height: self.size,
+        }
+    }
+
     /// The same slot shifted right by `index` glyph widths.
     fn nth(self, index: i32) -> Self {
         Self {
@@ -341,53 +351,36 @@ impl CfDataBarPaint {
     }
 }
 
-impl GlyphDef {
-    /// The shared unit-box definition for an icon glyph.
-    ///
-    /// Select an icon definition from [`super::glyphs`]. Each backend draws
-    /// the same vector geometry.
-    ///
-    /// Crate-visible for the glyph capacity tests.
-    pub(crate) fn for_icon(glyph: Icon) -> Self {
-        match glyph {
-            Icon::ArrowUp => GlyphDef::arrow(-FRAC_PI_2),
-            Icon::ArrowRight => GlyphDef::arrow(0.0),
-            Icon::ArrowDown => GlyphDef::arrow(FRAC_PI_2),
-            Icon::ArrowAngleUp => GlyphDef::arrow(-FRAC_PI_4),
-            Icon::ArrowAngleDown => GlyphDef::arrow(FRAC_PI_4),
-            Icon::Circle => cf::CIRCLE,
-            Icon::TriangleUp => GlyphDef::triangle(cf::TriangleStyle::Chevron, 0.0),
-            Icon::TriangleDown => GlyphDef::triangle(cf::TriangleStyle::Chevron, PI),
-            Icon::TriangleUpFilled => GlyphDef::triangle(cf::TriangleStyle::Filled, 0.0),
-            Icon::TriangleDownFilled => GlyphDef::triangle(cf::TriangleStyle::Filled, PI),
-            Icon::FlatRectangle => cf::FLAT_RECTANGLE,
-            Icon::Rhombus => cf::RHOMBUS,
-            Icon::Flag => cf::FLAG,
-            Icon::Check => cf::CHECK,
-            Icon::Cross => cf::CROSS,
-            Icon::Exclamation => cf::EXCLAMATION,
-            Icon::Star => cf::STAR,
-            Icon::Heart => cf::HEART,
-            Icon::ThumbsUp => cf::THUMBS_UP,
-            Icon::ThumbsDown => cf::THUMBS_DOWN,
-        }
-    }
-
-    /// Rating glyph definition. Ratings reuse the icon definitions, except the
-    /// flat bar: the renderer tiles one copy per rating point, so that glyph
-    /// uses the padded `RATING_BAR` and neighbouring points stay separate.
-    fn for_rating(glyph: Icon) -> Self {
-        match glyph {
-            Icon::FlatRectangle => cf::RATING_BAR,
-            other => Self::for_icon(other),
-        }
+/// Map the engine icon to its drawing in core.
+fn icon_glyph(glyph: &Icon) -> GlyphDef {
+    match glyph {
+        Icon::ArrowUp => GlyphDef::arrow(-FRAC_PI_2),
+        Icon::ArrowRight => GlyphDef::arrow(0.0),
+        Icon::ArrowDown => GlyphDef::arrow(FRAC_PI_2),
+        Icon::ArrowAngleUp => GlyphDef::arrow(-FRAC_PI_4),
+        Icon::ArrowAngleDown => GlyphDef::arrow(FRAC_PI_4),
+        Icon::Circle => glyphs::CIRCLE,
+        Icon::TriangleUp => GlyphDef::triangle(TriangleStyle::Chevron, 0.0),
+        Icon::TriangleDown => GlyphDef::triangle(TriangleStyle::Chevron, PI),
+        Icon::TriangleUpFilled => GlyphDef::triangle(TriangleStyle::Filled, 0.0),
+        Icon::TriangleDownFilled => GlyphDef::triangle(TriangleStyle::Filled, PI),
+        Icon::FlatRectangle => glyphs::FLAT_RECTANGLE,
+        Icon::Rhombus => glyphs::RHOMBUS,
+        Icon::Flag => glyphs::FLAG,
+        Icon::Check => glyphs::CHECK,
+        Icon::Cross => glyphs::CROSS,
+        Icon::Exclamation => glyphs::EXCLAMATION,
+        Icon::Star => glyphs::STAR,
+        Icon::Heart => glyphs::HEART,
+        Icon::ThumbsUp => glyphs::THUMBS_UP,
+        Icon::ThumbsDown => glyphs::THUMBS_DOWN,
     }
 }
 
 /// Icon variants used by the glyph tests.
-/// Add new variants here when updating the match in `GlyphDef::for_icon`.
+/// Add new variants here when updating the match in `icon_glyph`.
 #[cfg(test)]
-pub(crate) const ALL_ICONS: [Icon; 20] = [
+const ALL_ICONS: [Icon; 20] = [
     Icon::ArrowUp,
     Icon::ArrowRight,
     Icon::ArrowDown,
@@ -437,13 +430,17 @@ impl CfRatingPaint {
                 }
             }
             glyph => {
-                let def = GlyphDef::for_rating(glyph.clone());
+                // The gap at each end keeps adjacent rating bars separate.
+                let def = match glyph {
+                    Icon::FlatRectangle => glyphs::RATING_BAR,
+                    other => icon_glyph(other),
+                };
                 for i in 0..count_as_i32(self.count) {
                     let glyph_slot = slot.nth(i);
                     if glyph_slot.left >= right {
                         break;
                     }
-                    def.paint(painter, glyph_slot, &self.color);
+                    def.paint(painter, glyph_slot.rect(), &self.color);
                 }
             }
         }
@@ -503,68 +500,7 @@ impl CfIconPaint {
     /// The glyph box is square, so the uniform fit fills it. The definition's
     /// rotation turns the placed geometry around the box centre.
     fn paint(&self, painter: &mut SceneBuilder, slot: GlyphSlot) {
-        GlyphDef::for_icon(self.glyph.clone()).paint(painter, slot, &self.color);
-    }
-}
-
-impl GlyphDef {
-    /// Place this definition into the `size`×`size` box at `(left, top)` and
-    /// paint each part.
-    fn paint(&self, painter: &mut SceneBuilder, slot: GlyphSlot, color: &str) {
-        if slot.size <= 0 {
-            return;
-        }
-        let size = f64::from(slot.size);
-        let Some(place) = Placement::fit(
-            f64::from(slot.left),
-            f64::from(slot.top),
-            size,
-            size,
-            self.rotation,
-        ) else {
-            return;
-        };
-        // One bounded stack buffer, reused by every part: no per-glyph `Vec`.
-        let mut buf = [PathCmd::Close; cf::MAX_PART_CMDS];
-        for part in self.parts {
-            match part {
-                GlyphPart::Poly(vertices) => {
-                    let Some(n) = place.write_polygon(vertices, &mut buf) else {
-                        debug_assert!(false, "a glyph part exceeds MAX_PART_CMDS");
-                        continue;
-                    };
-                    painter.fill_path(&Path::new(&buf[..n]), color);
-                }
-                GlyphPart::Segment { from, to, half } => {
-                    let a = place.transform_point(PointF::new(from.0, from.1));
-                    let b = place.transform_point(PointF::new(to.0, to.1));
-                    if (b.x - a.x).hypot(b.y - a.y) <= f64::EPSILON {
-                        continue;
-                    }
-                    buf[0] = PathCmd::Move(a);
-                    buf[1] = PathCmd::Line(b);
-                    let style = StrokeStyle {
-                        width: 2.0 * place.transform_length(*half),
-                        cap: LineCap::Butt,
-                        join: LineJoin::Miter,
-                        miter_limit: DEFAULT_MITER_LIMIT,
-                        dash: &[],
-                    };
-                    painter.stroke_path(&Path::new(&buf[..2]), color, &style);
-                }
-                GlyphPart::Circle { radius } => {
-                    let c = place.transform_point(PointF::new(0.5, 0.5));
-                    painter.fill_circle(c.x, c.y, place.transform_length(*radius), color);
-                }
-                GlyphPart::Star { inner } => {
-                    let Some(n) = cf::write_star(*inner, &place, &mut buf) else {
-                        debug_assert!(false, "the star exceeds MAX_PART_CMDS");
-                        continue;
-                    };
-                    painter.fill_path(&Path::new(&buf[..n]), color);
-                }
-            }
-        }
+        icon_glyph(&self.glyph).paint(painter, slot.rect(), &self.color);
     }
 }
 

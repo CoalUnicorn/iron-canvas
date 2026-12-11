@@ -7,7 +7,7 @@ use iron_canvas_ironcalc::{
     SheetId, SheetIndex, SheetRef, WorksheetCompileError, WorksheetQueryData, WorksheetViewport,
 };
 
-use crate::{FormulaOverlay, FrameChange, FrameScene, OverlayError, OverlayState};
+use crate::{FormulaOverlay, FrameChange, FrameScene, OverlayError, OverlayState, RangeMarkError};
 
 use super::RetainedGrid;
 
@@ -63,6 +63,10 @@ pub enum RenderError<E> {
     Backend(E),
     SequenceExhausted,
     InvalidOverlay(OverlayError),
+    InvalidRangeMark {
+        index: usize,
+        reason: RangeMarkError,
+    },
     StaleCandidate,
     CandidateHasNoPixels,
 }
@@ -73,6 +77,9 @@ impl<E: fmt::Display> fmt::Display for RenderError<E> {
             Self::Preparation(error) => write!(f, "worksheet preparation failed: {error}"),
             Self::Backend(error) => write!(f, "backend frame failed: {error}"),
             Self::InvalidOverlay(error) => write!(f, "invalid overlay: {error}"),
+            Self::InvalidRangeMark { index, reason } => {
+                write!(f, "invalid range mark {index}: {reason:?}")
+            }
             Self::SequenceExhausted => f.write_str("render frame sequence exhausted"),
             Self::StaleCandidate => f.write_str("render frame candidate is stale"),
             Self::CandidateHasNoPixels => f.write_str("render frame candidate has no pixel update"),

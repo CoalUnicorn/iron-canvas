@@ -75,6 +75,30 @@ pub struct FormulaOverlay {
     pub range: GridRange,
     pub color: FormulaRefColor,
 }
+/// Choose a dashed outline or a dashed outline with a fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeMarkStyle {
+    InspectionOutline,
+    InspectionTint,
+}
+
+/// A worksheet range to highlight during inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangeMark {
+    pub sheet: u32,
+    pub range: GridRange,
+    pub style: RangeMarkStyle,
+    /// Index into the inspection palette. Colors repeat in area order.
+    pub color_index: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeMarkError {
+    SheetOutOfBounds,
+    RowOutOfBounds,
+    ColumnOutOfBounds,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlayState {
     /// Checked selection and active-cell input for this frame.
@@ -84,6 +108,8 @@ pub struct OverlayState {
     pub autofill_preview: Option<GridRange>,
     /// The host resolves formula references. This type describes only paint.
     pub formula_references: Vec<FormulaOverlay>,
+    /// The host supplies all ranges for each inspection.
+    pub range_marks: Vec<RangeMark>,
 }
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +133,22 @@ impl OverlayState {
             }
             if selection_ref.sheet() != request_ref.sheet() {
                 return Err(OverlayError::Sheet);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_marks(&self, sheet_count: usize) -> Result<(), (usize, RangeMarkError)> {
+        for (index, mark) in self.range_marks.iter().enumerate() {
+            let range = mark.range.normalized();
+            if mark.sheet as usize >= sheet_count {
+                return Err((index, RangeMarkError::SheetOutOfBounds));
+            }
+            if range.first.row < 1 || range.last.row > LAST_ROW {
+                return Err((index, RangeMarkError::RowOutOfBounds));
+            }
+            if range.first.col < 1 || range.last.col > LAST_COLUMN {
+                return Err((index, RangeMarkError::ColumnOutOfBounds));
             }
         }
         Ok(())
@@ -179,6 +221,27 @@ impl OverlayState {
                 stroke_fragment(&mut strokes, fragment, &theme.selection_color, true);
             }
         }
+        // Put all inspection fills below all outlines so overlaps keep their borders.
+        let mut mark_fills = SceneBuilder::default();
+        let mut mark_strokes = SceneBuilder::default();
+        for mark in self
+            .range_marks
+            .iter()
+            .filter(|mark| mark.sheet == sheet.get())
+        {
+            let index = mark.color_index % theme.inspection_colors.len();
+            for fragment in geometry.fragments(mark.range) {
+                if mark.style == RangeMarkStyle::InspectionTint {
+                    mark_fills.rect_fill(fragment.rect, &theme.inspection_tints[index]);
+                }
+                passive_outline(
+                    &mut mark_strokes,
+                    fragment.rect,
+                    fragment.edges,
+                    &theme.inspection_colors[index],
+                );
+            }
+        }
         let mut formula = SceneBuilder::default();
         for reference in &self.formula_references {
             if reference.sheet != sheet {
@@ -211,9 +274,11 @@ impl OverlayState {
         {
             autofill.rect_fill(rect, &theme.selection_color);
         }
-        let mut passes = Vec::with_capacity(5);
+        let mut passes = Vec::with_capacity(7);
         for pass in [
             fills.finish(),
+            mark_fills.finish(),
+            mark_strokes.finish(),
             strokes.finish(),
             formula.finish(),
             header.finish(),
@@ -309,6 +374,27 @@ fn stroke_fragment(out: &mut SceneBuilder, fragment: RangeFragment, color: &str,
     if rect.width <= 1 || rect.height <= 1 {
         return;
     }
+    stroke_edges(out, rect, fragment.edges, color, dashed);
+}
+
+fn passive_outline(out: &mut SceneBuilder, rect: PixelRect, edges: [bool; 4], color: &str) {
+    // A single visible pixel has no stroke length. Paint it only on a true range edge.
+    if rect.width == 1 && rect.height == 1 {
+        if edges.contains(&true) {
+            out.rect_fill(rect, color);
+        }
+    } else if rect.width > 0 && rect.height > 0 {
+        stroke_edges(out, rect, edges, color, true);
+    }
+}
+
+fn stroke_edges(
+    out: &mut SceneBuilder,
+    rect: PixelRect,
+    edges: [bool; 4],
+    color: &str,
+    dashed: bool,
+) {
     // Half-pixel inset so a 1px stroke lands on the pixel grid.
     let x = f64::from(rect.left()) + 0.5;
     let y = f64::from(rect.top()) + 0.5;
@@ -316,7 +402,7 @@ fn stroke_fragment(out: &mut SceneBuilder, fragment: RangeFragment, color: &str,
     let bottom = f64::from(rect.bottom()) - 0.5;
     let mut cmds = Vec::with_capacity(8);
     for side in Side::ALL {
-        if !fragment.edges[side.index()] {
+        if !edges[side.index()] {
             continue;
         }
         let (from, to) = match side {
@@ -325,29 +411,154 @@ fn stroke_fragment(out: &mut SceneBuilder, fragment: RangeFragment, color: &str,
             Side::Right => (PointF::new(right, y), PointF::new(right, bottom)),
             Side::Bottom => (PointF::new(right, bottom), PointF::new(x, bottom)),
         };
+        if from == to {
+            // A one pixel thick fragment has zero length edges. A butt cap
+            // paints nothing, so fill the edge pixel directly.
+            let top_left = match side {
+                Side::Left | Side::Top => rect.top_left,
+                Side::Right => Point {
+                    x: rect.right() - 1,
+                    y: rect.top(),
+                },
+                Side::Bottom => Point {
+                    x: rect.left(),
+                    y: rect.bottom() - 1,
+                },
+            };
+            out.rect_fill(
+                PixelRect {
+                    top_left,
+                    width: 1,
+                    height: 1,
+                },
+                color,
+            );
+            continue;
+        }
         cmds.extend([PathCmd::Move(from), PathCmd::Line(to)]);
     }
-    out.stroke_path(
-        &Path::new(&cmds),
-        color,
-        &StrokeStyle {
-            width: f64::from(STANDARD_BORDER_WIDTH),
-            cap: LineCap::Butt,
-            join: LineJoin::Miter,
-            miter_limit: DEFAULT_MITER_LIMIT,
-            dash: if dashed {
-                &DASHED_RECT_PATTERN[..]
-            } else {
-                &[]
+    if !cmds.is_empty() {
+        out.stroke_path(
+            &Path::new(&cmds),
+            color,
+            &StrokeStyle {
+                width: f64::from(STANDARD_BORDER_WIDTH),
+                cap: LineCap::Butt,
+                join: LineJoin::Miter,
+                miter_limit: DEFAULT_MITER_LIMIT,
+                dash: if dashed {
+                    &DASHED_RECT_PATTERN[..]
+                } else {
+                    &[]
+                },
             },
-        },
-    );
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use iron_canvas_core::scene::Primitive;
+
+    #[test]
+    fn passive_one_pixel_fragments_remain_visible_without_false_edges() {
+        let rect = PixelRect {
+            top_left: Point { x: 2, y: 3 },
+            width: 1,
+            height: 1,
+        };
+        let mut scene = SceneBuilder::default();
+        passive_outline(&mut scene, rect, [false; 4], "#123456");
+        assert!(scene.finish().is_empty());
+        let mut scene = SceneBuilder::default();
+        passive_outline(&mut scene, rect, [true, false, false, false], "#123456");
+        assert!(
+            matches!(&scene.finish()[0], Primitive::RectFill { rect: actual, .. } if *actual == rect)
+        );
+    }
+    #[test]
+    fn passive_thin_lines_draw_only_true_edges() {
+        let mut scene = SceneBuilder::default();
+        passive_outline(
+            &mut scene,
+            PixelRect {
+                top_left: Point { x: 2, y: 3 },
+                width: 1,
+                height: 8,
+            },
+            [true, false, false, false],
+            "#123456",
+        );
+        let commands = scene.finish();
+        let Primitive::StrokePath { path, .. } = &commands[0] else {
+            panic!("Thin fragments use a stroke")
+        };
+        assert_eq!(path.len(), 2);
+        assert!(matches!(path[0], PathCmd::Move(PointF { x: 2.5, .. })));
+        assert!(matches!(path[1], PathCmd::Line(PointF { x: 2.5, .. })));
+    }
+    #[test]
+    fn zero_length_edges_paint_their_pixel() {
+        // One-pixel-wide fragment with only its top edge.
+        let mut scene = SceneBuilder::default();
+        passive_outline(
+            &mut scene,
+            PixelRect {
+                top_left: Point { x: 2, y: 3 },
+                width: 1,
+                height: 8,
+            },
+            [false, true, false, false],
+            "#123456",
+        );
+        assert!(matches!(
+            &scene.finish()[..],
+            [Primitive::RectFill { rect, .. }]
+                if *rect == PixelRect {
+                    top_left: Point { x: 2, y: 3 },
+                    width: 1,
+                    height: 1,
+                }
+        ));
+
+        // One-pixel-high fragment with only its left edge.
+        let mut scene = SceneBuilder::default();
+        passive_outline(
+            &mut scene,
+            PixelRect {
+                top_left: Point { x: 4, y: 5 },
+                width: 8,
+                height: 1,
+            },
+            [true, false, false, false],
+            "#123456",
+        );
+        assert!(matches!(
+            &scene.finish()[..],
+            [Primitive::RectFill { rect, .. }]
+                if *rect == PixelRect {
+                    top_left: Point { x: 4, y: 5 },
+                    width: 1,
+                    height: 1,
+                }
+        ));
+
+        // An interior fragment with no true edges paints nothing.
+        let mut scene = SceneBuilder::default();
+        passive_outline(
+            &mut scene,
+            PixelRect {
+                top_left: Point { x: 6, y: 7 },
+                width: 5,
+                height: 5,
+            },
+            [false; 4],
+            "#123456",
+        );
+        assert!(scene.finish().is_empty());
+    }
     #[test]
     fn formula_ref_colors_accept_the_palette_and_reject_beyond_it() {
         assert!(FormulaRefColor::new(0).is_ok());

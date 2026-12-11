@@ -1413,3 +1413,128 @@ fn overlay_changes_keep_grid_pixels_and_match_a_new_session() {
         assert_new_session_pixels(&session, &model, &request, dpr);
     }
 }
+
+#[wasm_bindgen_test]
+fn passive_marks_match_fresh_at_fractional_scale_zoom_and_frozen_panes() {
+    use iron_canvas::{RangeMark, RangeMarkStyle, RenderError};
+    use ironcalc_base::expressions::types::Area;
+    let range = |r1, c1, r2, c2| GridRange {
+        first: CellCoord { row: r1, col: c1 },
+        last: CellCoord { row: r2, col: c2 },
+    };
+    for dpr in [1.0, 1.25, 2.0] {
+        for zoom in [0.75, 1.5] {
+            let mut model = UserModel::new_empty("marks", "en", "UTC", "en").unwrap();
+            model.new_sheet().unwrap();
+            model.set_rows_height(0, 1, 30, 24.0 * zoom).unwrap();
+            model.set_columns_width(0, 1, 20, 65.0 * zoom).unwrap();
+            model.set_frozen_rows_count(0, 1).unwrap();
+            model.set_frozen_columns_count(0, 1).unwrap();
+            model.set_rows_hidden(0, 2, 2, true).unwrap();
+            model.set_columns_hidden(0, 2, 2, true).unwrap();
+            model.set_user_input(0, 4, 4, "merged content").unwrap();
+            model
+                .merge_cells(&Area {
+                    sheet: 0,
+                    row: 4,
+                    column: 4,
+                    width: 3,
+                    height: 2,
+                })
+                .unwrap();
+            let before = model.to_bytes();
+            let mut request = RenderRequest {
+                sheet: SheetIndex::new(0),
+                revision: RevisionToken {
+                    workbook_id: 1,
+                    revision: 1,
+                },
+                viewport: WorksheetViewport::aligned(CellCoord { row: 4, col: 4 }, 440, 260),
+                theme: if zoom < 1.0 {
+                    CanvasTheme::light()
+                } else {
+                    CanvasTheme::dark()
+                },
+                overlays: Default::default(),
+            };
+            request.overlays.selection_snapshot = Some(test_selection::snapshot(
+                request.sheet_ref(),
+                1,
+                vec![range(4, 4, 4, 4)],
+                CellCoord { row: 4, col: 4 },
+            ));
+            let canvas = make_canvas();
+            let metrics = CanvasMetrics::new(CanvasSize { w: 440.0, h: 260.0 }, dpr).unwrap();
+            let mut session =
+                CanvasSession::new(Canvas2dSceneBackend::new(canvas.clone(), metrics).unwrap());
+            session.render(&model, &request).unwrap();
+            let baseline = pixels(&canvas);
+            for marks in [
+                vec![
+                    RangeMark {
+                        sheet: 0,
+                        range: range(1, 1, 8, 8),
+                        style: RangeMarkStyle::InspectionTint,
+                        color_index: 0,
+                    },
+                    RangeMark {
+                        sheet: 0,
+                        range: range(4, 4, 4, 4),
+                        style: RangeMarkStyle::InspectionTint,
+                        color_index: 1,
+                    },
+                ],
+                vec![RangeMark {
+                    sheet: 0,
+                    range: range(7, 7, 4, 4),
+                    style: RangeMarkStyle::InspectionOutline,
+                    color_index: 3,
+                }],
+                vec![RangeMark {
+                    sheet: 1,
+                    range: range(1, 1, 8, 8),
+                    style: RangeMarkStyle::InspectionTint,
+                    color_index: 2,
+                }],
+                vec![],
+            ] {
+                request.overlays.range_marks = marks;
+                assert_eq!(
+                    session
+                        .render(&model, &request)
+                        .unwrap()
+                        .extended_style_reads,
+                    0
+                );
+                assert_new_session_pixels(&session, &model, &request, dpr);
+                let committed = session.committed_frame().cloned();
+                let visible = pixels(&canvas);
+                let has_visible_marks = request
+                    .overlays
+                    .range_marks
+                    .iter()
+                    .any(|mark| mark.sheet == 0);
+                assert_eq!(
+                    visible != baseline,
+                    has_visible_marks,
+                    "DPR {dpr}, zoom {zoom}"
+                );
+                let mut invalid = request.clone();
+                invalid.overlays.range_marks.push(RangeMark {
+                    sheet: 1,
+                    range: range(0, 1, 1, 1),
+                    style: RangeMarkStyle::InspectionTint,
+                    color_index: 0,
+                });
+                assert!(matches!(
+                    session.render(&model, &invalid),
+                    Err(RenderError::InvalidRangeMark { .. })
+                ));
+                assert_eq!(session.committed_frame(), committed.as_ref());
+                assert_eq!(pixels(&canvas), visible);
+            }
+            assert_eq!(pixels(&canvas), baseline);
+            assert_eq!(model.to_bytes(), before);
+        }
+    }
+}

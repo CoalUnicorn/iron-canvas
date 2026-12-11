@@ -1,4 +1,7 @@
 {
+  "timeouts": {
+    "script": 120000
+  },
   "goog:chromeOptions": {
     "args": [
       "--headless=new",

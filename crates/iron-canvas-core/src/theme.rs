@@ -31,6 +31,9 @@ const fn formula_ref_colors(fill: bool) -> [&'static str; FORMULA_REF_PALETTE.le
     colors
 }
 
+/// Inspection has its own palette; indices have no formula-reference meaning.
+pub const INSPECTION_PALETTE_SIZE: usize = 6;
+
 /// Resolved color palette consumed by the renderer.
 ///
 /// Fields are `Cow<'static, str>` so a built-in theme (`LIGHT` / `DARK`) uses
@@ -56,6 +59,8 @@ pub struct CanvasTheme {
     pub selection_fill: Cow<'static, str>,
     /// 8% alpha tint of `pointing`, used as the point-mode range fill.
     pub pointing_tint: Cow<'static, str>,
+    pub inspection_colors: [Cow<'static, str>; INSPECTION_PALETTE_SIZE],
+    pub inspection_tints: [Cow<'static, str>; INSPECTION_PALETTE_SIZE],
 }
 
 impl CanvasTheme {
@@ -90,6 +95,8 @@ impl CanvasTheme {
         OverlayThemeKey {
             selection_color: self.selection_color.clone(),
             selection_fill: self.selection_fill.clone(),
+            inspection_colors: self.inspection_colors.clone(),
+            inspection_tints: self.inspection_tints.clone(),
         }
     }
 }
@@ -110,6 +117,8 @@ pub struct GridThemeKey {
 /// Overlay-relevant colours of a [`CanvasTheme`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayThemeKey {
+    pub inspection_colors: [Cow<'static, str>; INSPECTION_PALETTE_SIZE],
+    pub inspection_tints: [Cow<'static, str>; INSPECTION_PALETTE_SIZE],
     pub selection_color: Cow<'static, str>,
     pub selection_fill: Cow<'static, str>,
 }
@@ -129,6 +138,22 @@ pub const LIGHT: CanvasTheme = CanvasTheme {
     pointing: Cow::Borrowed("#1E6FD9"),
     selection_fill: Cow::Borrowed("rgba(23,162,211,0.12)"),
     pointing_tint: Cow::Borrowed("rgba(30,111,217,0.08)"),
+    inspection_colors: [
+        Cow::Borrowed("#2563EB"),
+        Cow::Borrowed("#9333EA"),
+        Cow::Borrowed("#B45309"),
+        Cow::Borrowed("#15803D"),
+        Cow::Borrowed("#DC2626"),
+        Cow::Borrowed("#0E7490"),
+    ],
+    inspection_tints: [
+        Cow::Borrowed("rgba(37,99,235,0.08)"),
+        Cow::Borrowed("rgba(147,51,234,0.08)"),
+        Cow::Borrowed("rgba(180,83,9,0.08)"),
+        Cow::Borrowed("rgba(21,128,61,0.08)"),
+        Cow::Borrowed("rgba(220,38,38,0.08)"),
+        Cow::Borrowed("rgba(14,116,144,0.08)"),
+    ],
 };
 
 pub const DARK: CanvasTheme = CanvasTheme {
@@ -146,6 +171,22 @@ pub const DARK: CanvasTheme = CanvasTheme {
     pointing: Cow::Borrowed("#1E6FD9"),
     selection_fill: Cow::Borrowed("rgba(23,162,211,0.18)"),
     pointing_tint: Cow::Borrowed("rgba(30,111,217,0.08)"),
+    inspection_colors: [
+        Cow::Borrowed("#93C5FD"),
+        Cow::Borrowed("#D8B4FE"),
+        Cow::Borrowed("#FCD34D"),
+        Cow::Borrowed("#86EFAC"),
+        Cow::Borrowed("#FCA5A5"),
+        Cow::Borrowed("#67E8F9"),
+    ],
+    inspection_tints: [
+        Cow::Borrowed("rgba(147,197,253,0.14)"),
+        Cow::Borrowed("rgba(216,180,254,0.14)"),
+        Cow::Borrowed("rgba(252,211,77,0.14)"),
+        Cow::Borrowed("rgba(134,239,172,0.14)"),
+        Cow::Borrowed("rgba(252,165,165,0.14)"),
+        Cow::Borrowed("rgba(103,232,249,0.14)"),
+    ],
 };
 
 /// Host-page input shape for a `CanvasTheme`. Each field is `Option<String>`;
@@ -185,6 +226,8 @@ pub struct ThemeVariables {
     pub pointing: Option<String>,
     pub selection_fill: Option<String>,
     pub pointing_tint: Option<String>,
+    pub inspection_colors: [Option<String>; INSPECTION_PALETTE_SIZE],
+    pub inspection_tints: [Option<String>; INSPECTION_PALETTE_SIZE],
 }
 
 impl ThemeVariables {
@@ -246,6 +289,12 @@ impl ThemeVariables {
             default_text_color: read("--palette-sheet-default-text-color"),
             error_text_color: read("--palette-error-main"),
             cell_bg: read("--palette-common-white"),
+            inspection_colors: std::array::from_fn(|index| {
+                read(&format!("--palette-inspection-{}", index + 1))
+            }),
+            inspection_tints: std::array::from_fn(|index| {
+                read(&format!("--palette-inspection-tint-{}", index + 1))
+            }),
             ..Self::default()
         };
         match primary {
@@ -284,10 +333,30 @@ fn derive_rgba(hex: &str, alpha: f64) -> Option<String> {
 impl From<ThemeVariables> for CanvasTheme {
     fn from(v: ThemeVariables) -> Self {
         let light = CanvasTheme::light();
+        let inspection_colors = std::array::from_fn(|index| {
+            v.inspection_colors[index]
+                .as_ref()
+                .map(|color| Cow::Owned(color.clone()))
+                .unwrap_or_else(|| light.inspection_colors[index].clone())
+        });
+        let inspection_tints = std::array::from_fn(|index| {
+            v.inspection_tints[index]
+                .as_ref()
+                .map(|color| Cow::Owned(color.clone()))
+                .or_else(|| {
+                    v.inspection_colors[index]
+                        .as_deref()
+                        .and_then(|color| derive_rgba(color, 0.08))
+                        .map(Cow::Owned)
+                })
+                .unwrap_or_else(|| light.inspection_tints[index].clone())
+        });
         // Each `Some(s)` becomes `Cow::Owned`; missing fields keep the
         // `Cow::Borrowed` from `light` so built-in colors stay allocation-free.
         // Comments below pin each canvas field to its upstream CSS-var key.
         CanvasTheme {
+            inspection_colors,
+            inspection_tints,
             // `--palette-sheet-grid-color`
             grid_color: v.grid_color.map(Cow::Owned).unwrap_or(light.grid_color),
             // `--palette-sheet-grid-separator-color`
