@@ -24,3 +24,5 @@ npm run dev
 ```
 
 [Daily word worksheet](examples/wordle-web/README.md) for GitHub Pages.
+
+[Play the Doom worksheet in a browser](examples/doom-web/README.md).

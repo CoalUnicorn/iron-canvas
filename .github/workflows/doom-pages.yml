@@ -1,0 +1,80 @@
+name: Doom worksheet
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/doom-pages.yml'
+      - 'Cargo.toml'
+      - 'crates/**'
+      - 'examples/doom-web/**'
+      - 'examples/pages/**'
+      - 'examples/wordle-web/assets/wordle.xlsx'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Wasm target and Trunk
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          cargo +stable install trunk --version 0.22.1 --locked
+      - name: Test workbook actions
+        working-directory: examples/doom-web
+        run: cargo +stable test -p doom-workbook --locked
+      - uses: actions/configure-pages@v5
+        id: pages
+        if: github.event_name == 'workflow_dispatch'
+      - name: Build the page and worker
+        working-directory: examples/doom-web
+        env:
+          PAGES_BASE_PATH: ${{ github.event_name == 'pull_request' && format('/{0}', github.event.repository.name) || steps.pages.outputs.base_path }}
+          RUSTUP_TOOLCHAIN: stable
+        run: trunk build --release --locked --public-url "${PAGES_BASE_PATH%/}/doom/"
+      - uses: actions/setup-node@v6
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: examples/wordle-web/package-lock.json
+      - name: Build Wordle for the published gallery
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: examples/wordle-web
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo install wasm-pack --version 0.15.0 --locked
+          npm ci
+          npm run build
+      - name: Assemble the Pages site
+        env:
+          GAMES: ${{ github.event_name == 'workflow_dispatch' && 'both' || 'doom' }}
+        run: bash examples/pages/assemble.sh "$GAMES" target/doom-pages
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          path: target/doom-pages
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

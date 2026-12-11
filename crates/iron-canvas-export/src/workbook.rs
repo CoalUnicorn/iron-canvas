@@ -226,6 +226,16 @@ fn write_svg(
     range: CellRange,
     output_path: &Path,
 ) -> Result<(), WorkbookExportError> {
+    let document = render_worksheet_svg(context, range)?;
+    write_output(output_path, document.as_bytes())
+}
+
+/// Render a range from a calculated workbook without reading or writing files.
+#[cfg(feature = "svg")]
+pub fn render_worksheet_svg(
+    context: WorksheetContext<'_, '_>,
+    range: CellRange,
+) -> Result<String, WorkbookExportError> {
     let mut backend = crate::SvgSceneBackend::new();
     let prepared = prepare(context, range, backend.metrics())?;
     let staged = backend
@@ -234,10 +244,12 @@ fn write_svg(
     backend
         .commit_frame(staged)
         .map_err(WorkbookExportError::Clip)?;
-    let document = backend.document().ok_or(WorkbookExportError::Backend(
-        "SVG backend did not produce a document",
-    ))?;
-    write_output(output_path, document.as_bytes())
+    backend
+        .document()
+        .map(str::to_owned)
+        .ok_or(WorkbookExportError::Backend(
+            "SVG backend did not produce a document",
+        ))
 }
 
 #[cfg(not(feature = "svg"))]

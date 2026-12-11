@@ -11,6 +11,14 @@ const lastRow = 9;
 const firstColumn = 4;
 const lastColumn = 8;
 
+// Engine Column N checks the joined row against the word list.
+const wordListColumn = 14;
+// Wordle Columns R:V mark right place. Columns W:AA mark wrong place.
+const rightPlaceOffset = 14;
+const wrongPlaceOffset = 19;
+
+type LetterFeedback = "Right place" | "Wrong place" | "Absent";
+
 function requireElement<T extends HTMLElement>(selector: string, type: { new (): T }): T {
   const element = document.querySelector(selector);
   if (!(element instanceof type)) throw new Error(`Missing element: ${selector}`);
@@ -44,7 +52,7 @@ function loadWorkbook(bytes: Uint8Array): Model {
     if (model.sheetName(model.selectedSheet()) !== "Wordle") {
       throw new Error("The selected sheet is not Wordle");
     }
-    // The source workbook contains sample guesses. Start each game with empty input cells.
+    // Start each game with empty input cells, even if the workbook has sample guesses.
     const sheet = model.selectedSheet();
     for (let row = firstRow; row <= lastRow; row += 1) {
       for (let column = firstColumn; column <= lastColumn; column += 1) {
@@ -81,13 +89,13 @@ async function openWorksheet(): Promise<void> {
   const workbookId = 1n;
   let revision = 0n;
 
-  // Use the cell bounds of B2:K15 to show only the board and its results.
+  // Show range B2:K19 for game area.
   renderer.setShowHeaders(false);
   renderer.resize(800, 760, dpr);
   renderer.renderView(model, workbookId, revision);
-  const lastCell = getCellRect(renderer, 15, 11);
-  const canvasWidth = lastCell.left + lastCell.width;
-  const canvasHeight = lastCell.top + lastCell.height;
+  const gameArea = getCellRect(renderer, 19, 11);
+  const canvasWidth = gameArea.left + gameArea.width;
+  const canvasHeight = gameArea.top + gameArea.height;
   renderer.resize(canvasWidth, canvasHeight, dpr);
   renderer.renderView(model, workbookId, revision);
 
@@ -105,6 +113,26 @@ async function openWorksheet(): Promise<void> {
     }
   }
 
+  function writeRow(row: GuessCell[]): void {
+    for (const cell of row) model.setUserInput(sheet, cell.row, cell.column, cell.value);
+  }
+
+  function clearRow(row: GuessCell[]): void {
+    for (const cell of row) model.setUserInput(sheet, cell.row, cell.column, "");
+  }
+
+  function readFeedback(row: GuessCell[]): LetterFeedback[] {
+    return row.map(({ row: guessRow, column }) => {
+      if (model.formattedCellValue(sheet, guessRow, column + rightPlaceOffset) === "TRUE") {
+        return "Right place";
+      }
+      if (model.formattedCellValue(sheet, guessRow, column + wrongPlaceOffset) === "TRUE") {
+        return "Wrong place";
+      }
+      return "Absent";
+    });
+  }
+
   function submitGuess(): void {
     if (activeRow > lastRow) return;
     const row = guessRows[activeRow - firstRow]!;
@@ -115,31 +143,22 @@ async function openWorksheet(): Promise<void> {
       row.find((cell) => !cell.value)?.input.focus();
       return;
     }
+
+    let accepted = false;
     try {
-      // M joins this row's letters. N checks the joined word against Words.
-      // Render the row only after N accepts it. Keep a rejected draft in the inputs.
-      let feedback: string[] | undefined;
-      try {
-        for (const cell of row) model.setUserInput(sheet, activeRow, cell.column, cell.value);
-        const valid = model.formattedCellValue(engineSheet, activeRow - 1, 14);
-        if (valid === "FALSE") {
-          load.textContent = word + " is not in the word list. Try another word.";
-          load.hidden = false;
-          focusCell(activeRow, firstColumn);
-          return;
-        }
-        if (valid !== "TRUE") throw new Error("Invalid word-list result: " + valid);
-        feedback = row.map(({ column }) => {
-          // R:V mark correct positions. W:AA mark letters in other positions.
-          if (model.formattedCellValue(sheet, activeRow, column + 14) === "TRUE") return "Right place";
-          return model.formattedCellValue(sheet, activeRow, column + 19) === "TRUE"
-            ? "Wrong place" : "Absent";
-        });
-      } finally {
-        if (!feedback) {
-          for (const cell of row) model.setUserInput(sheet, activeRow, cell.column, "");
-        }
+      writeRow(row);
+      // Engine Column M joins this row's letters. Column N checks the word
+      // against Words. The workbook hides the letter results until N accepts it.
+      const valid = model.formattedCellValue(engineSheet, activeRow - 1, wordListColumn);
+      if (valid === "FALSE") {
+        load.textContent = word + " is not in the word list. Try another word.";
+        load.hidden = false;
+        focusCell(activeRow, firstColumn);
+        return;
       }
+      if (valid !== "TRUE") throw new Error("Invalid word-list result: " + valid);
+      const feedback = readFeedback(row);
+      accepted = true;
       row.forEach((cell, index) => cell.input.setAttribute("aria-description", feedback[index]!));
       const won = feedback.every((description) => description === "Right place");
       activeRow = won ? lastRow + 1 : activeRow + 1;
@@ -151,6 +170,10 @@ async function openWorksheet(): Promise<void> {
       if (activeRow <= lastRow) focusCell(activeRow, firstColumn);
     } catch (error) {
       reportError("The worksheet could not update.", error);
+    } finally {
+      // A rejected or failed draft stays in the browser inputs for correction.
+      // Clear the sheet row so the status count includes accepted rows only.
+      if (!accepted) clearRow(row);
     }
   }
 

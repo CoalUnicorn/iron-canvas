@@ -1,0 +1,14 @@
+[package]
+name = "doom-workbook"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+iron-canvas-core = { path = "../../../crates/iron-canvas-core" }
+iron-canvas-ironcalc = { path = "../../../crates/iron-canvas-ironcalc" }
+ironcalc = { git = "https://github.com/ironcalc/IronCalc", rev = "b063c523df47413fbb26070545912485d9116e80" }
+ironcalc_base = { git = "https://github.com/ironcalc/IronCalc", rev = "b063c523df47413fbb26070545912485d9116e80" }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,17 @@
+[package]
+name = "iron-canvas-gallery"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+doom-workbook = { path = "../doom-web/game" }
+iron-canvas-core = { path = "../../crates/iron-canvas-core" }
+iron-canvas-export = { path = "../../crates/iron-canvas-export", default-features = false, features = ["svg"] }
+iron-canvas-ironcalc = { path = "../../crates/iron-canvas-ironcalc" }
+ironcalc.workspace = true
+ironcalc_base.workspace = true
+
+[lints]
+workspace = true

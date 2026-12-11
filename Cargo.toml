@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/*", "bindings/wasm"]
+members = ["crates/*", "bindings/wasm", "examples/pages"]
+exclude = ["examples/doom-web"]
 resolver = "3"
 
 [workspace.package]

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Doom worksheet · Iron Canvas</title>
+  <link rel="icon" href="data:,">
+  <base data-trunk-public-url>
+  <link data-trunk rel="css" href="style.css">
+  <link data-trunk rel="rust" data-bin="doom-page" data-wasm-opt="0">
+  <link data-trunk rel="rust" data-bin="doom-worker-v2" data-type="worker"
+        data-bindgen-target="web" data-loader-shim="true" data-wasm-opt="0">
+</head>
+<body>
+  <main>
+    <h1>Doom worksheet</h1>
+    <p id="status" role="status">Starting the game worker…</p>
+    <canvas id="screen" tabindex="0" aria-label="Doom game screen" hidden></canvas>
+    <p>
+      <kbd>WASD</kbd> Move · <kbd>Q</kbd> Turn left · <kbd>E</kbd> Turn right ·
+      <kbd>Space</kbd> Shoot · <kbd>R</kbd> Reload
+    </p>
+  </main>
+</body>
+</html>
