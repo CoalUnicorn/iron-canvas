@@ -19,8 +19,13 @@ fi
 
 # The two workflows publish different games at the same site root.
 # Enable the play link only when this build includes its destination.
-sed "s/hidden data-game=\"$game\"/data-game=\"$game\"/" \
+# Map the local workbook paths to downloads inside the published site.
+sed -e "s/hidden data-game=\"$game\"/data-game=\"$game\"/" \
+  -e 's|href="\.\./wordle-web/assets/wordle\.xlsx"|href="./workbooks/wordle.xlsx"|' \
+  -e 's|href="\.\./doom-web/assets/Doom\.xlsx"|href="./workbooks/Doom.xlsx"|' \
   examples/pages/index.html > "$destination/index.html"
+mkdir -p "$destination/workbooks"
+cp examples/wordle-web/assets/wordle.xlsx examples/doom-web/assets/Doom.xlsx "$destination/workbooks/"
 cp examples/pages/gallery.css "$destination/"
 cp -R examples/pages/previews "$destination/"
 cp crates/iron-canvas-export/assets/OFL.txt "$destination/previews/"

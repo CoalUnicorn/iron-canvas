@@ -19,7 +19,7 @@ a:focus-visible { outline: 3px solid #975203; outline-offset: 4px; }
 .wrap { width: min(76rem, 90%); margin-inline: auto; }
 
 .masthead { border-bottom: 1px solid var(--rule); }
-.masthead-inner, .brand, .repo, .caption, .caption > span:first-child, .play {
+.masthead-inner, .brand, .repo, .caption, .workbook, .play {
   display: flex;
   align-items: center;
 }
@@ -119,7 +119,10 @@ h1 em { color: var(--green); }
   border-top: 1px solid var(--edge);
   font: .76rem/1.4 var(--mono);
 }
-.caption > span:first-child { gap: .55rem; }
+.workbook {
+  gap: .55rem;
+  text-underline-offset: .2em;
+}
 .caption i {
   width: 13px;
   height: 12px;
