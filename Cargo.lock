@@ -820,6 +820,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "iron-canvas-gallery"
+version = "0.1.0-beta.2"
+dependencies = [
+ "base64",
+ "doom-workbook",
+ "iron-canvas-core",
+ "iron-canvas-export",
+ "iron-canvas-ironcalc",
+ "ironcalc",
+ "ironcalc_base",
+]
+
+[[package]]
 name = "iron-canvas-ironcalc"
 version = "0.1.0-beta.2"
 dependencies = [

@@ -19,29 +19,20 @@ The last deployment determines which game visitors can play.
 
 ## Update the previews
 
-Build the IronCalc Python binding from the sibling IronCalc checkout.
-Install Maturin and the `rsvg-convert` tool from librsvg.
-Run these commands from the iron-canvas repository root.
+Install the `rsvg-convert` tool from librsvg.
+Run this command from the iron-canvas repository root.
 
 ```sh
-python3 -m venv target/gallery-python/venv
-maturin build --locked --manifest-path ../IronCalc/bindings/python/Cargo.toml \
-  --target-dir target/gallery-python/build --out target/gallery-python/wheels \
-  --interpreter target/gallery-python/venv/bin/python
-target/gallery-python/venv/bin/python -m pip install --no-index --force-reinstall \
-  target/gallery-python/wheels/ironcalc-*.whl
-target/gallery-python/venv/bin/python examples/pages/export_previews.py
+cargo run --locked -p iron-canvas-gallery
 ```
 
-The Python binding sets the puzzle date and the guesses in memory.
-It calculates each board and saves a temporary workbook. Iron Canvas
-exports each board as an SVG. The animated SVG shows the empty board,
-then each guess. It holds the solved board before it repeats. The Doom
-preview uses the movement formulas from the bundled workbook. The script
-copies each move into `NewPosition` and calculates the next game frame.
-It draws each frame at its native size and embeds the resulting PNG images
-in one animated SVG. This keeps the cell edges clean at thumbnail size.
-[Iron Canvas workbook exporter](../../crates/iron-canvas/examples/export_workbook.rs)
+The Rust generator loads each workbook once. It sets the Wordle date
+and guesses in memory. It uses the Doom game's movement code to calculate
+the Doom frames. Iron Canvas exports each frame directly from the calculated
+workbook. The generator draws the Doom frames as PNG images at their
+original size and puts them in one animated SVG. This keeps the cell
+edges clean at thumbnail size.
+[Rust generator](src/main.rs)
 
 ## Open the page
 

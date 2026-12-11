@@ -12,6 +12,9 @@ pub use iron_canvas_ironcalc::SheetIndex;
 pub use workbook::{CellRange, WorkbookExportError, export_xlsx};
 
 #[cfg(feature = "svg")]
+pub use workbook::render_worksheet_svg;
+
+#[cfg(feature = "svg")]
 pub mod svg;
 
 #[cfg(feature = "svg")]
