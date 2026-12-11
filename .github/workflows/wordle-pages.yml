@@ -31,10 +31,7 @@ jobs:
           npm ci
           npm run build
       - name: Assemble the Pages site
-        run: |
-          mkdir -p _site
-          cp examples/pages/index.html _site/
-          cp -R examples/wordle-web/dist _site/wordle
+        run: bash examples/pages/assemble.sh wordle _site
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site

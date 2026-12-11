@@ -1,16 +1,67 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Iron Canvas worksheets</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f8f8f1">
+    <meta name="description" content="Explore Wordle and Doom as worksheets drawn by Iron Canvas.">
+    <title>Worksheet gallery · Iron Canvas</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./gallery.css">
   </head>
   <body>
-    <main>
-      <h1>Iron Canvas worksheets</h1>
-      <ul>
-        <li><a href="./wordle/">Xlsx Wordle</a></li>
-      </ul>
+    <header class="masthead">
+      <div class="wrap masthead-inner">
+        <div class="brand">
+          <svg width="31" height="33" viewBox="0 0 32 34" fill="none" aria-hidden="true">
+            <path d="m2 11 14-8 14 8-14 8z" fill="#bbdc89" stroke="currentColor" stroke-width="2"/>
+            <path d="m9 7 14 8m0-8L9 15M2 17l14 8 14-8M2 23l14 8 14-8" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          </svg>
+          Iron Canvas
+        </div>
+        <a class="repo" href="https://github.com/CoalUnicorn/iron-canvas">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
+    <main class="wrap">
+      <header class="intro">
+        <h1>Worksheet <em>gallery</em></h1>
+        <p>Explore two games built with spreadsheet formulas. IronCalc calculates each move. Iron Canvas draws the cells.</p>
+      </header>
+      <div class="gallery">
+        <article>
+          <a class="plate wordle" href="./previews/wordle.svg" aria-label="Open the full Wordle SVG preview">
+            <span class="drawing">
+              <img src="./previews/wordle.svg" alt="Three guesses on the Wordle board. All five letters in PLANE are green." width="393" height="280">
+              <span class="expand" aria-hidden="true">⤢</span>
+            </span>
+            <span class="caption"><span><i aria-hidden="true"></i>wordle.xlsx</span><span>D4:H7</span></span>
+          </a>
+          <div class="details">
+            <h2>Xlsx Wordle</h2>
+            <p>Guess the daily five-letter word in six tries. Cell colors show which letters match.</p>
+            <a class="play" hidden data-game="wordle" href="./wordle/">Play Wordle <span aria-hidden="true">→</span></a>
+          </div>
+        </article>
+        <article>
+          <a class="plate doom" href="./previews/doom.svg" aria-label="Open the full Doom SVG preview">
+            <span class="drawing">
+              <img src="./previews/doom.svg" alt="Green walls and a map in the corner of the Doom worksheet." width="1381" height="790">
+              <span class="expand" aria-hidden="true">⤢</span>
+            </span>
+            <span class="caption"><span><i aria-hidden="true"></i>Doom.xlsx</span><span>A1:CW62</span></span>
+          </a>
+          <div class="details">
+            <h2>Doom</h2>
+            <p>Explore a maze in first person. Each cell on the Screen worksheet draws part of the view.</p>
+            <a class="play" hidden data-game="doom" href="./doom/">Play Doom <span aria-hidden="true">→</span></a>
+          </div>
+        </article>
+      </div>
     </main>
+    <footer class="wrap">
+      <span>Workbook credits</span>
+      <a href="https://github.com/ironcalc/IronCalc/blob/main/xlsx/tests/templates/wordle.xlsx">Wordle · IronCalc</a>
+      <a href="https://www.gamedeveloper.com/design/3d-engine-entirely-made-of-ms-excel-formulae-enjoy-this-doom-xls-file-">Doom · C Bel</a>
+    </footer>
   </body>
 </html>

@@ -29,10 +29,7 @@ jobs:
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: trunk build --release --locked --public-url "${PAGES_BASE_PATH%/}/doom/"
       - name: Assemble the site
-        run: |
-          mkdir -p target/doom-pages/doom
-          cp -r examples/doom-web/dist/. target/doom-pages/doom/
-          printf '%s\n' '<!doctype html><html lang="en"><title>Iron Canvas</title><a href="doom/">Open the Doom worksheet example</a></html>' > target/doom-pages/index.html
+        run: bash examples/pages/assemble.sh doom target/doom-pages
       - uses: actions/upload-pages-artifact@v4
         with:
           path: target/doom-pages
