@@ -114,8 +114,8 @@ fn export_doom(source: &Path, previews: &Path) -> Result<()> {
     let still = render(&game.workbook, game.screen, range)?;
     let mut frames = vec![rasterize(&still)?];
     for action in [
-        "Forward", "Forward", "Forward", "Forward", "TRight", "TRight", "TLeft", "TLeft",
-        "Forward", "Forward",
+        "Forward", "Forward", "Forward", "Forward", "TRight", "TRight", "Forward", "Forward",
+        "Forward", "Forward", "Shoot", "Shoot", "TRight", "Shoot", "Shoot", "Forward", "Forward",
     ] {
         game.apply_action(action)?;
         frames.push(rasterize(&render(&game.workbook, game.screen, range)?)?);
