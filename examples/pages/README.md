@@ -4,9 +4,13 @@ The [landing page](index.html) shows a preview of each workbook. Select a
 preview to open the full SVG (Scalable Vector Graphics) image. The page
 works without JavaScript.
 
+Select **Animate preview** on the Wordle card to see one guess at a time.
+Clear the checkbox to show the solved board. Select the board to open
+the current preview at full size.
+
 | Example | Preview range | Preview content |
 | --- | --- | --- |
-| [Wordle](../wordle-web/README.md) | `Wordle!D4:H7` | Three sample guesses and one empty row |
+| [Wordle](../wordle-web/README.md) | `Wordle!B4:K15` | Four sample guesses, the result, and the worksheet keyboard |
 | [Doom](../doom-web/README.md) | `Screen!A1:CW62` | The first game frame |
 
 Each publish workflow includes both previews. Each workflow adds a play
@@ -15,15 +19,25 @@ The last deployment determines which game visitors can play.
 
 ## Update the previews
 
-Run this command from the repository root.
+Build the IronCalc Python binding from the sibling IronCalc checkout.
+Run these commands from the iron-canvas repository root with Maturin installed.
 
 ```sh
-python3 examples/pages/export_previews.py
+python3 -m venv target/gallery-python/venv
+maturin build --locked --manifest-path ../IronCalc/bindings/python/Cargo.toml \
+  --target-dir target/gallery-python/build --out target/gallery-python/wheels \
+  --interpreter target/gallery-python/venv/bin/python
+target/gallery-python/venv/bin/python -m pip install --no-index --force-reinstall \
+  target/gallery-python/wheels/ironcalc-*.whl
+target/gallery-python/venv/bin/python examples/pages/export_previews.py
 ```
 
-The script uses the [workbook exporter](../../crates/iron-canvas/examples/export_workbook.rs).
-It sets the puzzle date and the sample guesses in a temporary copy of
-the Wordle workbook. It reads the first frame from the bundled Doom workbook.
+The Python binding sets the puzzle date and the guesses in memory.
+It calculates each board and saves a temporary workbook. Iron Canvas
+exports each board as an SVG. The animated SVG shows the empty board,
+then each guess. It holds the solved board before it repeats. The Doom
+preview uses the first frame from the bundled workbook.
+[Iron Canvas workbook exporter](../../crates/iron-canvas/examples/export_workbook.rs)
 
 ## Open the page
 
